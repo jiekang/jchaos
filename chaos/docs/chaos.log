@@ -1,0 +1,49 @@
+## History of prompts to IBM Bob
+
+Review the chaos plan @chaos/plan.md  and work with me to create an architecture document and implementation plan
+
+Write the formal documents in the repository in chaos folder. For Agent execution we will have an IBM Bob API key, and spawn an IBM Bob CLI in Docker container that uses the key and works through prompt and skills/workflows
+
+Work through all phases of the chaos implementation plan. Start and/or orchestrate new tasks as necessary. When executing any commands (not writing code to files), give an explanation of what the command is needed for.
+
+Update the chaos architecture to be manually run as processes on a machine instead of as GitHub actions.
+
+Update the chaos architecture to use a supplied GitHub API Key to perform real PRs, issues, commits, merges, etc. to github.com/jiekang/jchaos repository
+
+Update the chaos architecture, do not make implementation changes, that will be a second step. Update the architecture to be a long-running process on Linux x64 machine that will orchestrate JDK11 maintenance. It will spawn Docker containers to run agent tasks. It will generate the list of issues to consider for backporting daily. It will monitor a ledger every minute for changes in order to spawn agents to implement the backport and produce the PR, review opened backport PRs, or fix existing PRs.
+
+Ask me questions to address the questions in section 15
+
+Update chaos architecture.md to only have the architecture. Put any decisions/contexts/questions/risk into a separate document, plan.md
+
+The old implementation of jchaos has been removed. Update the architecture and plan files as needed, removing references.
+
+Update chaos plan to only have unresolved issues/decisions. Make sure all resolved items are actually resolved in the architecture
+
+Update the chaos architecture for the daemon merge gate to use GitHub actions (existing workflows for OpenJDK) for the build and test gate for PRs.
+
+Organize chaos architecture documentation @chaos/docs/architecture.md into multiple files
+
+Review the chaos architecture and answer: What happens if the server reboots? Will the system recover and continue to run properly?
+
+Update the chaos architecture with a daemon crash recovery subsection
+
+Update the chaos architecture with container crash recovery policies. Ask me for any decisions needed.
+
+Update the chaos architecture daemon to be Quarkus based
+
+Create agent skills in chaos/skills folder to satisfy the chaos architecture needs
+
+Update the chaos architecture to do backports and tags to the master branch. The jchaos branch only stores the chaos system docs, scripts, skills, and code.
+
+Update the chaos architecture to create release branches and tag commits there so the backporting to the master branch can continue without freezing
+
+Update the chaos architecture documents with a feature for the daemon to run in stage mode where only triaging of patches is done so a human can review that part of the system before running in production mode
+
+Review the chaos architecture for gaps and work with me to address them by asking questions. Make sure it covers the purpose of the system and has all the information needed for you to implement it in a future task.
+
+Work with me to update the chaos architecture to better address backports that require other backports and the overall goal to produce a working JDK. It is imperative that the tagged JDK actually compiles and runs.
+
+Update the chaos architecture to remove the feature of backporting from openjdk/jdk11u releases. It will only consider backporting from openjdk/jdk. This is to significantly simplify the project for the purposes of the demo. Ask my questions as needed.
+
+Review the chaos architecture for gaps and work with me to address them by asking questions. Make sure it covers the purpose of the system and has all the information needed for you to implement it in a future task.

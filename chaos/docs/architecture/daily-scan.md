@@ -1,0 +1,46 @@
+[← Architecture overview](../architecture.md)
+
+# 6. Daily Scan
+
+Runs at the configured time and after any downtime longer than 24 h. It is deterministic code in the daemon. **It makes
+no judgement about any commit.** Every commit is decided by an agent in a `triage` job, and the scan only enumerates,
+deduplicates, and publishes. The daemon does not read JBS. The only upstream repository is `openjdk/jdk`: the scan never
+reads `openjdk/jdk11u`, and it does not decide when releases happen (releases follow a fixed schedule,
+[section 5.4](jobs-and-scheduling.md#54-release-and-tagging)).
+
+1. **Fetch**: update the bare mirror from `openjdk/jdk` (`git fetch --prune --no-tags`), and record the new tip SHA in
+   `sync_state`.
+2. **Enumerate**: list commits on `openjdk/jdk` since the stored high-water mark. On the very first scan there is no
+   mark, and the scan starts at the **`scan.since`** date (default: 30 days before the first run, stored in `sync_state`
+   so it does not move). Extract the JBS id from the subject line (`^\d{7}:`). Commits without an id (merges,
+   version bumps, tag commits) are counted in the daily summary and ignored. Skip any bug already in `candidates`: a
+   further commit for such a bug is logged as an `events` row of type `duplicate_bug_commit` and counted in the daily
+   summary ([section 5.1.1](jobs-and-scheduling.md#511-several-upstream-commits-for-one-bug)). Candidates created for
+   prerequisites ([section 5.3.1](jobs-and-scheduling.md#531-prerequisite-sequencing-and-cascading-failures)) are not found by this scan and ignore
+   `scan.since`.
+3. **Create candidates**: insert one `candidates` row per new bug (status `discovered`) and create its
+   issue ([section 4.2](state-model.md#42-one-issue-per-candidate)). Trigger T1 then inserts one `triage` job for it
+   ([section 5.2](jobs-and-scheduling.md#52-trigger-table)). There is **no deterministic filter**: not for
+   already-present fixes, files absent from JDK 11, JDK version relevance, or apply checks. The `triage-patch` skill does
+   all of this. The verdict is `ACCEPT` or `EXCLUDE`, together with a `security` flag ([section 7.3](agent-containers.md#73-resultjson-contract)).
+4. **Security classification**: a commit gets `security = true`, and the `cpu-security` label, only when its triage
+   result says `security: true`. The label means priority and exemption from the open-PR ceiling
+   ([section 5.3](jobs-and-scheduling.md#53-dispatch-rules)). It has no effect on releases.
+5. **Publish the list**: create or update the candidate issues and post a single daily summary issue comment or new issue
+   (`[chaos] Daily scan YYYY-MM-DD`) listing counts and links for accepted, excluded, triage pending, skipped
+   (no JBS id), and security items, plus the next scheduled release and its date
+   ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)). This is the
+   human-readable "list of issues to consider for backporting". It is a report, not an approval gate.
+6. **Queue** (production mode): when a triage result is `ACCEPT`, the candidate is queued automatically and the
+   `author` job (T2) may start **immediately**, with no veto window. `EXCLUDE` is final: the candidate becomes
+   `excluded` and nothing further happens to it. Humans have no control over a candidate in production mode, only the
+   operator kill switches ([section 3.5](daemon-design.md#35-operating-modes)).
+
+In **stage mode** ([section 3.5](daemon-design.md#35-operating-modes)) steps 1 to 5 run unchanged, including all `triage`
+jobs, and step 6 is replaced: accepted candidates are held with status `staged` and no `author` job is created. The
+daily summary is prefixed `[stage]` and gives the number of staged candidates, so a human can review the triage
+before the daemon is promoted to production mode. No release starts in stage mode.
+
+**Volume.** Because every commit is triaged by an agent, the triage load is one 15-minute job per new commit. The
+first scan after `scan.since` can queue hundreds of triage jobs, which drain at the concurrency cap
+([section 5.3](jobs-and-scheduling.md#53-dispatch-rules)) in the background.

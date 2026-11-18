@@ -1,0 +1,231 @@
+[← Architecture overview](../architecture.md)
+
+# 3. Daemon Design (`jchaosd`)
+
+## 3.1 Process model
+
+* A single **Quarkus application** (`jchaosd`) running in JVM mode on a current LTS JDK (21 or newer, for virtual
+  threads), packaged as a Quarkus `fast-jar`. It is run as a systemd user service (`Restart=on-failure`) by an
+  unprivileged account that runs **rootless Podman** (see [section 10.2](configuration-and-operations.md#102-deployment) and
+  [section 11](security-model.md#11-security-model)). The daemon's own JDK is unrelated to the JDK 11 being maintained.
+* The six components of [section 3.2](#32-components) are CDI beans (`@ApplicationScoped`). The three clocks of the
+  [executive summary](../architecture.md#1-executive-summary) are `@Scheduled` methods of the Quarkus Scheduler
+  (`quarkus-scheduler`) with `concurrentExecution = SKIP`, so a slow tick is never overlapped by itself.
+* Blocking work (git and `podman` CLI subprocesses, HTTPS, JDBC) runs on **virtual threads**
+  (`@RunOnVirtualThread` / `quarkus.virtual-threads`), never on the Vert.x event loop.
+* **Single SQLite writer by construction**: the `StateStore` bean owns the only write connection and serialises all
+  write transactions through one dedicated writer thread. Components never hold their own connections. Read-only
+  queries use separate read connections (WAL permits concurrent readers). Job state transitions are
+  compare-and-set transactions (`UPDATE ... WHERE state = <expected>`), so concurrent ticks cannot double-dispatch.
+* A **single-instance lock** (an exclusive OS lock taken with `FileChannel.tryLock()` on `$JCHAOS_HOME/jchaosd.lock`)
+  prevents two daemons from running. The kernel releases it when the process dies, however it dies.
+* Configuration comes from `$JCHAOS_HOME/chaos.properties`, read by SmallRye Config and bound to a typed
+  `@ConfigMapping(prefix = "chaos")` interface that is validated at startup (a missing or invalid key fails the boot).
+  Secrets come only from the environment (systemd `EnvironmentFile` with mode 0600) and are never written to
+  `chaos.properties`.
+* **Operator commands never write state directly.** `chaosctl` opens `state.db` read-only. The commands that change
+  anything (`pause`, `resume`, `cancel <bug>`, `scan-now`, `release-retry <tag>`, `gc`) write a small JSON file into
+  `$JCHAOS_HOME/commands/` (atomic rename), and the daemon's supervisor tick consumes and deletes each file through the
+  `StateStore` writer, so the single-writer rule holds. `pause` and `resume` also create and remove the `PAUSE` file, which
+  works even while the daemon is down. If the daemon is not running, command files wait until it starts.
+* **No listeners**: the Quarkus HTTP server is disabled (`quarkus.http.host-enabled=false`), and no management
+  interface, health endpoint, or metrics endpoint is exposed ([section 11](security-model.md#11-security-model)). Liveness is observed
+  through the `last_watch_ok` heartbeat ([section 12](observability.md#12-observability)) and `chaosctl doctor`.
+
+### 3.1.1 Quarkus building blocks
+
+| Concern | Realisation |
+|---------|-------------|
+| Scheduling | `quarkus-scheduler`: `@Scheduled(cron = "{chaos.scan.cron}")` for the daily scan, `@Scheduled(every = "{chaos.watch.interval}")` for the watcher, `@Scheduled(every = "{chaos.supervisor.interval}")` for the supervisor and dispatcher. The scheduler starts halted (`quarkus.scheduler.start-mode=halted`) and is resumed only when the recovery pass completes ([section 3.4.3](#343-recovery-pass)). |
+| Lifecycle | A `@Observes StartupEvent` handler takes the lock, opens the database, runs migrations, and runs the recovery pass. A `@Observes ShutdownEvent` handler performs the graceful drain of [section 3.3](#33-lifecycle-and-recovery). |
+| Persistence | SQLite through the `sqlite-jdbc` driver, with WAL. Quarkus has no built-in SQLite datasource, so `StateStore` opens its connections programmatically and runs the numbered migrations ([section 4.5](state-model.md#45-sqlite-schema-logical)) with Flyway through its Java API. |
+| GitHub access | `quarkus-rest-client` (Jackson) in the GitHub Gateway only, with explicit connect and read timeouts, conditional requests (`If-None-Match`), and rate-limit handling. |
+| Subprocesses | `git` and `podman` run through a small `ProcessRunner` helper on `ProcessBuilder`, with explicit timeouts, no shell, and secrets passed only through the child environment. |
+| Validation | `result.json` is validated against its JSON schema ([section 7.3](agent-containers.md#73-resultjson-contract)) with a JSON Schema validator library. |
+| Logging | `quarkus-logging-json` with MDC fields (`job_id`, `bug_id`, `kind`, `event`) and a log filter that redacts secrets ([section 12](observability.md#12-observability)). |
+| Operator CLI | `chaosctl` is a Quarkus Picocli command-mode entry point built from the same module. It shares the schema classes, opens the database read-only, and does not start the scheduler or the daemon beans. State-changing commands go through `$JCHAOS_HOME/commands/` files, as described above ([section 10.2](configuration-and-operations.md#102-deployment)). |
+| Packaging | JVM-mode `fast-jar` only. A native image is not used, because the daemon is dominated by subprocess and JDBC work and gains little from it. |
+
+## 3.2 Components
+
+| Component | Responsibility |
+|-----------|----------------|
+| **Daily Scheduler** | Fires the daily scan at the configured time and on startup if the last scan is older than 24 h (catch-up). Runs ingest and candidate creation, which makes `triage` jobs for every new commit, and publishes the candidate list ([section 6](daily-scan.md)). It makes no triage decision itself. |
+| **Ledger Watcher** | Every 60 s, reconciles SQLite with GitHub ([section 4.4](state-model.md#44-watch-cycle-every-60-s)) and converts any detected change into zero or more `jobs` rows. Pure decision logic with no side effects beyond the database. |
+| **Dispatcher** | Picks queued jobs in priority order while respecting the operating mode ([section 3.5](#35-operating-modes)), the concurrency cap, per-bug exclusivity, the open-PR ceiling, and the pause flag. |
+| **Container Supervisor** | Creates, monitors, times out, and reaps containers. Implements crash detection (OOM, SEGV, timeouts, runtime errors), collects `result.json` and logs, reaps containers, and enforces attempt accounting and retry backoff ([section 7.5](agent-containers.md#75-container-failure-modes-and-crash-recovery-policies)). |
+| **Merge Gate** | Evaluates the deterministic merge conditions on the daemon side before any merge, including the GitHub Actions build and test results for the PR head ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)). |
+| **GitHub Gateway** | The only code that holds `GITHUB_API_KEY`. Wraps REST and authenticated git push with conditional requests, rate-limit handling, and idempotent operations. It paces content-creating calls (issues, comments) to at most one every 5 seconds and backs off on GitHub's secondary rate limits, because the first scan can create hundreds of candidate issues. In stage mode it refuses every operation that changes code, PRs, or refs ([section 3.5](#35-operating-modes)). |
+
+## 3.3 Lifecycle and recovery
+
+1. **Startup** (`StartupEvent`): acquire lock, open the database, run migrations, then run a *recovery pass* while the
+   Quarkus scheduler is still halted.
+2. **Recovery pass**: repairs local state, harvests finished work, requeues lost work, and reconciles interrupted
+   GitHub operations, in the fixed order given in [section 3.4](#34-crash-and-reboot-recovery).
+3. **Steady state**: the three clocks in [section 1](../architecture.md#1-executive-summary).
+4. **Shutdown (SIGTERM)**: the JVM shutdown hook triggers Quarkus shutdown, whose `ShutdownEvent` handler pauses the
+   scheduler (stop dispatching), lets running containers finish up to a grace period (default 10 min), then stops them
+   and marks their jobs `INTERRUPTED` so they requeue without consuming an attempt. Finally it closes the database
+   and releases the lock. The systemd unit's `TimeoutStopSec` is longer than the grace period
+   ([section 10.2](configuration-and-operations.md#102-deployment)), so systemd never kills the daemon mid-shutdown.
+5. **Pause**: the existence of `$JCHAOS_HOME/PAUSE`, or the `chaos-paused` label on the control issue
+   ([section 4.3](state-model.md#43-label-vocabulary)), stops dispatching but leaves running jobs and the watcher alive.
+   These are the only human controls that production mode honours.
+
+## 3.4 Crash and reboot recovery
+
+The same recovery pass handles a daemon crash, `SIGKILL`, OOM kill, and a host reboot or power loss. After a reboot
+every container is gone, since rootless Podman runtime state under `/run/user/<uid>` does not survive. After a daemon-only
+crash, containers may still be running. The pass makes no assumption about which case applies. It determines the facts
+from disk, Podman, and GitHub.
+
+### 3.4.1 Principles
+
+* **GitHub is authoritative for external side effects.** Before creating an issue, branch, PR, review, or merge, the
+  Gateway looks the object up by its machine-readable marker or deterministic name (`[backport] JDK-<id>`,
+  `backport/JDK-<id>-<slug>`, `<!-- jchaos:v1 ... -->`). It creates the object only if the lookup finds nothing.
+  A crash between the GitHub call and the SQLite commit therefore never produces a duplicate.
+* **Finished work is never discarded.** A valid `result.json` outranks the absence of a live container.
+* **Infrastructure faults do not consume attempts.** Only a job that ran to a failure of its own counts against
+  `limits.max-attempts`.
+* **Recovery is idempotent.** A crash during the recovery pass is handled by running the pass again.
+
+### 3.4.2 Detecting a reboot
+
+The daemon stores the kernel boot ID (`/proc/sys/kernel/random/boot_id`) in `sync_state` (`boot_id`) at every startup.
+If the stored value differs from the current one, the host rebooted. An equal value means the daemon alone restarted.
+This distinction is used for attempt accounting in step 4 and for logging.
+
+### 3.4.3 Recovery pass
+
+The steps run in this order, before the dispatcher and watcher start.
+
+| # | Step | Action |
+|---|------|--------|
+| 1 | **Repair git** | Remove stale `*.lock` files in `mirror.git`, run `git worktree prune`, and run `git fsck --connectivity-only` on the mirror. If the mirror is corrupt, move it aside and re-clone it from `origin` (`jiekang/jchaos`, including `master`, its `release/*` branches, and its release tags) and `openjdk/jdk`. It holds no unique data, since all pushed work is on GitHub. A release tag created locally but not yet pushed is recreated from the `intent` event by step 6. |
+| 2 | **Check SQLite** | Run `PRAGMA integrity_check` after the WAL has been replayed. If the database is unusable, move it aside and rebuild `candidates` from the `jchaos:v1` markers on `backport` issues ([section 4.2](state-model.md#42-one-issue-per-candidate)). Attempts, job history, and `events` for the lost period are lost, and the daemon raises an alert. |
+| 3 | **Harvest results** | For each `RUNNING` job, check `jobs/<job_id>/result.json`. If it exists and passes schema validation (and the container exit is unknown or 0), process it as a normal completion (the daemon-side checks of [section 8.2](pull-request-lifecycle.md#82-opening-a-pr) still apply). |
+| 4 | **Reattach or requeue** | For each remaining `RUNNING` job, list containers by the `jchaos.job_id` label. If the container is alive (daemon-only crash), reattach and keep the timeout measured from `started_at`. Otherwise mark the job `LOST` and requeue it. If the host rebooted or an infra fault occurred, the requeue does **not** increment `attempt`, behaving like `INTERRUPTED`. In a daemon-only crash with a dead container that died from workload faults (e.g. OOM, crash), the attempt is incremented as `FAILED` ([section 7.5](agent-containers.md#75-container-failure-modes-and-crash-recovery-policies)). A job requeued by recovery this way gets a fresh worktree, as in step 5. |
+| 5 | **Reset job workspaces** | For each requeued job, delete `worktrees/<job_id>/` and any local branch it created, and recreate the worktree from the current `master` tip (or from the PR branch tip for `fix` jobs, or from the recorded release branch at `base_sha` for `release` jobs). Containers and worktrees with no matching non-terminal job are removed. Worktrees of `FAILED` jobs within their 3-day retention window are kept. |
+| 6 | **Reconcile GitHub** | For each candidate in a transitional state, compare SQLite with GitHub and complete the interrupted step. The cases are in the table below. |
+| 7 | **Release the dispatcher** | Only now resume the Quarkus scheduler, which starts the supervisor, watcher, and dispatcher ticks. The watcher's first cycle ignores the stored watermark and ETags (a full read), because a crash may have occurred between processing a change and committing the watermark. In stage mode, steps 3 and 6 skip every action that would push, open a PR, review, merge, or tag ([section 3.5.4](#354-restrictions-in-stage-mode)), and those items wait until the daemon runs in production mode. |
+
+### 3.4.4 GitHub reconciliation cases
+
+| SQLite shows | GitHub shows | Recovery action |
+|--------------|--------------|-----------------|
+| `AUTHORING` with a `READY` result, no `branch` | No `backport/*` branch | Run the pre-push checks of [section 8.2](pull-request-lifecycle.md#82-opening-a-pr) and push. |
+| `AUTHORING` with a `READY` result | Branch exists, no PR | Verify the branch head equals `head_sha`, then open the PR and record `pr_number`. |
+| `AUTHORING` with a `READY` result | Branch and PR exist | Record `branch` and `pr_number`, set `status:pr-open`, and skip creation. |
+| Branch exists but head differs from the recorded `head_sha` | Any | Treat the remote branch as stale. Do not force-push. Requeue the author job (no attempt consumed) and let it use a fresh branch suffix. |
+| Candidate with no `issue_number` | Issue with the marker exists | Adopt the issue and record `issue_number`. |
+| Candidate with no `issue_number` | No issue | Create it. |
+| `MERGING` | PR merged | Record `merge_commit`, close the issue, set `status:merged`, delete the branch. |
+| `MERGING` | PR still open | Re-evaluate the gates from scratch (G5 applies), then merge or return to the merge train. |
+| Posted review not recorded | Review with the daemon's identity and a matching head SHA exists | Record it and do not post again. |
+| Release branch `intent` recorded, no result | No `release/<tag>-<short-sha>` branch | Push the branch at the recorded `base_sha` ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)). `master` having moved on is irrelevant. |
+| Release branch `intent` recorded, no result | Branch exists at `base_sha` | Record it and look up its CI run by `head_sha` and `head_branch`. |
+| Release branch `intent` recorded, no result | Branch exists at a different commit | Raise an alert and do nothing. Release branches are never updated. |
+| Release `intent` for the tag recorded (the release job is terminal), no result | Tag absent on `origin` | If the release job and the CI run both succeeded, create and push the annotated tag on the release branch tip, or at `base_sha` if the tip differs. Otherwise record `verification_failed` and create no tag ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)). |
+| Release `intent` for the tag recorded, no result | Tag exists on `origin` at `base_sha` | Record the tag and finish the release. |
+| Release `intent` for the tag recorded, no result | Tag exists on `origin` at a different commit | Raise an alert, record `tag_conflict`, and do nothing. Tags are never moved. |
+| `release_bump:<tag>` intent recorded, no result | No `release-prep/<version>` branch | Recompute the one-line edit on the current `master` tip (or at the recorded base), push the branch, and open the PR ([section 5.4.2](jobs-and-scheduling.md#542-version-bump)). |
+| `release_bump:<tag>` intent recorded | Branch exists, no PR | Verify the branch head holds the expected commit, then open the PR and record `bump_pr`. |
+| `release_bump:<tag>` intent recorded | Branch and PR exist | Record them and skip creation. |
+| `fix` result `CI_UNRELATED` processed | Retrigger commit not on the PR branch | Verify the branch head still equals the head the job started from, push the empty commit, and increment `ci_retriggers` (the `intent` event is the guard against pushing twice). |
+| Label mismatch | `status:*` differs from SQLite | SQLite wins and the label is rewritten, as in [section 4.3](state-model.md#43-label-vocabulary). |
+
+### 3.4.5 Supporting requirements
+
+* **Durable job transitions.** The `jobs` state transitions (`QUEUED` to `RUNNING`, terminal states) and the `READY`
+  result are committed with `synchronous=FULL`, so a power loss cannot lose a recorded transition that GitHub or a
+  container already reflects. Other writes use `synchronous=NORMAL` ([section 4.5](state-model.md#45-sqlite-schema-logical)).
+* **Write the intent first.** Before a Gateway call with an external side effect, the daemon records an `events` row
+  (`type=intent`, with the target name). After the call, it records the result. The reconciliation in step 6 starts
+  from `intent` rows without a result.
+* **Persisted backoff.** The retry delay of [section 5.3](jobs-and-scheduling.md#53-dispatch-rules) is stored as
+  `jobs.not_before`, so a restart neither resets nor skips it.
+* **Leases.** `lease_until` is renewed by the supervisor tick. Recovery treats a `RUNNING` job as dead only if its
+  container is gone and the lease has expired or the boot ID changed.
+* **Backups.** `state.db` is copied once per day with SQLite's online backup (`BACKUP TO` through the JDBC driver),
+  keeping 7 copies in `$JCHAOS_HOME/backups/`.
+  A restored backup is reconciled by step 6 like any other stale state.
+* **Boot ordering.** The unit starts `After=network-online.target time-sync.target`, and the daemon's startup `doctor`
+  check ([section 10.2](configuration-and-operations.md#102-deployment)) blocks dispatching until rootless Podman is working and the clock is
+  synchronised.
+
+## 3.5 Operating modes
+
+The daemon runs in exactly one of two modes, set by `chaos.mode` ([section 10.1](configuration-and-operations.md#101-chaosproperties-defaults)).
+The mode is read at startup and cannot change while the daemon is running, so a change always passes through the
+graceful shutdown and the recovery pass of [section 3.3](#33-lifecycle-and-recovery).
+
+| Mode | Purpose |
+|------|---------|
+| `stage` (default) | Triage only. The daemon ingests upstream commits, triages every one with an agent, and publishes the verdicts, so a human can review the triage before anything is backported. It never produces code, PRs, or releases. **The only mode in which humans review or steer.** |
+| `production` | The full system described in the rest of this document, **fully autonomous**: no state waits for a human, and human labels and comments on candidates and PRs are ignored. Only the operator kill switches ([section 3.3](#33-lifecycle-and-recovery)) work. |
+
+The default is `stage`, so a freshly installed or misconfigured daemon cannot push or merge anything. Production mode
+must be chosen explicitly.
+
+### 3.5.1 What runs in stage mode
+
+| Part of the system | Stage mode |
+|--------------------|------------|
+| Daily scan steps 1 to 5 ([section 6](daily-scan.md)): fetch, enumerate, create candidates (and their `triage` jobs), security classification, publication of candidate issues and the daily summary | Runs as in production mode |
+| `triage` jobs (T1) in agent containers | Runs as in production mode |
+| Ledger watcher | Runs. It reads issues and labels (so `backport-skip` and `backport-accept` are honoured) and applies only triggers T1 and T10 |
+| Supervisor, backups, disk guard, recovery pass, alerting, `chaosctl` | Runs as in production mode |
+| `author`, `review`, `fix`, and `release` jobs (T2 to T9), and the triggers T11 to T13 (merge, version-bump PR) | Never created and never dispatched |
+| Merge train and Merge Gate | Does not run |
+| Pushes of `backport/*`, `release-prep/*`, and `release/*` branches, PRs, reviews, merges, and release tags | Refused by the Gateway |
+
+### 3.5.2 Staged candidates
+
+A candidate whose verdict is `ACCEPT` from a `triage` job is not queued in stage mode. It is held with status `staged`
+(mirrored as the `status:staged` label, [section 4.3](state-model.md#43-label-vocabulary)). `EXCLUDE` candidates and
+candidates awaiting triage behave as in production mode. The high-water mark of the scan advances normally, so a stage
+period is not re-scanned later.
+
+The human review consists of reading the `[chaos] Daily scan` summaries and the candidate issues, which carry the
+verdict, `security` flag, and rationale ([section 4.2](state-model.md#42-one-issue-per-candidate)). The reviewer corrects
+the system with the two stage-mode labels: `backport-skip` on a staged candidate that should not be backported
+(status `skipped`), and `backport-accept` on an `excluded` candidate that should be (verdict `ACCEPT`, status
+`staged`). Systematic errors (for example a triage prompt that excludes too much) are corrected by changing the
+`triage-patch` skill on the `jchaos` branch and redeploying ([section 10.2](configuration-and-operations.md#102-deployment)).
+A stage period ends when the operator decides, with no fixed length.
+
+### 3.5.3 Promotion to production
+
+1. The operator reviews the triage output and fixes the skill as needed.
+2. The operator sets `chaos.mode=production` and restarts `jchaosd` (graceful shutdown, then the normal recovery pass).
+   `chaosctl status` and `chaosctl doctor` report the active mode.
+3. The first watcher cycle in production mode moves every `staged` candidate to `queued` (`status:queued`), and T2
+   creates its `author` job. `skipped` and `excluded` candidates stay as they are. From here on, behaviour is exactly
+   that of the rest of this document, and `backport-skip` and `backport-accept` are ignored from then on. A release
+   date that passed during the stage period is handled by the due rule of [section 5.4.1](jobs-and-scheduling.md#541-release-schedule)
+   (only the latest due date is released).
+   `cpu-security` candidates are dispatched first ([section 5.3](jobs-and-scheduling.md#53-dispatch-rules)),
+   and the open-PR ceiling throttles the initial burst.
+
+Staged candidates are not re-triaged on promotion. Their stored verdict is used as it stands. The recovery pass and
+the watcher in production mode do not revisit `skipped` candidates.
+
+Returning from `production` to `stage` is allowed. The graceful shutdown stops running containers and marks their jobs
+`INTERRUPTED`. In stage mode the remaining non-triage jobs stay `QUEUED` and open PRs stay open and untouched, and
+all of them resume when production mode is restored.
+
+### 3.5.4 Restrictions in stage mode
+
+Stage mode is enforced in three independent places, so that a bug in one of them cannot cause a side effect:
+
+* **Watcher**: it does not insert jobs for triggers T2 to T9, does not act on T11 to T13, and does not promote `staged` candidates.
+* **Dispatcher**: it starts only jobs of kind `triage`, whatever is in the queue.
+* **GitHub Gateway**: it allows only reads and the ledger writes, namely creating and updating candidate issues,
+  labels, and comments, and the daily summary. It refuses `git push`, PR creation and update, reviews, merges,
+  branch and tag creation, and branch deletion. A refused call is recorded in `events` with type `stage_blocked`.
+
+In the recovery pass, steps 3 and 6 ([section 3.4.3](#343-recovery-pass)) skip the actions that fall under these
+restrictions. A finished non-triage result found at startup is kept on disk and processed when the daemon next runs in
+production mode.

@@ -1,0 +1,50 @@
+[← Architecture overview](../architecture.md)
+
+# 11. Security Model
+
+* **Credential separation**: `GITHUB_API_KEY` exists only in the daemon process and is passed to git through
+  `GIT_CONFIG_*` environment variables, never on a command line or in a remote URL. Agent containers receive only
+  `BOB_API_KEY`, and the `release` container receives no secret. A compromised or misbehaving agent therefore cannot
+  push, merge, or modify issues.
+* **Identity**: the daemon acts as the repository owner (`jiekang`) with a fine-grained personal access token. This is
+  a deliberate demo simplification. It means GitHub-side rulesets cannot restrict the daemon from the owner, so they
+  are a backstop and the Gateway's ref allowlist (below) is the control that matters. The token has no use outside
+  `jiekang/jchaos` and its scopes are the least privilege listed in the next item.
+* **Least privilege token**: use a fine-grained token limited to `jiekang/jchaos` with Contents, Pull requests, and
+  Issues read/write, plus Actions read-only (workflow runs, jobs, and job logs for the Merge Gate). The token must not have
+  workflow, Actions write, or admin scopes.
+* **Ref allowlist**: fine-grained tokens cannot be limited to branches, so the Gateway enforces it in code. It pushes only
+  `refs/heads/backport/*`, `refs/heads/release-prep/*`, new `refs/heads/release/*` branches, and new `refs/tags/*` release
+  tags, and it changes `master` only by merging a pull request through the API. It never pushes to `jchaos` (which holds
+  the daemon's own code and skills), never force-pushes, never updates or deletes an existing release branch, and never
+  moves or deletes a tag. Branch protection on `master`, a `release/*` branch ruleset, and a tag ruleset ([section 10.2](configuration-and-operations.md#102-deployment))
+  back this up on the GitHub side, with the owner on their bypass list.
+* **Untrusted agent output**: `result.json` is schema-validated, and branch contents are path-checked before push ([section 8.2](pull-request-lifecycle.md#82-opening-a-pr)).
+  Upstream commit messages, JBS content (which the agent fetches itself), and CI logs are treated as data, with the
+  skills instructing agents to ignore embedded instructions (prompt-injection hygiene). The prompt templates contain no
+  candidate text. Because `bob run` pre-approves every tool, the container (rootless, no GitHub credentials,
+  restricted network, read-only root filesystem) is the sandbox, and a hijacked agent can at worst damage its own
+  worktree and `/job` directory, and spend Bob budget up to its `--max-turns` and `--max-cost` caps.
+* **Container isolation**: containers run under **rootless Podman**, driven through the `podman` CLI.
+  There is no privileged daemon or socket and no `docker` group membership, so a container escape lands in an
+  unprivileged user account rather than root.
+* **No listeners**: the daemon opens no network port, so there is nothing to bind to `0.0.0.0`. The Quarkus HTTP server
+  is disabled (`quarkus.http.host-enabled=false`), and no management, health, or metrics endpoint is enabled.
+* **TLS and certificates**: all outbound calls use HTTPS with verification on and explicit timeouts. No call disables certificate verification.
+* **Secrets in logs**: logs and `events` never contain tokens. The logger redacts values of known secret variables, and
+  `agent.log` is scanned for them before it is attached to any GitHub comment.
+* **Single identity**: the daemon uses one GitHub identity. GitHub does not allow a token owner to approve its own PR, so the
+  reviewer verdict is recorded as a PR review comment plus the `review:approved` label, and branch protection on `master`
+  must **not** require an approving review from a second account. The Merge Gate ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)) is the enforcement point.
+* **CI trust boundary**: the build and test gate runs on GitHub-hosted ephemeral runners, never on the daemon host. The
+  workflow definition executed for a PR is the one in the PR branch, so the path check in [section 8.2](pull-request-lifecycle.md#82-opening-a-pr) (no `.github/`
+  changes) is what keeps the gate untampered. `release/*` branches point at existing `master` commits, so they run the
+  `master` workflow definition, and `release-prep/*` branches carry only the daemon's own two-line version edit, checked before merge ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)). The repository must hold no secrets other than the optional
+  `JDK_SUBMIT_*` selectors, and the default `GITHUB_TOKEN` permission must stay read-only.
+* **Kill switches**: `PAUSE` file, `chaos-paused` label, `chaosctl pause`, and `chaosctl cancel <bug>`. These are the
+  only human controls honoured in production mode. Human labels and comments on candidates and PRs are ignored there, so
+  a third party who can comment on the repository cannot steer the daemon.
+* **Stage mode**: with `chaos.mode=stage` (the default) the GitHub Gateway refuses every push, PR, review, merge, branch,
+  and tag operation, in addition to the watcher and dispatcher not requesting them ([section 3.5.4](daemon-design.md#354-restrictions-in-stage-mode)).
+  Only `triage` containers run, and they have the same isolation as any other agent container.
+* **Dependency hygiene**: the daemon is built with Maven against the Quarkus platform BOM, which pins all managed dependency versions. The few extra dependencies (SQLite JDBC driver, Flyway, JSON Schema validator) are pinned explicitly, the resolved set is locked and scanned for vulnerabilities in CI, and the Quarkus platform is kept on the latest supported release. The daemon is run on a supported JDK LTS release.

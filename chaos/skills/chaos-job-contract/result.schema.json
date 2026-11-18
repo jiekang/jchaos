@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "jchaos.result.v1",
+  "title": "jchaos agent job result",
+  "type": "object",
+  "required": ["schema", "kind", "bug_id", "outcome", "summary"],
+  "properties": {
+    "schema": { "const": "jchaos.result.v1" },
+    "kind": { "enum": ["triage", "author", "review", "fix"] },
+    "bug_id": { "type": "string", "pattern": "^JDK-[0-9]{7,}$" },
+    "outcome": {
+      "enum": [
+        "ACCEPT", "EXCLUDE",
+        "READY", "CANNOT_BACKPORT", "CI_UNRELATED",
+        "APPROVE", "REQUEST_CHANGES", "REJECT"
+      ]
+    },
+    "security": { "type": "boolean" },
+    "prerequisites": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "required": ["bug_id"],
+        "additionalProperties": false,
+        "properties": {
+          "bug_id": { "type": "string", "pattern": "^JDK-[0-9]{7,}$" },
+          "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" }
+        }
+      }
+    },
+    "head_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "summary": { "type": "string", "minLength": 1, "maxLength": 4000 },
+    "adaptations": { "type": "array", "items": { "type": "string" } },
+    "build": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": { "enum": ["pass", "fail"] },
+        "log": { "type": "string" }
+      }
+    },
+    "tests": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": { "enum": ["pass", "fail", "skipped"] },
+        "targets": { "type": "array", "items": { "type": "string" } },
+        "log": { "type": "string" }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["severity", "file", "note"],
+        "properties": {
+          "severity": { "enum": ["blocker", "major", "minor"] },
+          "file": { "type": "string" },
+          "note": { "type": "string" }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "kind": { "const": "triage" } }, "required": ["kind"] },
+      "then": {
+        "required": ["security"],
+        "properties": { "outcome": { "enum": ["ACCEPT", "EXCLUDE"] } }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "author" } }, "required": ["kind"] },
+      "then": { "properties": { "outcome": { "enum": ["READY", "CANNOT_BACKPORT"] } } }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "fix" } }, "required": ["kind"] },
+      "then": { "properties": { "outcome": { "enum": ["READY", "CANNOT_BACKPORT", "CI_UNRELATED"] } } }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "review" } }, "required": ["kind"] },
+      "then": { "properties": { "outcome": { "enum": ["APPROVE", "REQUEST_CHANGES", "REJECT"] } } }
+    },
+    {
+      "if": { "required": ["prerequisites"], "properties": { "prerequisites": { "minItems": 1 } } },
+      "then": { "properties": { "outcome": { "enum": ["ACCEPT", "CANNOT_BACKPORT"] } } }
+    },
+    {
+      "if": { "properties": { "outcome": { "const": "READY" } }, "required": ["outcome"] },
+      "then": {
+        "required": ["head_sha", "build"],
+        "properties": { "build": { "properties": { "status": { "const": "pass" } } } }
+      }
+    },
+    {
+      "if": { "properties": { "outcome": { "enum": ["REQUEST_CHANGES", "REJECT"] } }, "required": ["outcome"] },
+      "then": { "required": ["findings"], "properties": { "findings": { "minItems": 1 } } }
+    },
+    {
+      "if": { "properties": { "outcome": { "const": "APPROVE" } }, "required": ["outcome"] },
+      "then": {
+        "required": ["tests"],
+        "properties": {
+          "findings": { "items": { "properties": { "severity": { "const": "minor" } } } },
+          "tests": { "properties": { "status": { "enum": ["pass", "skipped"] } } }
+        }
+      }
+    }
+  ]
+}

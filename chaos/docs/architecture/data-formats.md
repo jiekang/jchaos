@@ -1,0 +1,255 @@
+[← Architecture overview](../architecture.md)
+
+# 14. Data Formats
+
+This section holds the machine-validated formats that an implementation must reproduce exactly: the SQLite V1 schema,
+the agent job and result schemas, the operator command files, the `sync_state` keys, and the `events.type` catalogue.
+Text templates (issue bodies, PR bodies, daily summary, tag message) and the `chaosctl` output are **not** specified here and are
+decided during implementation within the constraints of the sections that own them. All timestamps are UTC
+ISO-8601 text (`2027-01-19T02:00:00Z`).
+
+## 14.1 SQLite schema, migration `V1__schema.sql`
+
+Applied by Flyway ([section 3.1.1](daemon-design.md#311-quarkus-building-blocks)). Connection pragmas:
+`journal_mode=WAL`, `synchronous=NORMAL` (raised to `FULL` for the transactions listed in
+[section 3.4.5](daemon-design.md#345-supporting-requirements)), `busy_timeout=5000`, `foreign_keys=ON`.
+
+```sql
+CREATE TABLE candidates (
+  bug_id             TEXT PRIMARY KEY CHECK (bug_id GLOB 'JDK-[0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'),
+  title              TEXT NOT NULL,
+  upstream_commit    TEXT NOT NULL CHECK (length(upstream_commit) = 40),   -- first openjdk/jdk commit of the bug
+  security           INTEGER NOT NULL DEFAULT 0 CHECK (security IN (0, 1)),
+  triage_verdict     TEXT CHECK (triage_verdict IN ('ACCEPT', 'EXCLUDE')),
+  triage_reason      TEXT,
+  status             TEXT NOT NULL CHECK (status IN (
+                       'discovered', 'staged', 'excluded', 'blocked', 'queued', 'authoring',
+                       'pr_open', 'reviewing', 'fixing', 'merging',
+                       'merged', 'closed', 'failed', 'skipped')),
+  issue_number       INTEGER UNIQUE,                                       -- one issue per bug
+  branch             TEXT,
+  pr_number          INTEGER UNIQUE,
+  attempts           INTEGER NOT NULL DEFAULT 0,
+  ci_retriggers      INTEGER NOT NULL DEFAULT 0 CHECK (ci_retriggers BETWEEN 0 AND 2),
+  prerequisite_epoch INTEGER NOT NULL DEFAULT 0,
+  failure_reason     TEXT,
+  merge_commit       TEXT,
+  created_at         TEXT NOT NULL,
+  updated_at         TEXT NOT NULL
+) STRICT;
+CREATE INDEX candidates_status ON candidates (status);
+
+CREATE TABLE candidate_prerequisites (
+  bug_id              TEXT NOT NULL REFERENCES candidates (bug_id),
+  prerequisite_bug_id TEXT NOT NULL REFERENCES candidates (bug_id),
+  prerequisite_commit TEXT NOT NULL CHECK (length(prerequisite_commit) = 40),
+  PRIMARY KEY (bug_id, prerequisite_bug_id),
+  CHECK (bug_id <> prerequisite_bug_id)
+) STRICT;
+
+CREATE TABLE jobs (
+  job_id              TEXT PRIMARY KEY,                                    -- ULID
+  bug_id              TEXT NOT NULL,                                       -- release jobs: the release tag name
+  kind                TEXT NOT NULL CHECK (kind IN ('triage', 'author', 'review', 'fix', 'release')),
+  trigger_fingerprint TEXT NOT NULL,
+  state               TEXT NOT NULL CHECK (state IN (
+                        'QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'LOST', 'INTERRUPTED', 'CANCELLED')),
+  attempt             INTEGER NOT NULL DEFAULT 1,
+  container_id        TEXT,
+  worktree_path       TEXT,
+  lease_until         TEXT,
+  not_before          TEXT,                                                -- persisted backoff
+  created_at          TEXT NOT NULL,
+  started_at          TEXT,
+  finished_at         TEXT,
+  exit_code           INTEGER,
+  failure_reason      TEXT,
+  result_json         TEXT,
+  UNIQUE (bug_id, kind, trigger_fingerprint)                               -- idempotent trigger insertion
+) STRICT;
+-- one non-terminal job per (bug, kind)
+CREATE UNIQUE INDEX jobs_one_active ON jobs (bug_id, kind)
+  WHERE state IN ('QUEUED', 'RUNNING', 'LOST', 'INTERRUPTED');
+CREATE INDEX jobs_state ON jobs (state, kind);
+
+CREATE TABLE ci_runs (
+  pr_number        INTEGER NOT NULL,
+  head_sha         TEXT NOT NULL CHECK (length(head_sha) = 40),
+  run_id           INTEGER,
+  base_sha         TEXT,                                                   -- master tip contained in the head
+  status           TEXT,                                                   -- GitHub run status
+  conclusion       TEXT,                                                   -- GitHub run conclusion
+  failed_jobs_json TEXT,
+  observed_at      TEXT NOT NULL,
+  PRIMARY KEY (pr_number, head_sha)
+) STRICT;
+
+CREATE TABLE events (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts          TEXT NOT NULL,
+  bug_id      TEXT,
+  job_id      TEXT,
+  type        TEXT NOT NULL,                                               -- catalogue in 14.5
+  detail_json TEXT
+) STRICT;
+CREATE INDEX events_bug ON events (bug_id, id);
+CREATE INDEX events_type ON events (type, id);
+
+CREATE TABLE daily_stats (
+  day          TEXT PRIMARY KEY,                                           -- local date, YYYY-MM-DD
+  jobs_started INTEGER NOT NULL DEFAULT 0,
+  tokens_used  INTEGER,                                                    -- if reported by Bob
+  cost_used    REAL,                                                       -- Bobcoins, if reported
+  turns_used   INTEGER                                                     -- if reported
+) STRICT;
+
+CREATE TABLE sync_state (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+) STRICT;
+```
+
+Conventions the schema relies on:
+
+* A job's `state` moves `QUEUED` to `RUNNING` to `SUCCEEDED`, `FAILED`, or `CANCELLED`. `LOST` and `INTERRUPTED` are
+  transient: the next supervisor tick returns the **same row** to `QUEUED` (attempt unchanged). A `FAILED` outcome with
+  attempts left is also recorded as an event and returns the same row to `QUEUED` with `attempt + 1` and
+  `not_before` set. The row stays `FAILED` only when the attempts are exhausted. A job that produces a fresh run for a
+  later trigger (a new `fix` for another head, a repeated `author` after `prerequisite_epoch` changes) is a **new row**
+  with a different `trigger_fingerprint`.
+* The **order of status mirror**: the candidate row is updated first, the label afterwards ([section 4.3](state-model.md#43-label-vocabulary)).
+* No foreign keys point at `jobs.bug_id`, because release jobs store a tag name there.
+
+## 14.2 `sync_state` keys
+
+| Key | Value |
+|-----|-------|
+| `boot_id` | Kernel boot ID at the last startup ([section 3.4.2](daemon-design.md#342-detecting-a-reboot)) |
+| `last_watch_ok` | Timestamp of the last successful watch cycle (heartbeat) |
+| `last_scan_ok`, `last_scan_started` | Timestamps of the daily scan |
+| `scan_since` | The fixed first-scan start date |
+| `upstream_tip` | SHA of the `openjdk/jdk` tip at the last scan (also the high-water mark) |
+| `issues_watermark`, `issues_etag`, `prs_etag` | Watcher watermark and conditional-request validators ([section 4.4](state-model.md#44-watch-cycle-every-60-s)) |
+| `control_issue`, `daily_issue` | Issue numbers of `[chaos] Control` and the current daily summary |
+| `dispatch_paused_until` | End of a Bob-outage pause, or empty |
+| `bob_unavailable_streak` | Consecutive Bob auth or outage failures (alert at 3) |
+| `release:<tag>` | JSON `{"state","release_branch","base_sha","ci_run_id","tag","reason"}`, `state` one of `missed`, `cut`, `verifying`, `tagged`, `verification_failed`, `tag_conflict` ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)) |
+| `release_bump:<tag>` | JSON `{"state","bump_branch","bump_pr","base_sha"}`, `state` one of `opened`, `merged`, `closed` ([section 5.4.2](jobs-and-scheduling.md#542-version-bump)) |
+
+## 14.3 Agent job input and result
+
+* **`job.json`** is validated against `chaos/skills/chaos-job-contract/job.schema.json` (`jchaos.job.v1`) before the
+  daemon starts a container, so the daemon never launches an agent with an invalid input. Example for a `review`:
+
+```json
+{
+  "schema": "jchaos.job.v1",
+  "job_id": "01JABCDEF0123456789XYZ",
+  "kind": "review",
+  "bug_id": "JDK-8212345",
+  "attempt": 1,
+  "build_jobs": 5,
+  "timeout_min": 60,
+  "upstream_commit": "0123456789abcdef0123456789abcdef01234567",
+  "upstream_commits": ["0123456789abcdef0123456789abcdef01234567"],
+  "branch": "backport/JDK-8212345-fix-npe",
+  "base_sha": "89abcdef0123456789abcdef0123456789abcdef",
+  "head_sha": "fedcba9876543210fedcba9876543210fedcba98",
+  "pr_number": 12,
+  "test_targets": ["test/jdk/java/util/HashMap/Foo.java"],
+  "feedback": []
+}
+```
+
+* **`result.json`** is validated against `chaos/skills/chaos-job-contract/result.schema.json` (`jchaos.result.v1`,
+  [section 7.3](agent-containers.md#73-resultjson-contract)). Both schemas use JSON Schema draft 2020-12 and are copied onto the
+  daemon's classpath at build time ([implementation guide](../implementation.md#1311-java-package-layout)).
+* The daemon applies checks the schemas cannot express: `head_sha` equals the worktree `HEAD`, `bug_id` and `kind`
+  equal the job's, `prerequisites[].commit` exists upstream and its subject starts with the bug ID
+  ([section 5.3.1](jobs-and-scheduling.md#531-prerequisite-sequencing-and-cascading-failures)), and a `fix` result of
+  `CI_UNRELATED` is accepted only while `ci_retriggers_left` was above 0.
+
+## 14.4 Operator command files
+
+`chaosctl` writes `$JCHAOS_HOME/commands/<epoch-millis>-<ulid>.json.tmp` and renames it to `.json` (atomic). The
+daemon's supervisor tick processes the files in name order, validates each against the schema below, applies it
+through the `StateStore` writer, writes an `events` row, and deletes the file. A file that fails validation is moved to
+`$JCHAOS_HOME/commands/rejected/` with a `command_rejected` event. Applying is idempotent: the `id` of an applied
+command is recorded in its `command_applied` event, and a file whose `id` is already recorded is simply deleted.
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "jchaos.command.v1",
+  "type": "object",
+  "required": ["schema", "id", "ts", "command", "args"],
+  "additionalProperties": false,
+  "properties": {
+    "schema":  { "const": "jchaos.command.v1" },
+    "id":      { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$" },
+    "ts":      { "type": "string", "format": "date-time" },
+    "command": { "enum": ["pause", "resume", "cancel", "scan-now", "release-retry", "gc"] },
+    "args":    { "type": "object" }
+  },
+  "allOf": [
+    { "if": { "properties": { "command": { "const": "cancel" } } },
+      "then": { "properties": { "args": { "type": "object", "required": ["bug_id"], "additionalProperties": false,
+                "properties": { "bug_id": { "type": "string", "pattern": "^JDK-[0-9]{7,}$" } } } } } },
+    { "if": { "properties": { "command": { "const": "release-retry" } } },
+      "then": { "properties": { "args": { "type": "object", "required": ["tag"], "additionalProperties": false,
+                "properties": { "tag": { "type": "string", "minLength": 1 } } } } } },
+    { "if": { "properties": { "command": { "enum": ["pause", "resume", "scan-now", "gc"] } } },
+      "then": { "properties": { "args": { "type": "object", "additionalProperties": false } } } }
+  ]
+}
+```
+
+| Command | Effect |
+|---------|--------|
+| `pause`, `resume` | Stop or resume dispatching. `chaosctl` also creates or removes `$JCHAOS_HOME/PAUSE` itself, so the pause works while the daemon is down |
+| `cancel` | Cancel all non-terminal jobs of the bug, close its open PR with a comment, and set the candidate `closed` (or `failed` if it has no PR) |
+| `scan-now` | Run the daily scan immediately |
+| `release-retry` | For a release in `verification_failed`: cut a new release branch at the current `master` tip, reset the attempt counter, and verify again ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)). Rejected for any other state |
+| `gc` | Run the disk guard collection now ([section 9](workspaces-and-git.md)) |
+
+## 14.5 `events.type` catalogue
+
+Types are lower-case snake_case. The catalogue only grows: a type is never renamed or reused. `detail_json` is an
+object. Fields marked in the table are the minimum, and more may be added.
+
+| Group | Type | Written when | `detail_json` minimum |
+|-------|------|--------------|-----------------------|
+| Daemon | `daemon_started`, `daemon_stopped` | Startup and shutdown | `mode`, `boot_id`, `version` |
+| | `reboot_detected` | `boot_id` differs at startup | `old`, `new` |
+| | `recovery_pass` | Recovery pass finished | `steps` (per step: `ok`, `repaired`) |
+| | `mode_changed` | Stored mode differs from `chaos.mode` | `from`, `to` |
+| | `db_rebuilt` | `state.db` was unusable and rebuilt | `reason` |
+| | `backup_done`, `disk_guard` | Daily backup, disk guard action | `path` or `free_gb` |
+| Commands | `command_applied`, `command_rejected` | An operator command was processed | `id`, `command`, `reason` for rejection |
+| | `paused`, `resumed` | Dispatcher pause state changed | `source` (`file`, `label`, `command`, `bob_outage`) |
+| Scan | `scan_started`, `scan_completed` | Daily scan | `since`, `tip`, counts of commits, new candidates, skipped (no bug ID) |
+| | `duplicate_bug_commit` | A commit for an already-known bug appeared later ([section 5.1.1](jobs-and-scheduling.md#511-several-upstream-commits-for-one-bug)) | `commit` |
+| Candidate | `candidate_created` | Row inserted | `upstream_commit`, `source` (`scan`, `prerequisite`) |
+| | `status_changed` | Any status transition | `from`, `to`, `reason` |
+| | `triage_verdict` | Triage result accepted | `outcome`, `security` |
+| | `prerequisite_added`, `prerequisite_unresolved` | Prerequisite recorded, or failed to resolve | `prerequisite_bug_id`, `commit` |
+| Job | `job_queued`, `job_started`, `job_succeeded`, `job_failed`, `job_lost`, `job_interrupted`, `job_cancelled` | Job state transitions | `kind`, `attempt`, `failure_reason` (failed), `exit_code` |
+| | `container_crash` | Abnormal container end | `exit_code`, `oom_killed`, `failure_reason` |
+| | `bob_unavailable` | Bob authentication or outage error | `streak` |
+| | `result_accepted`, `result_rejected` | `result.json` checked | `outcome`, or `errors` |
+| GitHub | `intent`, `intent_done` | Before and after an external side effect ([section 3.4.5](daemon-design.md#345-supporting-requirements)) | `action`, `target` (deterministic name), `result` |
+| | `github_unreachable`, `rate_limited` | Access failure, rate limit hit | `since` or `reset_at` |
+| | `label_reverted` | A human edit of a system label was reverted | `label` |
+| | `stage_blocked` | The Gateway refused an operation in stage mode | `operation`, `target` |
+| Pull request | `branch_pushed`, `pr_opened`, `review_posted` | Gateway side effects completed | `branch`, `pr`, `head_sha` |
+| | `ci_run_observed` | CI results recorded | `head_sha`, `run_id`, `conclusion`, `failed_jobs` |
+| | `gate_evaluated` | Merge Gate evaluated | `head_sha`, per gate `G1` to `G5` pass or fail |
+| | `ci_retrigger` | Empty retrigger commit pushed | `head_sha`, `count` |
+| | `branch_updated`, `pr_merged`, `pr_closed` | Train update, merge, closure | `merge_commit` or `reason` |
+| | `janitor` | The stale-PR pass acted | `action`, `pr` |
+| Release | `release_missed` | A due entry was superseded | `tag` |
+| | `release_bump_opened` | Version-bump PR opened | `tag`, `pr` |
+| | `release_branch_cut`, `release_verifying`, `release_tagged` | Release steps | `tag`, `base_sha`, `branch`, `run_id` |
+| | `verification_failed`, `tag_conflict` | Release could not be tagged | `tag`, `reason` (for example `CI_FAILED`, `CI_TIMED_OUT`, `RELEASE_JOB_FAILED`, `VERSION_MISMATCH`) |
+| | `release_retry` | `release-retry` applied | `tag`, `new_base_sha` |
+| Alerts | `alert_raised` | The alert issue was opened or commented on | `rule`, `issue` |
