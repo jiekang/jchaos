@@ -30,6 +30,7 @@ on:
     branches-ignore:
       - master
       - pr/*
+      - jchaos
   workflow_dispatch:
     inputs:
       platforms:
