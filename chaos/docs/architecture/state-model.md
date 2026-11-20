@@ -35,7 +35,9 @@ triage verdict exists):
 ### 4.2.1 Candidate status
 
 `candidates.status` is one of the values below. The terminal states are `merged`, `excluded`, `closed`, `failed`, and
-`skipped`. Releases do not depend on candidate states ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)).
+`skipped`. The issue of a candidate is **closed** when it reaches a terminal state (as completed for `merged`, as not
+planned for the others, [section 8.4](pull-request-lifecycle.md#84-terminal-outcomes)), so open issues are only in-flight
+work. Releases do not depend on candidate states ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)).
 
 | Status | Meaning |
 |--------|---------|
@@ -48,14 +50,14 @@ triage verdict exists):
 | `pr_open`, `reviewing`, `fixing`, `merging` | PR lifecycle states of [section 8.1](pull-request-lifecycle.md#81-state-machine). `merging` is not mirrored as a label (it shows as `status:reviewing`) |
 | `merged` | PR squash-merged into `master` |
 | `closed` | PR closed by the daemon (reject, fix ceiling, stale) |
-| `failed` | A `triage`, `author`, or `fix` job exhausted its attempts, an `author` or `fix` job returned `CANNOT_BACKPORT` without prerequisites, or a prerequisite failed, is unresolved, forms a cycle, or exceeds depth 5. Final |
+| `failed` | A `triage`, `author`, or `fix` job exhausted its attempts, an `author` or `fix` job returned `CANNOT_BACKPORT` without prerequisites, a prerequisite failed, is unresolved, forms a cycle, or exceeds `limits.max-prerequisite-depth`, or the PR's CI stayed unavailable with no retrigger left (`CI_UNAVAILABLE`, [section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)). Final |
 | `skipped` | Stage mode only: a human added `backport-skip` |
 
 ## 4.3 Label vocabulary
 
 | Label | Owner | Meaning |
 |-------|-------|---------|
-| `backport` | system | Marks a candidate issue. The watcher only reads issues with this label. |
+| `backport` | system | Marks a candidate issue. The watcher only reads issues with this label (open and closed). |
 | `status:discovered`, `status:staged`, `status:excluded`, `status:blocked`, `status:queued`, `status:authoring`, `status:pr-open`, `status:reviewing`, `status:fixing`, `status:merged`, `status:closed`, `status:failed`, `status:skipped` | system | Mirror of the SQLite state ([section 4.2.1](#421-candidate-status)). A human edit of these labels is ignored and reverted. `status:staged` marks an `ACCEPT` candidate held by stage mode until the daemon runs in production mode ([section 3.5.2](daemon-design.md#352-staged-candidates)). `status:blocked` means waiting for prerequisite backports. |
 | `review:approved` | system | Set on the PR when the latest `review` job for the current head SHA returned `APPROVE`. Removed on any new push. |
 | `cpu-security` | system | Set when the commit's triage result says `security: true` ([section 6](daily-scan.md)). Jobs with this label are prioritised and exempt from the open-PR ceiling. It has no effect on releases. |
@@ -64,6 +66,10 @@ triage verdict exists):
 | `chaos-paused` | human, kill switch | Only valid on the control issue (`[chaos] Control`, created by the daemon on first start and recorded in `sync_state` as `control_issue`). Pauses dispatching. Honoured in both modes. |
 
 `backport-retry` and `backport-priority` do not exist. Retry and priority are not human decisions in this system.
+
+**Label bootstrap.** At startup (after the recovery pass, before the scheduler resumes) the Gateway creates every label of
+the table above that is missing, with idempotent calls (`POST /repos/{r}/labels`, ignoring "already
+exists"). In stage mode this counts as a ledger write. `chaosctl doctor` checks that all labels exist.
 
 ## 4.4 Watch cycle (every 60 s)
 
@@ -94,7 +100,7 @@ are committed with `synchronous=FULL` ([section 3.4.5](daemon-design.md#345-supp
 
 | Table | Key columns |
 |-------|-------------|
-| `candidates` | `bug_id` (PK), `title`, `upstream_commit` (the first commit of `openjdk/jdk` for the bug), `security` (boolean), `triage_verdict` (`ACCEPT` / `EXCLUDE`), `triage_reason`, `status` ([section 4.2.1](#421-candidate-status)), `issue_number`, `branch`, `pr_number`, `attempts`, `ci_retriggers` (0 to 2, [section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)), `prerequisite_epoch`, `failure_reason`, `merge_commit`, `created_at`, `updated_at`. The full list of upstream commits is not stored: the daemon recomputes it from the mirror whenever it writes `job.json` ([section 5.1.1](jobs-and-scheduling.md#511-several-upstream-commits-for-one-bug)) |
+| `candidates` | `bug_id` (PK), `title`, `upstream_commit` (the one commit of `openjdk/jdk` for the bug, [section 5.1.1](jobs-and-scheduling.md#511-one-upstream-commit-per-bug)), `security` (boolean), `triage_verdict` (`ACCEPT` / `EXCLUDE`), `triage_reason`, `status` ([section 4.2.1](#421-candidate-status)), `issue_number`, `branch`, `pr_number`, `ci_retriggers` (at most `limits.max-ci-retriggers`, enforced by the daemon, [section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)), `prerequisite_epoch`, `failure_reason`, `merge_commit`, `created_at`, `updated_at`. The upstream commit is stored in `candidates` and written to `job.json` ([section 5.1.1](jobs-and-scheduling.md#511-one-upstream-commit-per-bug)) |
 | `candidate_prerequisites` | `bug_id`, `prerequisite_bug_id` (together PK), `prerequisite_commit`. Tracks prerequisite dependencies between candidates. `bug_id` remains `blocked` until `prerequisite_bug_id` is `merged` on `master`. If a prerequisite is not in `candidates` and not present on `master`, the daemon auto-discovers it ([section 5.3.1](jobs-and-scheduling.md#531-prerequisite-sequencing-and-cascading-failures)). |
 | `jobs` | `job_id` (PK), `bug_id`, `kind` (`triage` / `author` / `review` / `fix` / `release`), `trigger_fingerprint`, `state` (`QUEUED` / `RUNNING` / `SUCCEEDED` / `FAILED` / `LOST` / `INTERRUPTED` / `CANCELLED`), `attempt`, `container_id`, `worktree_path`, `lease_until`, `not_before` (backoff), `started_at`, `finished_at`, `exit_code`, `failure_reason`, `result_json` |
 | `ci_runs` | `pr_number`, `head_sha` (together PK), `run_id`, `base_sha` (the `master` tip contained in the head), `status`, `conclusion`, `failed_jobs_json`, `observed_at`. Cache of GitHub Actions results used by Merge Gate G3 and G4 (strict, no baseline) |

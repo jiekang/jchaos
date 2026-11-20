@@ -16,19 +16,26 @@
 * **Ref allowlist**: fine-grained tokens cannot be limited to branches, so the Gateway enforces it in code. It pushes only
   `refs/heads/backport/*`, `refs/heads/release-prep/*`, new `refs/heads/release/*` branches, and new `refs/tags/*` release
   tags, and it changes `master` only by merging a pull request through the API. It never pushes to `jchaos` (which holds
-  the daemon's own code and skills), never force-pushes, never updates or deletes an existing release branch, and never
+  the daemon's own code and skills), never force-pushes, never updates or deletes an existing release branch (a replacement
+  release branch after a failed verification is created by the operator, with the owner on the ruleset bypass list, and
+  registered with `chaosctl release-verify`, [section 5.4.1](jobs-and-scheduling.md#541-release-schedule)), and never
   moves or deletes a tag. Branch protection on `master`, a `release/*` branch ruleset, and a tag ruleset ([section 10.2](configuration-and-operations.md#102-deployment))
   back this up on the GitHub side, with the owner on their bypass list.
 * **Untrusted agent output**: `result.json` is schema-validated, and branch contents are path-checked before push ([section 8.2](pull-request-lifecycle.md#82-opening-a-pr)).
   Upstream commit messages, JBS content (which the agent fetches itself), and CI logs are treated as data, with the
   skills instructing agents to ignore embedded instructions (prompt-injection hygiene). The prompt templates contain no
   candidate text. Because `bob run` pre-approves every tool, the container (rootless, no GitHub credentials,
-  restricted network, read-only root filesystem) is the sandbox, and a hijacked agent can at worst damage its own
+  egress limited to the allowlist proxy, read-only root filesystem) is the sandbox, and a hijacked agent can at worst damage its own
   worktree and `/job` directory, and spend Bob budget up to its `--max-turns` and `--max-cost` caps.
+* **Network egress**: agent containers join an internal Podman network with no direct route out. Their only
+  egress is the allowlist HTTPS proxy container run by the operator (attached to the internal network and to an external one,
+  CONNECT only, `proxy.allowed-hosts`), reached through `HTTPS_PROXY` ([section 7.2](agent-containers.md#network-egress)).
+  The proxy publishes no host port and never binds to `0.0.0.0`, and all upstream TLS is verified end to end because
+  CONNECT only tunnels. The `release` container has **no network** (`--network none`).
 * **Container isolation**: containers run under **rootless Podman**, driven through the `podman` CLI.
   There is no privileged daemon or socket and no `docker` group membership, so a container escape lands in an
   unprivileged user account rather than root.
-* **No listeners**: the daemon opens no network port, so there is nothing to bind to `0.0.0.0`. The Quarkus HTTP server
+* **No listeners**: the daemon opens no network port, so there is nothing to bind to `0.0.0.0`. The egress proxy is a separate operator-run container, not part of the daemon. The Quarkus HTTP server
   is disabled (`quarkus.http.host-enabled=false`), and no management, health, or metrics endpoint is enabled.
 * **TLS and certificates**: all outbound calls use HTTPS with verification on and explicit timeouts. No call disables certificate verification.
 * **Secrets in logs**: logs and `events` never contain tokens. The logger redacts values of known secret variables, and
@@ -47,4 +54,4 @@
 * **Stage mode**: with `chaos.mode=stage` (the default) the GitHub Gateway refuses every push, PR, review, merge, branch,
   and tag operation, in addition to the watcher and dispatcher not requesting them ([section 3.5.4](daemon-design.md#354-restrictions-in-stage-mode)).
   Only `triage` containers run, and they have the same isolation as any other agent container.
-* **Dependency hygiene**: the daemon is built with Maven against the Quarkus platform BOM, which pins all managed dependency versions. The few extra dependencies (SQLite JDBC driver, Flyway, JSON Schema validator) are pinned explicitly, the resolved set is locked and scanned for vulnerabilities in CI, and the Quarkus platform is kept on the latest supported release. The daemon is run on a supported JDK LTS release.
+* **Dependency hygiene**: the daemon is built with Maven against the Quarkus platform BOM, which pins all managed dependency versions. The few extra dependencies (SQLite JDBC driver, Flyway, JSON Schema validator) are pinned explicitly, the resolved set is locked and scanned for vulnerabilities in CI, and the Quarkus platform is kept on the latest supported release. The daemon is run on Java 25 (LTS) or newer.

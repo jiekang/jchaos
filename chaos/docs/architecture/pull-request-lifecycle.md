@@ -29,6 +29,7 @@ stateDiagram-v2
     REVIEWING --> MERGING: APPROVE and gate passes
     MERGING --> MERGED
     REVIEWING --> CLOSED: REJECT, fix ceiling, or stale
+    REVIEWING --> FAILED: CI unavailable and no retrigger left (T14)
     FIXING --> CLOSED: fix ceiling reached or CANNOT_BACKPORT
     MERGED --> [*]
     EXCLUDED --> [*]
@@ -106,10 +107,9 @@ JBS: JDK-<7-digit id>
 Assisted-by: IBM Bob
 ```
 
-When a candidate has several upstream commits ([section 5.1.1](jobs-and-scheduling.md#511-several-upstream-commits-for-one-bug)),
-the subject is that of the first commit and there is one `Backport of <sha>` line per commit, oldest first.
-
-The author is `jchaos <jchaos@users.noreply.github.com>`, `Reviewed-by` lines are never added, and `.jcheck` is not
+The commits on the PR branch are authored by `jchaos <jchaos@users.noreply.github.com>`. The squash commit on `master`
+is created by GitHub through the REST API, and the system accepts whatever author GitHub records for it (probably the
+PR opener). `Reviewed-by` lines are never added, and `.jcheck` is not
 enforced. A gate that fails for a plausibly fixable reason triggers T8 or T7. A gate that cannot pass becomes a closure.
 
 **CI failures and retriggering.** A failing CI job is never tolerated. T8 starts a `fix` job with `ci-failure.log`, and
@@ -117,14 +117,21 @@ the fix agent first judges whether the failure is related to the PR. If it is, t
 feedback. If it is **unrelated** (a flaky test, an environment or runner problem), the agent returns the outcome
 `CI_UNRELATED` with its evidence in `summary`, and the daemon pushes an **empty commit** (message `Retrigger CI`, the
 daemon identity, parent equal to the PR head) to the PR branch, which starts a new run. The empty commit is a daemon
-sync commit, so G1 carries over to it and no re-review is needed. At most **2 retriggers per PR** are made
-(`candidates.ci_retriggers`). A third `CI_UNRELATED` is treated like a related failure, so the `fix` job must change
+sync commit, so G1 carries over to it and no re-review is needed. At most `limits.max-ci-retriggers` (default **2**)
+retriggers per PR are made (`candidates.ci_retriggers`, shared with T14). A further `CI_UNRELATED` is treated like a related failure, so the `fix` job must change
 code, or the ceiling of `limits.max-fix-attempts` closes the PR. Every `fix` job, including one that ends in
 `CI_UNRELATED`, counts toward that ceiling.
 
+**CI unavailable (T14).** A run that never starts within `ci.start-timeout` of the push (no run for the head SHA is
+listed), is cancelled by anything other than the superseding push of a newer head, or exceeds `ci.timeout` is an
+infrastructure fault, not a PR fault. It has no failed job and no log, so no `fix` job runs. The daemon pushes the same
+empty `Retrigger CI` commit as above (a sync commit, so G1 carries over), counted against `limits.max-ci-retriggers`
+together with the `CI_UNRELATED` retriggers. When none is left, the daemon closes the PR with a comment and the
+candidate becomes `failed` with `failure_reason = "CI_UNAVAILABLE"`.
+
 **Merge train.** Every merge advances the `master` tip, which invalidates the CI result of every other open PR (G5).
 To avoid re-running full CI for every PR on every merge, the daemon merges **one PR at a time**. When a PR reaches
-`APPROVE` (G1), it joins a queue ordered `cpu-security` first, then oldest. Only the PR at the head of
+`APPROVE` (G1), it joins a queue ordered **version-bump PRs first** (below), then `cpu-security`, then oldest. Only the PR at the head of
 the queue is brought up to date. When its head does not contain the current tip (T7) and merges cleanly, the
 Gateway updates the branch with a merge commit (`PUT /repos/{r}/pulls/{n}/update-branch`), which pushes a new head SHA and
 starts a new CI run. G1 carries over to that commit only if its parents are the reviewed head and a `master` tip
@@ -137,10 +144,19 @@ commit, and it applies the same strict condition as G3 and G4.
 **Version-bump PRs.** The daemon-made PR of [section 5.4.2](jobs-and-scheduling.md#542-version-bump) (branch
 `release-prep/<version>`) goes through the same train and the same G2 to G5. Its content is deterministic, so G1 is
 replaced by a daemon check that the diff touches only `make/autoconf/version-numbers` and equals the expected two-line
-change. No `review` job runs for it, and it does not count toward `limits.max-open-prs`.
+change. No `review` job runs for it, and it does not count toward `limits.max-open-prs`. It has the **top priority on the
+train**, ahead of `cpu-security` PRs: it needs no review, so as soon as it is open it is the next PR to be brought up to
+date once the PR currently being merged has landed.
 
 ## 8.4 Terminal outcomes
 
-Every PR must end up merged or closed. The daemon enforces this: a janitor pass in the daily cycle
+Every PR must end up merged or closed. The daemon enforces this: a janitor pass, run once after each daily scan and once
+at the end of the startup recovery pass ([section 3.4.3](daemon-design.md#343-recovery-pass)),
 lists open `backport/*` PRs with no live job and no recent activity, and either schedules the next
 action (review, fix, merge) or closes them with a reason comment.
+
+**Issues close with their candidate.** When a candidate reaches any terminal state (`merged`, `excluded`, `closed`,
+`failed`, or `skipped`), the daemon closes its issue after setting the final `status:*` label: as completed for `merged`,
+and as not planned for the others. Open issues are therefore only in-flight work (including `staged` candidates in
+stage mode). A `backport-accept` label added to a closed `excluded` issue is read like any other, and the daemon reopens
+the issue when it moves the candidate to `staged` ([section 3.5.2](daemon-design.md#352-staged-candidates)).

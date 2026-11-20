@@ -16,3 +16,6 @@ NashornProfile.txt
 **/JTwork/**
 /compile_commands.json
 /.cache
+
+# Local Bob Shell install copied into the agent image (never committed)
+/chaos/bobshell/

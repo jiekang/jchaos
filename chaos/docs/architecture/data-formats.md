@@ -29,8 +29,7 @@ CREATE TABLE candidates (
   issue_number       INTEGER UNIQUE,                                       -- one issue per bug
   branch             TEXT,
   pr_number          INTEGER UNIQUE,
-  attempts           INTEGER NOT NULL DEFAULT 0,
-  ci_retriggers      INTEGER NOT NULL DEFAULT 0 CHECK (ci_retriggers BETWEEN 0 AND 2),
+  ci_retriggers      INTEGER NOT NULL DEFAULT 0 CHECK (ci_retriggers >= 0),  -- limit: limits.max-ci-retriggers
   prerequisite_epoch INTEGER NOT NULL DEFAULT 0,
   failure_reason     TEXT,
   merge_commit       TEXT,
@@ -77,7 +76,7 @@ CREATE TABLE ci_runs (
   head_sha         TEXT NOT NULL CHECK (length(head_sha) = 40),
   run_id           INTEGER,
   base_sha         TEXT,                                                   -- master tip contained in the head
-  status           TEXT,                                                   -- GitHub run status
+  status           TEXT,                                                   -- GitHub run status, or 'not_started' (daemon-set, T14)
   conclusion       TEXT,                                                   -- GitHub run conclusion
   failed_jobs_json TEXT,
   observed_at      TEXT NOT NULL,
@@ -128,12 +127,12 @@ Conventions the schema relies on:
 | `last_watch_ok` | Timestamp of the last successful watch cycle (heartbeat) |
 | `last_scan_ok`, `last_scan_started` | Timestamps of the daily scan |
 | `scan_since` | The fixed first-scan start date |
-| `upstream_tip` | SHA of the `openjdk/jdk` tip at the last scan (also the high-water mark) |
+| `upstream_tip` | SHA of `refs/remotes/upstream-jdk/master` at the last scan (the high-water mark, [section 6](daily-scan.md)) |
 | `issues_watermark`, `issues_etag`, `prs_etag` | Watcher watermark and conditional-request validators ([section 4.4](state-model.md#44-watch-cycle-every-60-s)) |
 | `control_issue`, `daily_issue` | Issue numbers of `[chaos] Control` and the current daily summary |
 | `dispatch_paused_until` | End of a Bob-outage pause, or empty |
 | `bob_unavailable_streak` | Consecutive Bob auth or outage failures (alert at 3) |
-| `release:<tag>` | JSON `{"state","release_branch","base_sha","ci_run_id","tag","reason"}`, `state` one of `missed`, `cut`, `verifying`, `tagged`, `verification_failed`, `tag_conflict` ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)) |
+| `release:<tag>` | JSON `{"state","release_branch","base_sha","ci_run_id","tag","reason"}`, `state` one of `missed`, `cut`, `verifying`, `tagged`, `verification_failed`, `tag_conflict`. `release-verify` moves `verification_failed` to `verifying` with a new `release_branch` and `base_sha` ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)) |
 | `release_bump:<tag>` | JSON `{"state","bump_branch","bump_pr","base_sha"}`, `state` one of `opened`, `merged`, `closed` ([section 5.4.2](jobs-and-scheduling.md#542-version-bump)) |
 
 ## 14.3 Agent job input and result
@@ -151,13 +150,12 @@ Conventions the schema relies on:
   "build_jobs": 5,
   "timeout_min": 60,
   "upstream_commit": "0123456789abcdef0123456789abcdef01234567",
-  "upstream_commits": ["0123456789abcdef0123456789abcdef01234567"],
   "branch": "backport/JDK-8212345-fix-npe",
   "base_sha": "89abcdef0123456789abcdef0123456789abcdef",
   "head_sha": "fedcba9876543210fedcba9876543210fedcba98",
   "pr_number": 12,
   "test_targets": ["test/jdk/java/util/HashMap/Foo.java"],
-  "feedback": []
+  "feedback": [{ "source": "review", "file": "review-1234567.md" }]
 }
 ```
 
@@ -167,7 +165,8 @@ Conventions the schema relies on:
 * The daemon applies checks the schemas cannot express: `head_sha` equals the worktree `HEAD`, `bug_id` and `kind`
   equal the job's, `prerequisites[].commit` exists upstream and its subject starts with the bug ID
   ([section 5.3.1](jobs-and-scheduling.md#531-prerequisite-sequencing-and-cascading-failures)), and a `fix` result of
-  `CI_UNRELATED` is accepted only while `ci_retriggers_left` was above 0.
+  `CI_UNRELATED` is accepted only while `ci_retriggers_left` was above 0. Feedback files are named
+  `review-<review_id>.md`, `ci-failure.log`, and `conflict.txt`.
 
 ## 14.4 Operator command files
 
@@ -188,16 +187,17 @@ command is recorded in its `command_applied` event, and a file whose `id` is alr
     "schema":  { "const": "jchaos.command.v1" },
     "id":      { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$" },
     "ts":      { "type": "string", "format": "date-time" },
-    "command": { "enum": ["pause", "resume", "cancel", "scan-now", "release-retry", "gc"] },
+    "command": { "enum": ["pause", "resume", "cancel", "scan-now", "release-verify", "gc"] },
     "args":    { "type": "object" }
   },
   "allOf": [
     { "if": { "properties": { "command": { "const": "cancel" } } },
       "then": { "properties": { "args": { "type": "object", "required": ["bug_id"], "additionalProperties": false,
                 "properties": { "bug_id": { "type": "string", "pattern": "^JDK-[0-9]{7,}$" } } } } } },
-    { "if": { "properties": { "command": { "const": "release-retry" } } },
-      "then": { "properties": { "args": { "type": "object", "required": ["tag"], "additionalProperties": false,
-                "properties": { "tag": { "type": "string", "minLength": 1 } } } } } },
+    { "if": { "properties": { "command": { "const": "release-verify" } } },
+      "then": { "properties": { "args": { "type": "object", "required": ["tag", "branch"], "additionalProperties": false,
+                "properties": { "tag": { "type": "string", "minLength": 1 },
+                                "branch": { "type": "string", "pattern": "^release/.+" } } } } } },
     { "if": { "properties": { "command": { "enum": ["pause", "resume", "scan-now", "gc"] } } },
       "then": { "properties": { "args": { "type": "object", "additionalProperties": false } } } }
   ]
@@ -209,7 +209,7 @@ command is recorded in its `command_applied` event, and a file whose `id` is alr
 | `pause`, `resume` | Stop or resume dispatching. `chaosctl` also creates or removes `$JCHAOS_HOME/PAUSE` itself, so the pause works while the daemon is down |
 | `cancel` | Cancel all non-terminal jobs of the bug, close its open PR with a comment, and set the candidate `closed` (or `failed` if it has no PR) |
 | `scan-now` | Run the daily scan immediately |
-| `release-retry` | For a release in `verification_failed`: cut a new release branch at the current `master` tip, reset the attempt counter, and verify again ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)). Rejected for any other state |
+| `release-verify` | For a release in `verification_failed`, with a replacement branch the operator created. Accepted only if the branch name starts with `release/<tag>-`, it exists on `origin`, its head is reachable from `master`, and `make/autoconf/version-numbers` at its head matches the scheduled version and date. The daemon records the head as `base_sha`, resets attempts, sets the release `verifying`, and runs the normal verify and tag steps ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)). Rejected (`command_rejected`) otherwise |
 | `gc` | Run the disk guard collection now ([section 9](workspaces-and-git.md)) |
 
 ## 14.5 `events.type` catalogue
@@ -228,7 +228,7 @@ object. Fields marked in the table are the minimum, and more may be added.
 | Commands | `command_applied`, `command_rejected` | An operator command was processed | `id`, `command`, `reason` for rejection |
 | | `paused`, `resumed` | Dispatcher pause state changed | `source` (`file`, `label`, `command`, `bob_outage`) |
 | Scan | `scan_started`, `scan_completed` | Daily scan | `since`, `tip`, counts of commits, new candidates, skipped (no bug ID) |
-| | `duplicate_bug_commit` | A commit for an already-known bug appeared later ([section 5.1.1](jobs-and-scheduling.md#511-several-upstream-commits-for-one-bug)) | `commit` |
+| | `duplicate_bug_commit` | A further commit for an already-known bug appeared later and is not backported ([section 5.1.1](jobs-and-scheduling.md#511-one-upstream-commit-per-bug)) | `commit` |
 | Candidate | `candidate_created` | Row inserted | `upstream_commit`, `source` (`scan`, `prerequisite`) |
 | | `status_changed` | Any status transition | `from`, `to`, `reason` |
 | | `triage_verdict` | Triage result accepted | `outcome`, `security` |
@@ -244,12 +244,12 @@ object. Fields marked in the table are the minimum, and more may be added.
 | Pull request | `branch_pushed`, `pr_opened`, `review_posted` | Gateway side effects completed | `branch`, `pr`, `head_sha` |
 | | `ci_run_observed` | CI results recorded | `head_sha`, `run_id`, `conclusion`, `failed_jobs` |
 | | `gate_evaluated` | Merge Gate evaluated | `head_sha`, per gate `G1` to `G5` pass or fail |
-| | `ci_retrigger` | Empty retrigger commit pushed | `head_sha`, `count` |
+| | `ci_retrigger` | Empty retrigger commit pushed | `head_sha`, `count`, `cause` (`ci_unrelated`, `ci_unavailable`) |
 | | `branch_updated`, `pr_merged`, `pr_closed` | Train update, merge, closure | `merge_commit` or `reason` |
 | | `janitor` | The stale-PR pass acted | `action`, `pr` |
 | Release | `release_missed` | A due entry was superseded | `tag` |
 | | `release_bump_opened` | Version-bump PR opened | `tag`, `pr` |
 | | `release_branch_cut`, `release_verifying`, `release_tagged` | Release steps | `tag`, `base_sha`, `branch`, `run_id` |
-| | `verification_failed`, `tag_conflict` | Release could not be tagged | `tag`, `reason` (for example `CI_FAILED`, `CI_TIMED_OUT`, `RELEASE_JOB_FAILED`, `VERSION_MISMATCH`) |
-| | `release_retry` | `release-retry` applied | `tag`, `new_base_sha` |
+| | `verification_failed`, `tag_conflict` | Release could not be tagged | `tag`, `reason` (for example `CI_FAILED`, `CI_TIMED_OUT`, `CI_NOT_STARTED`, `RELEASE_JOB_FAILED`, `VERSION_MISMATCH`) |
+| | `release_verified` | `release-verify` applied | `tag`, `branch`, `base_sha` |
 | Alerts | `alert_raised` | The alert issue was opened or commented on | `rule`, `issue` |

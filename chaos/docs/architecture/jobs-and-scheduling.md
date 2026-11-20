@@ -6,9 +6,9 @@
 
 | Kind | Runs in container | Skill | Input | Output (`result.json` and worktree) |
 |------|-------------------|-------|-------|-------------------------------------|
-| `triage` | yes, for **every** new candidate (there is no deterministic filter) | `triage-patch` | Upstream commit(s) (from `openjdk/jdk`, [section 5.1.1](#511-several-upstream-commits-for-one-bug)). The agent fetches JBS itself | Verdict `ACCEPT` / `EXCLUDE`, `security` flag, rationale, optional `prerequisites`, suggested test targets |
+| `triage` | yes, for **every** new candidate (there is no deterministic filter) | `triage-patch` | Upstream commit (from `openjdk/jdk`, [section 5.1.1](#511-one-upstream-commit-per-bug)). The agent fetches JBS itself | Verdict `ACCEPT` / `EXCLUDE`, `security` flag, rationale, optional `prerequisites`, suggested test targets |
 | `author` | yes | `backport-author` | Candidate, fresh worktree on the `master` tip | Local branch `backport/JDK-<id>-<slug>` with commits, adaptation notes, build and test summary. `CANNOT_BACKPORT` may carry `prerequisites` ([section 5.3.1](#531-prerequisite-sequencing-and-cascading-failures)) |
-| `review` | yes | `backport-reviewer` | PR head SHA, upstream commit(s) | Verdict `APPROVE` / `REQUEST_CHANGES` / `REJECT`, findings list, test evidence (the re-run `tests.targets`) |
+| `review` | yes | `backport-reviewer` | PR head SHA, upstream commit | Verdict `APPROVE` / `REQUEST_CHANGES` / `REJECT`, findings list, test evidence (the re-run `tests.targets`) |
 | `fix` | yes | `backport-author` (fix mode) | PR branch, outstanding feedback or conflict | Additional commits on the existing PR branch and response notes (`READY`), `CANNOT_BACKPORT`, or `CI_UNRELATED` when a CI failure is not caused by the PR ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)) |
 | `release` | yes | none (deterministic script `chaos/scripts/release.sh`, no agent) | Scheduled release tag whose date is due ([section 5.4.1](#541-release-schedule)), detached worktree at the head of the release branch `release/<tag>-<short-sha>` (equal to `base_sha`, the `master` tip when the branch was cut) | No `result.json`. The exit code (0 pass, non-zero fail) and `/job/release.log` of the `make images` and version-string check. The daemon records the outcome, and the annotated release tag is created only if the verification succeeds ([section 5.4](#54-release-and-tagging)). |
 
@@ -16,15 +16,13 @@ Daily ingestion, GitHub synchronisation, gate evaluation, pushes, merges, and ta
 code**, not agent jobs. The PR build and test gate is not a job at all: it is run by GitHub Actions and read back by the
 Merge Gate ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)). Agents are used only where judgement or code adaptation is needed.
 
-### 5.1.1 Several upstream commits for one bug
+### 5.1.1 One upstream commit per bug
 
-A candidate is one bug (`candidates.bug_id`), but a bug can have more than one commit on `openjdk/jdk` (for example a
-change that was split into parts). Whenever the daemon writes `job.json` for a `triage`, `author`, `review`, or `fix`
-job, it lists **all** commits on the upstream mainline of the mirror whose subject starts with `<7-digit id>:`, oldest
-first (`git log --reverse --grep='^<id>:'` on the upstream ref), in `upstream_commits`. `upstream_commit` is the first
-of them and is the one stored in `candidates`. The author backports them in order as one PR, and the reviewer
-compares against all of them. A commit with that bug ID that appears upstream after the PR was opened is not added to
-it: it is recorded as an `events` row of type `duplicate_bug_commit` and counted in the daily summary.
+A candidate is one bug (`candidates.bug_id`) and one upstream commit (`candidates.upstream_commit`): the first commit
+on the `openjdk/jdk` mainline whose subject starts with `<7-digit id>:`. The system does not support a bug that was
+split into several upstream commits. Every further commit with that bug ID, whether it appears in the same scan or
+later, is **not** backported: it raises an alert, is recorded as an `events` row of type `duplicate_bug_commit`, and is
+counted in the daily summary. An operator who wants such a change can handle it outside the system.
 
 ## 5.2 Trigger table
 
@@ -42,17 +40,20 @@ longer exist, and their numbers are not reused.)
 | T4 | PR opened by the daemon and not yet reviewed at its current head SHA. A new head that is only a daemon sync commit (a `master` merge commit made by `update-branch` or a `fix` conflict merge whose first parent is the reviewed head) is **not** re-reviewed, and G1 carries over to it (see the merge train in [section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)) | `review` | `pr_number + head_sha` |
 | T5 | Reviewer verdict `REQUEST_CHANGES` | `fix` | `pr_number + review_id` |
 | T7 | The PR at the head of the merge train does not contain the current `master` tip (base drift) | Clean merge: no job, the daemon updates the branch. Conflict: `fix` | `pr_number + base_sha` |
-| T8 | The CI run for the PR head completes with any failed `build-*` or `test-*` job (G3 or G4, with no baseline tolerance) | `fix` (with `ci-failure.log`). If the agent returns `CI_UNRELATED`, the daemon pushes an empty retrigger commit, at most twice per PR | `pr_number + head_sha` |
+| T8 | The CI run for the PR head completes with any failed `build-*` or `test-*` job (G3 or G4, with no baseline tolerance) | `fix` (with `ci-failure.log`). If the agent returns `CI_UNRELATED`, the daemon pushes an empty retrigger commit, at most `limits.max-ci-retriggers` (default 2) times per PR | `pr_number + head_sha` |
 | T9 | A date in the release schedule is due and its release is not yet recorded ([section 5.4.1](#541-release-schedule)) | `release` (the daemon first cuts the release branch, and the merge train keeps running) | `release_tag + base_sha` |
-| T13 | `release.version-bump-days` before a scheduled release date, the `master` tree does not yet carry that release's version ([section 5.4.2](#542-version-bump)) | no job (the daemon opens the version-bump PR) | `release_tag` |
+| T13 | `release.version-bump-days` (default 1) before a scheduled release date, the `master` tree does not yet carry that release's version ([section 5.4.2](#542-version-bump)) | no job (the daemon opens the version-bump PR) | `release_tag` |
+| T14 | The CI run for the PR head did not start within `ci.start-timeout`, was cancelled (not by the superseding push of a newer head), or exceeded `ci.timeout` ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)). This is an infrastructure fault, not a PR fault, so there is no failed job and no log to give an agent | no job (the daemon pushes an empty retrigger commit, counted against `limits.max-ci-retriggers`. When none is left, it closes the PR and the candidate becomes `failed` with `failure_reason = "CI_UNAVAILABLE"`) | `pr_number + head_sha` |
 | T10 | **Stage mode only**: `backport-skip` added (cancel the candidate), or `backport-accept` added to an `excluded` candidate (set its verdict to `ACCEPT`, status `staged`) | cancel all non-terminal jobs for the bug, or none | n/a |
 | T11 | Reviewer verdict `APPROVE` | no job (records G1 and queues the PR on the merge train, [section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)) | n/a |
 | T12 | Gates G1 to G5 all hold | no job (daemon merges, [section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)) | n/a |
 
 A `fix` job has a ceiling of **3 attempts per PR** (`limits.max-fix-attempts`, counting every `fix` job including those
 that end in `CI_UNRELATED`). A PR that exhausts them, receives a `REJECT`, or sits without
-progress for 14 days is closed by the daemon with a comment explaining why, and its candidate becomes `failed`.
-`failed` is final: nothing in production mode reopens it.
+progress for 14 days is closed by the daemon with a comment explaining why, and its candidate becomes `closed`
+([section 4.2.1](state-model.md#421-candidate-status)). A PR whose CI is unavailable (T14) with no retrigger left is closed
+the same way, but its candidate becomes `failed` with `failure_reason = "CI_UNAVAILABLE"`. `closed` and `failed` are final:
+nothing in production mode reopens them.
 
 ## 5.3 Dispatch rules
 
@@ -65,7 +66,7 @@ The Dispatcher evaluates the queue every supervisor tick.
 3. **Per-bug exclusivity**: at most one non-terminal job per bug.
 4. **Priority order**: `cpu-security` items, then `fix`, then `review`, then `triage`, then `author` by oldest
    discovery. This keeps work already in flight moving before new work is started.
-5. **Backoff and attempt accounting**: a failed job (`FAILED` state due to workload/agent crash, OOM, timeout, reaching the Bob turn or cost limit, or invalid result, see [section 7.5](agent-containers.md#75-container-failure-modes-and-crash-recovery-policies)) increments its `attempt` counter and requeues with exponential delay (5 min, 30 min, 3 h) up to `limits.max-attempts` (default 3). Infrastructure faults (`LOST` / `INTERRUPTED`, and Bob authentication or API outage errors) do not increment `attempt`. `LOST` / `INTERRUPTED` requeue with zero delay as soon as the system recovers, and a Bob authentication or outage error pauses the dispatcher for 15 minutes first (after 3 consecutive occurrences the daemon also raises an alert, [section 12](observability.md#12-observability)). A `triage`, `author`, or `fix` job that exhausts its attempts makes the candidate `failed`, which is final. The same holds for an `author` or `fix` result of `CANNOT_BACKPORT` **without** `prerequisites`. A `CANNOT_BACKPORT` **with** `prerequisites` makes the candidate `blocked` instead ([section 5.3.1](#531-prerequisite-sequencing-and-cascading-failures)) and consumes no attempt.
+5. **Backoff and attempt accounting**: a failed job (`FAILED` state due to workload/agent crash, OOM, timeout, reaching the Bob turn or cost limit, or invalid result, see [section 7.5](agent-containers.md#75-container-failure-modes-and-crash-recovery-policies)) increments its `attempt` counter and requeues with the delays of `retry.backoff` (default 5 min, 30 min, 3 h; the last delay repeats) up to `limits.max-attempts` (default 3). Attempts are counted per candidate and job kind and are **derived from the `jobs` rows** (the `attempt` of the newest row of the same `(bug_id, kind)` and trigger lineage), so `candidates` has no attempt counter. Infrastructure faults (`LOST` / `INTERRUPTED`, and Bob authentication or API outage errors) do not increment `attempt`. `LOST` / `INTERRUPTED` requeue with zero delay as soon as the system recovers, and a Bob authentication or outage error pauses the dispatcher for `bob.outage-pause` (default 15 minutes) first (after 3 consecutive occurrences the daemon also raises an alert, [section 12](observability.md#12-observability)). A `triage`, `author`, or `fix` job that exhausts its attempts makes the candidate `failed`, which is final. The same holds for an `author` or `fix` result of `CANNOT_BACKPORT` **without** `prerequisites`. A `CANNOT_BACKPORT` **with** `prerequisites` makes the candidate `blocked` instead ([section 5.3.1](#531-prerequisite-sequencing-and-cascading-failures)) and consumes no attempt.
 6. **Open-PR ceiling**: at most `limits.max-open-prs` (default **15**) open backport PRs. When reached, new `author` jobs
    wait, except `cpu-security` ones. `review` and `fix` jobs are unaffected, so existing PRs can always
    reach a terminal state. There is **no daily cap** on author jobs: the concurrency cap and this ceiling are the only
@@ -89,7 +90,7 @@ To ensure backports apply cleanly and compile successfully, prerequisite relatio
 * **Promotion**: When the last unmerged prerequisite of a `blocked` candidate becomes `merged` on `master`, the candidate's status transitions to `queued`, triggering T2 to create and schedule an `author` job (the `prerequisite_epoch` of its fingerprint is incremented, so the repeat is a new job).
 * **Cascading Failure**: If any prerequisite of a candidate transitions to a terminal failed state (`failed`, `excluded`, `closed`, or `skipped`), the dependent candidate immediately transitions to `failed` with `failure_reason = "PREREQUISITE_FAILED (<prerequisite-bug-id>)"`, and any active jobs for it are cancelled. This failure cascades recursively to all dependent candidates.
 * **Auto-Discovery**: A prerequisite that is neither tracked in `candidates` nor present on `master` becomes a new candidate with status `discovered` (its `upstream_commit` is the verified commit above, regardless of `scan.since`), which triggers a `triage` job (T1). Its issue is created like any other.
-* **Depth and cycles**: The chain of prerequisites of one candidate is limited to **depth 5**. Adding an edge that would exceed it, or that would close a cycle (the prerequisite already depends, directly or transitively, on the dependent), makes the dependent candidate `failed` with `failure_reason = "PREREQUISITE_DEPTH"` or `"PREREQUISITE_CYCLE"`.
+* **Depth and cycles**: The chain of prerequisites of one candidate is limited to **`limits.max-prerequisite-depth`** (default 5). Adding an edge that would exceed it, or that would close a cycle (the prerequisite already depends, directly or transitively, on the dependent), makes the dependent candidate `failed` with `failure_reason = "PREREQUISITE_DEPTH"` or `"PREREQUISITE_CYCLE"`.
 * **Priority**: A prerequisite inherits the `cpu-security` flag of the dependent candidate for dispatch priority and the open-PR ceiling exemption.
 
 
@@ -126,7 +127,9 @@ default is the 2027 schedule of the JDK release calendar:
 There is no entry for March and September, the months of the feature releases (the upstream version numbers 11.0.36 and
 11.0.42 are not used). The schedule is configuration, not computed, because the calendar is subject to change and the
 version numbers do not increase by one per month. The operator edits `release.schedule` and restarts the daemon to
-change it ([section 10.1](configuration-and-operations.md#101-chaosproperties-defaults)).
+change it ([section 10.1](configuration-and-operations.md#101-chaosproperties-defaults)). The default covers only 2027,
+and the operator adds the entries for each later year. The daemon does not warn when no future entry remains, and no
+release is made after the last entry.
 
 **When a release is due (T9).** An entry is *due* from 00:00 host local time on its date. T9 fires in the first watch
 cycle in production mode in which an entry is due, is dated on or after `scan.since`, and has no `release:<tag>` record
@@ -146,7 +149,9 @@ cut and tagged.
      workflow runs on every branch except `master` and `pr/*`. The Gateway finds it by `head_sha=base_sha` **and**
      `head_branch` equal to the release branch and records
      the run in `sync_state`. For a release, the conclusion of every build and test job must be `success`, which is
-     exactly the condition of Merge Gate G3 and G4, with no tolerance. A run that does not complete within `ci.timeout` is recorded as `timed_out` (a verification failure).
+
+
+     exactly the condition of Merge Gate G3 and G4, with no tolerance. A run that does not complete within `ci.timeout` is recorded as `timed_out`, and one that does not start within `ci.start-timeout` of the push as `not_started` (both are verification failures). Unlike a PR, a release branch is never retriggered, because the daemon adds no commit to it.
    * **Release job.** The container runs `chaos/scripts/release.sh` on a detached worktree at the release branch head
      (`configure`, `make images`, and a check that `java -version` reports the scheduled version, which also requires `DEFAULT_VERSION_UPDATE` and
      `DEFAULT_VERSION_DATE` in `make/autoconf/version-numbers` to match, [section 5.4.2](#542-version-bump)). No agent is involved, so `BOB_API_KEY` is not passed to
@@ -154,15 +159,17 @@ cut and tagged.
      reruns on the same release branch and the same `base_sha`. Once its attempts are exhausted, the failure is recorded.
 3. **Tag, ONLY if verification succeeds.** When the release job has reached a terminal state and the CI run has completed:
    * **Success Case**: If the release job succeeds (exit code 0) AND the CI run succeeds (all build and test jobs conclude `success`), the daemon writes an `intent` event and creates the annotated tag (`jdk-<version>-ga` from the schedule, with `repo.tag-prefix` if set) on the release branch tip. The tag message records the version and scheduled date, the release branch, the `base_sha`, the previous release tag (if any), the backports merged since the previous release (candidates whose `merge_commit` is reachable from `base_sha` but not from the previous release's `base_sha`; the first 50, then "and N more"), and the successful verification summary. The daemon pushes the tag to `origin`, records it as `tagged` in `sync_state`, and creates a `[chaos] Release <tag>` report issue. The scheduled release is considered done.
-   * **Failure Case**: If either verification fails (the release job fails after attempts are exhausted, or any CI job fails, or CI times out), the daemon **MUST NOT** create the release tag. It writes a `verification_failed` event, leaves the release branch in place, raises an operator alert, and creates a detailed `[chaos] Release Failure <tag>` issue holding the build logs and test errors. The release state is set to `verification_failed` in `sync_state`.
-   * **Recovery and Retry (human)**: The system has **no automated repair** of a failed release. Because the Merge Gate applies the same strict CI condition as the release, a failure here normally means a flaky test, environment drift on the runners, a missing version bump, or a broken seed state, not a bad backport. A **human operator** resolves it and puts the fix on `master`: by direct push with the owner's ruleset bypass, or by merging a PR by hand. This is the **only** documented exception to "only the daemon writes `master`", and it happens outside the daemon. The daemon's Gateway never pushes to `master`. Once the fix is on `master`, the operator runs `chaosctl release-retry <tag>`. This causes the daemon to cut a NEW release branch `release/<tag>-<new-short-sha>` at the updated `master` tip (new `base_sha`), reset the attempt counter, and run verification again. This repeats until the JDK compiles and runs cleanly, ensuring that any published release tag is fully functional. A later scheduled release is independent of an earlier one that is still `verification_failed`. The failure issue names the failing CI jobs or the `release.sh` step and its reason code (for example `VERSION_MISMATCH`).
+   * **Failure Case**: If either verification fails (the release job fails after attempts are exhausted, or any CI job fails, or CI times out or does not start), the daemon **MUST NOT** create the release tag. It writes a `verification_failed` event, leaves the release branch in place, raises an operator alert, and creates a detailed `[chaos] Release Failure <tag>` issue holding the build logs and test errors. The release state is set to `verification_failed` in `sync_state`.
+   * **Recovery (human)**: The system has **no automated repair** of a failed release. Because the Merge Gate applies the same strict CI condition as the release, a failure here normally means a flaky test, environment drift on the runners, a missing version bump, or a broken seed state, not a bad backport. A **human operator** resolves it outside the daemon: they put the fix on `master` (by direct push with the owner's ruleset bypass, or by merging a PR by hand), and they **create the replacement release branch themselves** with their own credential, at a `master` commit that carries the scheduled version, named `release/<tag>-<short-sha>` (any name starting with `release/<tag>-` is accepted). These are the **only** documented exceptions to "only the daemon writes `master`" and "only the daemon creates release branches". The daemon's Gateway never pushes to `master` and never creates the replacement branch. The operator then runs `chaosctl release-verify <tag> <branch>`. The daemon accepts the command only if the release is `verification_failed`, the branch exists on `origin` and starts with `release/<tag>-`, its head is reachable from `master`, and `make/autoconf/version-numbers` at its head matches the scheduled version and date. It then records the branch head as the new `base_sha`, resets the attempt counter, sets the release state to `verifying`, and runs the same verification (the release job and the CI run of the branch head, which the operator's push started) and, only if both pass, the same tagging. A rejected command is recorded with the reason. This can be repeated until the JDK compiles and runs cleanly, so every published release tag is fully functional. A later scheduled release is independent of an earlier one that is still `verification_failed`. The failure issue names the failing CI jobs or the `release.sh` step and its reason code (for example `VERSION_MISMATCH`).
 4. **Branch changes.** The daemon never adds commits to a release branch. If the branch tip no longer equals `base_sha`
    at step 3 (someone pushed despite protection), the daemon raises an alert, tags `base_sha` itself (which is on the
    branch), and records the discrepancy in the tag message.
 5. **Immutability.** The daemon never force-pushes, moves, re-creates, or deletes a tag or a release branch. If the tag
    name already exists on `origin` at a different commit, the daemon raises an alert, records the release as
-   `tag_conflict` in `sync_state`, and takes no further action. Nothing later depends on that tag, so no one needs to
-   act. Branches of every release are left in place.
+   `tag_conflict` in `sync_state`, and takes no further action. Nothing later depends on that tag. `release-verify`
+   does not apply to `tag_conflict`, and the system has no recovery for it: the dead end is accepted for this
+   experiment, and any cleanup is a manual operation by the operator outside chaos. Branches of every release are left
+   in place by the daemon. The operator may delete an abandoned release branch manually.
 
 The recorded state of a release in `sync_state` (`release:<tag>`) is one of `missed`, `cut`, `verifying`, `tagged`,
 `verification_failed`, or `tag_conflict`.
@@ -173,7 +180,7 @@ A release reports the version of the tree it is cut from, and the version differ
 the scheduled version **before** the release branch is cut. The version is set by a **daemon-made version-bump PR**
 (trigger T13, no agent):
 
-1. `release.version-bump-days` (default **3**) days before the date of the next unreleased schedule entry (00:00 host
+1. `release.version-bump-days` (default **1**) days before the date of the next unreleased schedule entry (00:00 host
    local time), and only in production mode, the daemon reads `make/autoconf/version-numbers` at the `master` tip. If
    `DEFAULT_VERSION_UPDATE` equals the patch component of the scheduled version and `DEFAULT_VERSION_DATE` equals the
    schedule date, nothing is done (this is the case for the first release, 11.0.34 on 2027-01-19, in the seeded
@@ -185,11 +192,12 @@ the scheduled version **before** the release branch is cut. The version is set b
    `DEFAULT_VERSION_FEATURE` (11) and `DEFAULT_VERSION_INTERIM` (0), or startup fails.
 2. The PR goes through the normal pipeline of [section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate):
    strict CI (G3, G4), G2, G5 and the merge train, with G1 replaced by a daemon check of the exact diff. It is exempt
-   from `limits.max-open-prs`. A conflict (which only another change to the same two lines can cause) closes the PR, and
+   from `limits.max-open-prs`, and it has the **top priority on the merge train**, ahead of `cpu-security` PRs, so that it
+   is the next PR brought up to date and merged as soon as the PR currently being merged is done. A conflict (which only another change to the same two lines can cause) closes the PR, and
    the daemon opens `release-prep/<version>-2` from the new tip, never force-pushing.
 3. If the bump has not merged when the release becomes due (T9), the release branch is cut anyway and the release job
    fails verification with `VERSION_MISMATCH` (the failure issue says so). The operator merges the bump or fixes the
-   tree and runs `chaosctl release-retry <tag>` ([section 5.4](#54-release-and-tagging)).
+   tree, creates a new release branch, and runs `chaosctl release-verify <tag> <branch>` ([section 5.4](#54-release-and-tagging)).
 4. `chaosctl doctor` checks that `make/autoconf/version-numbers` exists on `master`, that the version values parse,
    and that they are consistent with the first unreleased schedule entry. This is the one-time seed check for the
    `master` content ([`plan.md`](../plan.md)).

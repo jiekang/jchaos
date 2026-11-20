@@ -47,3 +47,11 @@ Work with me to update the chaos architecture to better address backports that r
 Update the chaos architecture to remove the feature of backporting from openjdk/jdk11u releases. It will only consider backporting from openjdk/jdk. This is to significantly simplify the project for the purposes of the demo. Ask my questions as needed.
 
 Review the chaos architecture for gaps and work with me to address them by asking questions. Make sure it covers the purpose of the system and has all the information needed for you to implement it in a future task.
+
+Review the chaos architecture for consistency and completeness and work with me to address them by asking questions. Make sure it covers the purpose of the system and has all the information needed for you to implement it in a future task.
+
+Review the chaos architecture and prepare an implementation plan that will be worked on by IBM Bob. Consider separating phases and orchestrating multiple agents as needed.
+
+Ask me questions to resolve the open items in plan.md
+
+Review the implementation plan and ask me questions for anything that is still needed before working on the first implementation.

@@ -18,8 +18,7 @@ how confident you are and what you could not verify.
 
 ## Steps
 
-1. **Read the change.** `git show --stat <upstream_commit>` and then the diff, and the same for every further commit in
-   `upstream_commits` (usually there is only one). Note the changed files, whether tests
+1. **Read the change.** `git show --stat <upstream_commit>` and then the diff. Note the changed files, whether tests
    are included, and the subject line (`<7-digit id>: <title>`).
 2. **Check it is not already here.** `git log --oneline --grep="^<7-digit id>:" HEAD` in the worktree. A match means the
    fix is already on `master`: `EXCLUDE`.
@@ -37,7 +36,7 @@ how confident you are and what you could not verify.
 6. **Dry-run apply.** `git show <upstream_commit> | git apply --check` (never without `--check`, so the worktree stays
    unchanged). Note whether it applies cleanly, applies with path differences only, or conflicts, and which files
    conflict.
-7. **Identify prerequisites.** Check if the change depends on or requires other upstream commits (for example, JBS issue relationships, issue links, comments, or the code diff may refer to methods, classes, or behaviors introduced in another bug). If these prerequisite commits are not yet present in the JDK 11 branch, list each as `{ "bug_id": "JDK-1234567", "commit": "<full SHA of the openjdk/jdk commit>" }` under the `prerequisites` key in your `result.json` (find the commit with `git log --all --grep='^<id>:'` in the worktree; the daemon verifies it and searches itself if you omit it). If the prerequisite is massive/unrelated feature work that makes backporting inappropriate, `EXCLUDE` the candidate. However, if it's a standard bug fix dependency, you can `ACCEPT` the candidate and list the prerequisite so the system can sequence them. The chain of prerequisites is limited to depth 5 and must not be circular.
+7. **Identify prerequisites.** Check if the change depends on or requires other upstream commits (for example, JBS issue relationships, issue links, comments, or the code diff may refer to methods, classes, or behaviors introduced in another bug). If these prerequisite commits are not yet present in the JDK 11 branch, list each as `{ "bug_id": "JDK-1234567", "commit": "<full SHA of the openjdk/jdk commit>" }` under the `prerequisites` key in your `result.json` (find the commit with `git log --all --grep='^<id>:'` in the worktree; the daemon verifies it and searches itself if you omit it). If the prerequisite is massive/unrelated feature work that makes backporting inappropriate, `EXCLUDE` the candidate. However, if it's a standard bug fix dependency, you can `ACCEPT` the candidate and list the prerequisite so the system can sequence them. The chain of prerequisites has a configured maximum depth (the daemon fails the candidate beyond it) and must not be circular.
 8. **Classify security.** Set `security` to `true` when the change fixes a vulnerability. Evidence includes a CVE
    identifier, the JBS `security` component or `CVE-*` / `security-fix` labels, a fix to input validation, bounds
    checks, access control, cryptography, TLS, class loading, or deserialization behaviour that an attacker could

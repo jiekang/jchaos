@@ -32,12 +32,18 @@ $JCHAOS_HOME/
   The `openjdk/jdk` branches are fetched into `refs/remotes/upstream-jdk/`, and its tags are **never fetched**
   (`--no-tags`), so the daemon cannot push an upstream tag by accident and a release tag in `refs/tags/*` always means
   "created by this system on a release branch". `origin` tags are fetched into `refs/tags/*`.
+* **Mirror lock.** One in-process lock serialises every operation that mutates `mirror.git`: `git fetch`,
+  `git worktree add`, `git worktree remove`, `git worktree prune`, and `git fsck`. Read-only commands (`git log`,
+  `git show`, `git rev-list`) run without it.
 * **Release branches and tags.** The daemon creates `release/<tag>-<short-sha>` at `base_sha` and pushes it as a new ref.
+  After a `verification_failed`, the operator creates a replacement `release/<tag>-*` branch themselves and registers it
+  with `chaosctl release-verify` ([section 5.4.1](jobs-and-scheduling.md#541-release-schedule)). The daemon fetches and
+  uses it like any daemon-created release branch but never creates, moves, or deletes it.
   Once the release job and CI run are terminal and both succeeded, it creates an annotated tag in the mirror (the scheduled release tag, for example
   `jdk-11.0.34-ga`, [section 5.4.1](jobs-and-scheduling.md#541-release-schedule)) pointing at the release branch tip, and pushes it as a new ref ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)). Neither the
   branch nor the tag is ever updated, moved, re-created, or deleted by the daemon. If the tag name already exists on
   `origin` pointing at a different commit, the daemon raises an alert and does nothing.
-* Worktrees are deleted after a job reaches a terminal state, except failed jobs which keep their worktree and logs for 3 days for diagnosis.
+* Worktrees are deleted after a job reaches a terminal state, except failed jobs which keep their worktree and logs for `retention.failed-worktree` (default 3 days) for diagnosis.
 * **Git identity.** Every commit made by an agent or by the daemon uses `jchaos <jchaos@users.noreply.github.com>`.
   The agent gets it through `git -c user.name=... -c user.email=...` on its commands when git has no identity, and the
   daemon sets it through `GIT_AUTHOR_*` and `GIT_COMMITTER_*` environment variables for its own commits and tags.

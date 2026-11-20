@@ -1,11 +1,14 @@
 [← Architecture overview](architecture.md)
 
-# 13. Implementation Guide
+# 13. Implementation Guide and Plan
 
-This guide turns the architecture into a build plan. It fixes the source layout, the build, the way Bob is invoked, the
-test strategy, the implementation phases with their acceptance criteria, and the manual stage-mode acceptance
-procedure. Anything not decided here is decided by the section of the architecture that owns the topic. Items that are
-still open are in [`plan.md`](plan.md).
+This document is the authoritative implementation specification and execution plan for building `jchaos`. It fixes
+the repository layout, the build system, agent invocation contracts, testing strategy, Bob orchestration model,
+agent rules, work packages (WPs), phase gates, stage-mode acceptance procedure, and risk fallbacks. Anything not
+decided here is decided by the corresponding architecture document. Unresolved external items are tracked in
+[`plan.md`](plan.md).
+
+---
 
 ## 13.1 Repository layout (`jchaos` branch)
 
@@ -19,6 +22,7 @@ chaos/
   docker/
     Dockerfile.agent             jchaos-agent image
     prompts/<kind>.md            fixed prompt templates: triage, author, review, fix
+  bobshell/                      local Bob Shell install copied into the image (untracked, in .gitignore, never committed)
   daemon/                        the single Maven module (jchaosd + chaosctl)
     pom.xml
     src/main/java/jchaos/...
@@ -39,7 +43,7 @@ command-mode main class). The `jchaos` branch has no `.github/workflows` ([secti
 | `jchaos.config` | `ChaosConfig` (`@ConfigMapping(prefix = "chaos")`), mode enum | [10.1](architecture/configuration-and-operations.md#101-chaosproperties-defaults) |
 | `jchaos.store` | `StateStore` (single writer thread, read connections), Flyway migrations (`V1__schema.sql` is the DDL of [14.1](architecture/data-formats.md#141-sqlite-schema-migration-v1__schemasql)), DAOs for `candidates`, `candidate_prerequisites`, `jobs`, `ci_runs`, `events`, `daily_stats`, `sync_state` | [4.5](architecture/state-model.md#45-sqlite-schema-logical), [14](architecture/data-formats.md) |
 | `jchaos.scan` | `DailyScheduler`, upstream ingest from `openjdk/jdk`, candidate creation | [6](architecture/daily-scan.md) |
-| `jchaos.watch` | `LedgerWatcher`, trigger evaluation T1 to T13 (pure functions of state, T9 and T13 also of the release schedule and the clock), the prerequisite graph (blocking, promotion, cascade, depth and cycle checks, [5.3.1](architecture/jobs-and-scheduling.md#531-prerequisite-sequencing-and-cascading-failures)) | [4.4](architecture/state-model.md#44-watch-cycle-every-60-s), [5](architecture/jobs-and-scheduling.md) |
+| `jchaos.watch` | `LedgerWatcher`, trigger evaluation T1 to T14 (pure functions of state, T9 and T13 also of the release schedule and the clock), the prerequisite graph (blocking, promotion, cascade, depth and cycle checks, [5.3.1](architecture/jobs-and-scheduling.md#531-prerequisite-sequencing-and-cascading-failures)) | [4.4](architecture/state-model.md#44-watch-cycle-every-60-s), [5](architecture/jobs-and-scheduling.md) |
 | `jchaos.dispatch` | `Dispatcher`, dispatch rules, open-PR ceiling, triage slot limit, pause | [5.3](architecture/jobs-and-scheduling.md#53-dispatch-rules) |
 | `jchaos.supervisor` | `ContainerSupervisor`, failure classification, attempt accounting, `result.json` validation, `bob.jsonl` inspection | [7.5](architecture/agent-containers.md#75-container-failure-modes-and-crash-recovery-policies) |
 | `jchaos.gate` | `MergeGate` (strict G1 to G5, no baseline), merge train, CI run lookup, `CI_UNRELATED` retrigger commits | [8.3](architecture/pull-request-lifecycle.md#83-review-and-the-merge-gate) |
@@ -49,17 +53,19 @@ command-mode main class). The `jchaos` branch has no `.github/workflows` ([secti
 | `jchaos.release` | Release orchestration: `release.schedule` parsing and due-date rule, version-bump PR (T13), branch, `release` job, tag, tag message, `[chaos] Release` issue | [5.4](architecture/jobs-and-scheduling.md#54-release-and-tagging) |
 | `jchaos.recovery` | Startup recovery pass and reboot detection | [3.4](architecture/daemon-design.md#34-crash-and-reboot-recovery) |
 | `jchaos.ops` | Command files, `PAUSE` handling, alerting, daily report, log redaction filter, backups | [12](architecture/observability.md#12-observability) |
-| `jchaos.cli` | `chaosctl` commands (Picocli): `status`, `jobs`, `pause`, `resume`, `scan-now`, `cancel`, `release-retry`, `gc`, `doctor` (including the `master` seed check). Command files follow [14.4](architecture/data-formats.md#144-operator-command-files) | [10.2](architecture/configuration-and-operations.md#102-deployment) |
+| `jchaos.cli` | `chaosctl` commands (Picocli): `status`, `jobs`, `pause`, `resume`, `scan-now`, `cancel`, `release-verify`, `gc`, `doctor` (including the `master` seed check, the proxy and network check, and the label check). Command files follow [14.4](architecture/data-formats.md#144-operator-command-files) | [10.2](architecture/configuration-and-operations.md#102-deployment) |
 | `jchaos.result` | `result.json` and `job.json` models and validators (schema files `chaos/skills/chaos-job-contract/result.schema.json` and `job.schema.json`, copied onto the classpath at build time), plus the checks the schemas cannot express ([14.3](architecture/data-formats.md#143-agent-job-input-and-result)) | [7.3](architecture/agent-containers.md#73-resultjson-contract) |
 
 Rules that apply to all packages: components talk to GitHub only through `GitHubGateway`; they write to SQLite only
 through `StateStore`; they run `git` and `podman` only through `ProcessRunner`; and every external call has an explicit
 timeout.
 
+---
+
 ## 13.2 Build
 
-* **Tooling.** Maven with the Maven Wrapper checked in under `chaos/daemon/`. Java 21 is the language level
-  (`maven.compiler.release=21`). Quarkus is the **latest stable release at implementation time**, pinned through the
+* **Tooling.** Maven with the Maven Wrapper checked in under `chaos/daemon/`. Java 25 (LTS) is the language level
+  (`maven.compiler.release=25`). Quarkus is the **latest stable release at implementation time**, pinned through the
   Quarkus platform BOM in `dependencyManagement`, together with the latest stable release of every other dependency
   below (checked for maintenance and known vulnerabilities before the pin, per the security rules). The versions are
   recorded in `pom.xml` and nowhere else in the docs.
@@ -77,9 +83,13 @@ timeout.
   * `./mvnw -f chaos/daemon/pom.xml verify` builds and runs unit tests.
   * `./mvnw -f chaos/daemon/pom.xml verify -Pe2e` also runs the e2e tests ([section 13.4](#134-test-strategy)).
   * Output: `chaos/daemon/target/quarkus-app/` (the fast-jar), copied by the operator to `$JCHAOS_HOME/app/`.
-  * Agent image: `podman build -f chaos/docker/Dockerfile.agent -t jchaos-agent:<version> chaos/`.
+  * Agent image: first place the Bob Shell install in `chaos/bobshell/`, then
+    `podman build -f chaos/docker/Dockerfile.agent -t jchaos-agent:<version> chaos/`. The build fails clearly when
+    `chaos/bobshell/` is missing, and `<version>` includes the Bob Shell version ([section 7.1](architecture/agent-containers.md#71-image)).
 * **Dependency hygiene.** `mvn dependency:tree` and an OWASP-style vulnerability scan are part of the build checklist
   before each deployment. A lockfile equivalent is the pinned BOM plus explicit versions.
+
+---
 
 ## 13.3 Agent invocation
 
@@ -118,47 +128,340 @@ CI run both pass ([section 5.4](architecture/jobs-and-scheduling.md#54-release-a
 
 `jchaos.podman` assembles the `podman run` arguments exactly as listed in
 [section 7.2](architecture/agent-containers.md#72-container-contract): mounts, `--userns=keep-id`, `--read-only`,
-tmpfs, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, limits, labels, and a single environment variable
+tmpfs, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, limits, labels, `--network <network.name>` (`--network none` for `release`, which also gets no `HTTPS_PROXY`), the non-secret `HTTPS_PROXY` / `https_proxy` (= `proxy.url`), and a single secret environment variable
 (`BOB_API_KEY`, passed with `--env BOB_API_KEY` so that the value comes from the daemon's environment and is not on the
 command line or in `podman inspect` output). `release` containers receive no secret. The supervisor writes `job.json`
-into `jobs/<job_id>/` before launch (validated against `job.schema.json`, with `upstream_commits` recomputed from the
-mirror, `test_targets` taken from the latest `author` or `fix` result for a `review`, and `ci_retriggers_left` for a `fix`)
+into `jobs/<job_id>/` before launch (validated against `job.schema.json`, with `upstream_commit` taken from the candidate row,
+`test_targets` taken from the latest `author` or `fix` result for a `review`, and `ci_retriggers_left` for a `fix`)
 and reads `result.json` from the same directory after exit. A `review` container runs a ccache build, so it uses the same
 CPU, memory, and `/ccache` limits as `author`.
+
+---
 
 ## 13.4 Test strategy
 
 | Level | Scope | Tools | When it runs |
 |-------|-------|-------|--------------|
-| Unit | Pure decision logic (triggers, dispatch rules, failure classification, release schedule and due rules, version-bump edit, prerequisite graph (blocking, promotion, cascade, depth 5, cycles, commit verification and `git log --grep` fallback), `CI_UNRELATED` retrigger limit, `upstream_commits` listing, label and status mapping), `StateStore` against a temporary SQLite file, `result.json` and `job.json` validation against the schemas (including the cases of the schemas in [14.3](architecture/data-formats.md#143-agent-job-input-and-result)), command-file handling, `GitHubGateway` against WireMock (ref allowlist, stage-mode refusal, pacing, conditional requests, rate limits), `ProcessRunner` against fake `git` and `podman` scripts | JUnit 5, WireMock, fake executables on `PATH` | Every build (`verify`) |
+| Unit | Pure decision logic (triggers, dispatch rules, failure classification, release schedule and due rules, version-bump edit, prerequisite graph (blocking, promotion, cascade, `limits.max-prerequisite-depth`, cycles, commit verification and `git log --grep` fallback), `CI_UNRELATED` retrigger limit, `duplicate_bug_commit` handling, label and status mapping), `StateStore` against a temporary SQLite file, `result.json` and `job.json` validation against the schemas (including the cases of the schemas in [14.3](architecture/data-formats.md#143-agent-job-input-and-result)), command-file handling, `GitHubGateway` against WireMock (ref allowlist, stage-mode refusal, pacing, conditional requests, rate limits), `ProcessRunner` against fake `git` and `podman` scripts | JUnit 5, WireMock, fake executables on `PATH` | Every build (`verify`) |
 | Recovery | Kill-and-restart scenarios: each reconciliation case of [section 3.4.4](architecture/daemon-design.md#344-github-reconciliation-cases), `boot_id` mismatch, crash between each pair of steps of the push, PR, and merge sequences | Same fakes, state seeded in SQLite, daemon beans started in-process | Every build |
 | End-to-end | A real daemon process, a real rootless Podman, a local bare git repository standing in for upstream and for the target repo's remote, WireMock standing in for the GitHub API, and a **stub `bob`** installed in a test image that writes canned `bob.jsonl` and `result.json` per scenario (success, `LIMIT_REACHED`, auth error, outage, schema-invalid result, OOM, timeout) | Maven profile `e2e`, requires Podman | On demand and before a release of the daemon |
-| Manual stage smoke | A real Bob key and the real repository in stage mode, as described in [section 13.6](#136-stage-mode-acceptance-procedure) | Operator | Before the first promotion, and after any change to skills or prompts |
+| Manual stage smoke | A real Bob key and the real repository in stage mode, as described in [section 13.8](#138-stage-mode-acceptance-procedure) | Operator | Before the first promotion, and after any change to skills or prompts |
 
 Unit and recovery tests must pass with no network, no Podman, and no secret. There is no automated test against the real
 GitHub API or the real Bob service.
 
-## 13.5 Implementation phases
+---
 
-Each phase ends with its acceptance criteria met and `verify` green. Later phases never break the criteria of earlier
-ones.
+## 13.5 Bob orchestration model and agent discipline
 
-| Phase | Deliverable | Acceptance criteria |
-|-------|-------------|---------------------|
-| 1. Skeleton | Maven module, `application.properties`, `ChaosConfig`, startup lock, `StateStore` with migration V1 (the DDL of [14.1](architecture/data-formats.md#141-sqlite-schema-migration-v1__schemasql)), JSON logging with redaction, `chaosctl status` and `doctor` (read-only, including the `master` seed check) | Daemon starts, refuses a second instance, fails the boot on a missing or invalid key, creates the schema (the DDL applies cleanly on SQLite), and logs no secret. `chaosctl status` prints the mode and last heartbeat |
-| 2. Git and containers | `ProcessRunner`, `MirrorManager`, worktree provisioning, `podman` launch, `ContainerSupervisor`, `result.json` validation, failure classification, attempt accounting | With the stub `bob` image: success, `LIMIT_REACHED`, `BOB_UNAVAILABLE` (no attempt consumed, dispatcher paused 15 min), OOM, timeout, and invalid result are each classified as specified in [7.5](architecture/agent-containers.md#75-container-failure-modes-and-crash-recovery-policies). Worktrees are removed after a retry and kept 3 days after a failure |
-| 3. Stage mode | `GitHubGateway` (reads, ledger writes, pacing, refusal of everything else), `DailyScheduler`, ingest, candidate and `triage` job creation, `LedgerWatcher` for T1 and T10, publication of candidate issues, the `[chaos] Control` and `[chaos] Daily scan` issues, command files, `PAUSE`, daily report, alerting | End-to-end: a scan over a fixture upstream creates one candidate per commit, every commit gets a `triage` job, verdicts and `security` flags are published, `backport-skip` and `backport-accept` work, no write other than ledger writes reaches the (WireMock) GitHub, and `stage_blocked` is zero in a normal run |
-| 4. Production pipeline | Triggers T2 to T8, T11, and T12, `author`, `review`, and `fix` dispatch, PR opening, review posting, `MergeGate` (strict), merge train, `CI_UNRELATED` retrigger, prerequisite sequencing and auto-discovery, multi-commit `upstream_commits`, squash-merge message, open-PR ceiling, `cpu-security` priority, stale-PR closure, promotion from `staged` | End-to-end against WireMock: a candidate goes from `queued` to `merged` through author, review, gate, and squash merge with the specified message. Rejection, `REQUEST_CHANGES` with a fix, `CANNOT_BACKPORT`, exhausted attempts, and a failing CI gate each end in the specified terminal state. A `CANNOT_BACKPORT` with prerequisites blocks the candidate, backports the prerequisite first, and re-queues the author without consuming an attempt. A flaky CI failure ends in `CI_UNRELATED`, an empty retrigger commit, and a later merge, with at most 2 retriggers. A cycle or depth over 5 fails the candidate |
-| 5. Release | Release schedule and due rule (latest due date only, `missed` entries), version-bump PR (T13, `release-prep/*`), T9, `jchaos.release`, release branch, `release` job, tag, tag message, `[chaos] Release` issue | A due schedule entry produces one release branch at `base_sha`, and, only when the release job and the CI run both pass, one tag, a correct tag message (first 50 merged backports since the previous release, then "and N more"), and the report issue. A failing release job or CI run produces the branch, no tag, and a `[chaos] Release Failure` issue. Several due entries produce one release and the rest are `missed`. A conflicting existing branch or tag raises an alert and creates nothing. The bump PR is opened `release.version-bump-days` before the date, is skipped when the tree already carries the version, and a missing bump yields `VERSION_MISMATCH`. `release-retry` after a human fix cuts a new branch and tags |
-| 6. Recovery hardening | Full recovery pass ([3.4.3](architecture/daemon-design.md#343-recovery-pass)), reboot detection, graceful shutdown with `INTERRUPTED` requeue, backups, disk guard | The recovery tests pass, and killing the daemon at random points during an end-to-end run and restarting it ends with no duplicate GitHub object and the same final state as an uninterrupted run |
-| 7. Agent assets | `Dockerfile.agent`, prompt templates, `agent-entrypoint.sh`, `release.sh`, skill review against a real Bob run | The image builds from the UBI minimal base, runs as UID 1001 with a read-only root, and a manual run of each kind in the container produces a schema-valid `result.json`. Open items in [`plan.md`](plan.md) that concern the image are closed |
-| 8. Acceptance | The manual stage smoke of [13.6](#136-stage-mode-acceptance-procedure), then promotion | The stage procedure passes. Production acceptance is the success criterion of [section 1.1](architecture.md#11-purpose-goals-and-non-goals) |
+### 13.5.1 Review findings shaping the plan
+
+| # | Finding | Consequence in this plan |
+|---|---------|--------------------------|
+| 1 | The e2e tests of phase 2 need a **stub `bob` image**, but `Dockerfile.agent` is phase 7 | The stub image, `agent-entrypoint.sh`, and prompt templates are pulled forward into phase 2 (WP2.3). Phase 7 hardens them against the real Bob |
+| 2 | Phase 4 holds about half of the system | It is split into seven WPs (4.1 to 4.7) with a frozen `GitHubGateway` interface |
+| 3 | Phase 6 recovery depends on the **intent-first** discipline ([3.4.5](architecture/daemon-design.md#345-supporting-requirements)) in code written in phases 3 to 5 | Intent events and idempotent GitHub lookups are a rule for every WP from phase 3 on, not a phase 6 retrofit |
+| 4 | Issue, PR, and release markers (`<!-- jchaos:v1 ... -->`) are parsed by recovery, but their exact format is not specified | WP1.1 defines one `Markers` class with golden tests. Every other WP uses it |
+| 5 | Text templates (issue body, PR body, daily summary, tag message, `chaosctl` output) are left to the implementer ([14](architecture/data-formats.md)) | WP3.5 owns all templates, with golden-file tests |
+| 6 | The Bob error signatures are unknown until a real run ([`plan.md`](plan.md) section 2) | Classification sits behind `BobOutcomeClassifier` and is fixture driven (WP2.4). Fixtures are replaced in phase 8 |
+| 7 | The release job can be built early: schedule parsing, due rule, version bump, and `release.sh` are pure or standalone | Those parts of phase 5 (WP5.1, WP5.2, WP5.4) start as soon as phase 1 is done |
+| 8 | The host has Java 25 and Podman 5.8, but no `chaos/daemon/`, no `chaos/bobshell/`, and the `jchaos` branch still carries the JDK tree | Phase 0 covers the checks, the branch reduction (needs operator approval), and the operator inputs |
+| 9 | [`plan.md`](plan.md) section 4 calls `chaos/` "untracked", but it is tracked | Acknowledge in WP0.2 |
+| 10 | Several open items change code: release-branch CI run lookup, proxy reachability, triage worktree cost | Each is isolated behind an interface or a config value (see [13.9](#139-risks-and-pre-decided-fallbacks)) |
+
+### 13.5.2 Orchestration model
+
+```mermaid
+flowchart TD
+    Op["Operator (human)"] -->|"approvals, keys, repo settings, stage review"| Orch
+    Orch["Orchestrator: Bob agent task<br/>(owns todo list, integration, gates)"]
+    Orch -->|"spawn_subagent general (parallel WPs, own worktree)"| W1["Worker agent WP a"]
+    Orch --> W2["Worker agent WP b"]
+    Orch --> W3["Worker agent WP c"]
+    Orch -->|"start_subtask (large serial WP, own todo list)"| S1["Serial task"]
+    Orch -->|"spawn_subagent explore (read only)"| R["Conformance reviewer"]
+    W1 & W2 & W3 & S1 -->|"handoff note"| Orch
+    R -->|"findings"| Orch
+```
+
+* **Orchestrator.** One long-lived Bob task in Agent mode. It keeps the phase checklist with `update_todo_list`,
+  creates worktrees, writes the WP briefs, merges, runs the full build, and decides when a phase gate is passed. It
+  writes no feature code, except small integration fixes.
+* **Workers.** `spawn_subagent` with type `general` for WPs that are bounded and parallel. Several `spawn_subagent`
+  calls in one turn run in parallel. `start_subtask` is for a large serial WP that needs its own todo list (4.4, 5.3,
+  6.1, 6.2), because only one subtask runs at a time. A failed worker is continued with its `resume_id`, not restarted.
+* **Reviewers.** After each phase, one or more `explore` subagents (read only) compare the merged code with the
+  sections of the architecture that the phase owns and report gaps. Reviewers never edit.
+* **Parallelism limit.** At most **4** workers at once. Each parallel worker has its **own git worktree**, because two
+  `mvnw verify` runs in one module collide on `target/`.
+
+### 13.5.3 Workspace layout for parallel work
+
+```
+git worktree add --no-checkout -b wp/<id> ../jchaos-wt/<id> jchaos
+git -C ../jchaos-wt/<id> sparse-checkout set chaos     # skip the JDK tree
+git -C ../jchaos-wt/<id> checkout
+```
+
+* `jchaos` is the **integration branch**. Workers commit on `wp/<id>`. The orchestrator merges with `--no-ff` in
+  dependency order and runs `./mvnw -f chaos/daemon/pom.xml verify` after each merge. A red build blocks the next merge.
+* Every WP owns **disjoint paths** ([13.6](#136-implementation-phases-and-work-package-catalogue)). `chaos/daemon/pom.xml` and
+  `application.properties` belong to WP1.1 only. A worker that needs a dependency or a key writes a **change request**
+  in its handoff, and the orchestrator applies it. To reduce this, WP1.1 declares every dependency of
+  [13.2](#132-build) up front.
+* Remove a worktree after its merge (`git worktree remove`).
+* Commit messages end with the footer `Assisted-by: IBM Bob <version>` (project rule), one commit per logical step,
+  with the WP id in the subject, for example `WP2.4: classify container failures`.
+
+### 13.5.4 Work package brief template
+
+The orchestrator pastes this into every `spawn_subagent` or `start_subtask` description. A brief is self-contained,
+because the worker does not see the orchestrator's context unless `fork_context` is set (use it only when the WP
+depends on earlier discussion).
+
+```
+WP <id>: <title>
+Goal:        one paragraph, copied from 13.6
+Read first:  the architecture sections listed for the WP (and nothing else unless needed)
+Owned paths: files and packages the worker may create or edit
+Read-only:   everything else (especially pom.xml, application.properties, other packages)
+Consumes:    interfaces and tables that already exist (names and paths)
+Provides:    interfaces, classes, files that other WPs will use
+Tests:       table-driven tests derived from the listed doc tables, with the test class names
+Done when:   acceptance bullets of 13.6, and "./mvnw -f chaos/daemon/pom.xml verify" green in the worktree with no new warnings
+Rules:       13.5.6 verbatim
+Handoff:     the format of 13.5.7
+```
+
+### 13.5.5 Phase execution loop
+
+1. Orchestrator: create worktrees, write briefs, spawn the parallel group.
+2. Workers: implement test first for pure logic, then the code, then run `verify` in their worktree, commit, hand off.
+3. Orchestrator: read handoffs, merge in dependency order, run `verify` on `jchaos`, resolve conflicts.
+4. Reviewers (`explore`): conformance review against the phase's architecture sections and the checklist of
+   [13.7](#137-phase-gates). Findings go back to the owning worker (`resume_id`) or to a new fix WP.
+5. Orchestrator: confirm the gate, record deviations in the docs (with operator approval when the architecture changes),
+   tick the phase in the todo list, and start the next phase.
+
+### 13.5.6 Mandatory rules for every agent
+
+1. **Docs are the contract.** Read the cited sections before coding. If a document is ambiguous, contradicts another
+   one, or cannot be implemented as written, **stop that item**, finish the rest, and report it in the handoff. Do not
+   guess and do not edit the architecture. The orchestrator asks the operator.
+2. **Stay in your paths.** Never edit files you do not own. Never change an interface in the "Consumes" list. Ask for a
+   change request instead.
+3. **Package rules** ([13.1.1](#1311-java-package-layout)): talk to GitHub only through
+   `GitHubGateway`, write SQLite only through `StateStore`, run `git` and `podman` only through `ProcessRunner`, and
+   give every external call an explicit timeout. Inject `java.time.Clock` and never call `Instant.now()` directly, so
+   that time rules can be tested.
+4. **Intent first** (phases 3 and later). Any code that causes an external side effect (issue, comment, label, push,
+   PR, review, merge, tag) first looks the object up by its marker or deterministic name, records an `intent` event,
+   makes the call, and records `intent_done`. Each such operation has a test that crashes between the steps.
+5. **Tests.** Every row of the tables the WP owns (trigger table, dispatch rules, failure classification,
+   reconciliation cases, `events.type` catalogue, command schema) has a test. Unit and recovery tests use no network,
+   no Podman, and no secret. A WP is not done without them.
+6. **Security** (project `security.md`): latest stable dependency versions checked on Maven Central, no known critical
+   or high CVE, no secret in code, logs, events, or test fixtures, no listener, TLS verification always on, and no
+   exception text returned to untrusted parties (GitHub comments contain reason codes, not stack traces).
+7. **Minimal change.** Implement what the WP lists. No extra features, no speculative abstractions.
+8. **Report honestly.** State which tests ran and their result. Do not claim an acceptance bullet that was not run.
+
+### 13.5.7 Work package handoff note
+
+```
+WP <id> handoff
+Commit(s):         <sha list on wp/<id>>
+Files:             created / changed
+Provides:          public classes and methods other WPs may call (signatures)
+Tests:             command run, counts, result
+Deviations:        anything that differs from the docs, with the section number
+Change requests:   pom.xml, application.properties, interface changes needed by someone else
+Open questions:    ambiguities found (doc section, the two readings, a recommendation)
+Follow-ups:        work noticed but not done
+```
+
+---
+
+## 13.6 Implementation phases and work package catalogue
+
+Sizes: **S** is one worker run, **M** needs a few iterations, **L** is run as a `start_subtask` with its own
+todo list. "Read" lists the architecture sections the brief must cite. Paths are under `chaos/daemon/src/main/java/jchaos/`
+(tests under `src/test/java/jchaos/`) unless stated otherwise.
+
+```mermaid
+flowchart LR
+    P0["Phase 0<br/>prepare"] --> P1["Phase 1<br/>skeleton and contracts"]
+    P1 --> P2["Phase 2<br/>git and containers"]
+    P1 --> P5a["5.1 schedule<br/>5.4 release.sh"]
+    P2 --> P3["Phase 3<br/>stage mode"]
+    P3 --> P4["Phase 4<br/>production pipeline"]
+    P4 --> P5b["5.2 5.3 5.5<br/>release"]
+    P5a --> P5b
+    P4 --> P6["Phase 6<br/>recovery hardening"]
+    P5b --> P6
+    P2 -.-> P7["Phase 7 track<br/>real agent assets"]
+    P3 --> P8a["8.1 stage smoke"]
+    P7 --> P8a
+    P6 --> P8b["8.2 to 8.5<br/>production acceptance"]
+    P8a --> P8b
+```
+
+### Phase 0: Prepare (operator and orchestrator, no feature code)
+
+| WP | Deliverable | Notes |
+|----|-------------|-------|
+| 0.1 | **Operator inputs checklist** ([13.10](#1310-operator-inputs-and-kickoff)) confirmed | Phases 1 to 6 need none of the secrets. Phase 7 needs the Bob Shell install and a Bob key. Phase 8 needs the GitHub token |
+| 0.2 | **Reduce the `jchaos` branch** to `chaos/` only (the operator does this, and it is no longer an open item in [`plan.md`](plan.md)) | Needs **operator approval** (it deletes the JDK tree from this branch, `master` keeps it). Not needed for phases 1 to 6 thanks to sparse worktrees, but it must be done before deployment |
+| 0.3 | **Toolchain check**: Java 25, Maven, Podman rootless run (`podman run --rm --userns=keep-id` on a UBI image), `git` version, `.wt/`-style worktrees allowed for subagents | Also confirm that a subagent can edit files in a worktree (otherwise run all workers in the shared tree, one Maven run at a time) |
+| 0.4 | **Orchestrator todo list** created from this catalogue | One item per WP, grouped by phase |
+
+---
+
+### Phase 1: Skeleton and contracts
+
+**Phase 1 Acceptance criteria:** Daemon starts, refuses a second instance, fails the boot on a missing or invalid key, creates the schema (the DDL applies cleanly on SQLite), and logs no secret. `chaosctl status` prints the mode and last heartbeat.
+
+| WP | Deliverable | Owns | Read | Needs | Size |
+|----|-------------|------|------|-------|------|
+| 1.1 | Maven module `chaos/daemon` with wrapper, `pom.xml` (Quarkus platform BOM, every dependency of 13.2, latest stable and scanned), `application.properties`, `ChaosConfig` (`@ConfigMapping`, every key of 10.1, validation, `Mode`), `Clock` bean, `Markers` class (issue, PR, and release markers, golden tests), JUnit/WireMock/Awaitility test setup, `mvnw verify` green | `pom.xml`, `application.properties`, `config/`, `Markers` | 10.1, 13.1, 13.2, 4.2, 5.4.2 | 0.3 | M |
+| 1.2 | **Contract freeze**: Java interfaces and records, with no implementation. `GitHubGateway` (the **complete** operation list for phases 3 to 5, including a stage-mode refusal type), `ProcessRunner`, `MirrorManager`, `PodmanClient`, `StateStore` API, enums (`JobKind`, `JobState`, `CandidateStatus`), constants for `events.type` (14.5) and `sync_state` keys (14.2), `Intent` helper | package-info and interfaces in each package | 3.2, 13.1.1, 14, 3.4.5 | 1.1 | M |
+| | **Design gate**: the operator reviews 1.2 (the one place where a wrong interface is expensive) | | | | |
+| 1.3 | `StateStore`: single writer thread, read connections, Flyway `V1__schema.sql` copied from 14.1, CAS job transitions, `synchronous=FULL` for the listed transitions, DAOs for every table, persisted `not_before` | `store/`, `db/migration/` | 3.1, 3.4.5, 4.5, 14.1, 14.2 | 1.2 | L |
+| 1.4 | `ProcessRunner` (no shell, timeouts, env-only secrets, output capture) and the **fake-executable test harness** (`git` and `podman` fakes on `PATH`) that later WPs reuse | `git/ProcessRunner`, `src/test/.../fakes/` | 3.1.1, 13.4 | 1.2 | S |
+| 1.5 | `jchaos.result`: models and validators for `job.json` and `result.json` (schemas copied onto the classpath at build time, 2020-12), plus the extra checks of 14.3 | `result/` | 7.3, 14.3, the two `*.schema.json` | 1.2 | M |
+| 1.6 | Startup lifecycle: instance lock, fail-fast config, `StartupEvent`/`ShutdownEvent` skeleton with the scheduler halted, JSON logging with the redaction filter, `chaosctl status` and `doctor` skeleton (mode, heartbeat, DB integrity, `master` seed check as a pluggable check) | `ops/` (logging), `cli/`, lifecycle bean | 3.1, 3.3, 10.2, 12 | 1.2 | M |
+| 5.1 | *(early start)* Release schedule parser and due rule: validation, due entry, latest-only, `missed` entries. Pure and clock driven | `release/Schedule*` | 5.4.1, 10.1 | 1.2 | S |
+| 5.4 | *(early start)* `chaos/scripts/release.sh` with `VERSION_MISMATCH` check, `RESULT:` first log line, and a test harness using fake `configure`, `make`, and `java` | `chaos/scripts/release.sh`, its tests | 13.3.3, 5.4.1, 5.4.2 | none | S |
+
+**Parallel group after 1.2:** 1.3, 1.4, 1.5, 1.6, 5.1, 5.4 (limit 4 at a time: start 1.3, 1.4, 1.5, 1.6 first).
+
+---
+
+### Phase 2: Git and containers
+
+**Phase 2 Acceptance criteria:** With the stub `bob` image: success, `LIMIT_REACHED`, `BOB_UNAVAILABLE` (no attempt consumed, dispatcher paused 15 min), OOM, timeout, and invalid result are each classified as specified in [7.5](architecture/agent-containers.md#75-container-failure-modes-and-crash-recovery-policies). Worktrees are removed after a retry and kept `retention.failed-worktree` after a failure. Containers run on the internal network `network.name` and reach only the allowed hosts through the proxy (checked by `doctor` and at startup).
+
+| WP | Deliverable | Owns | Read | Needs | Size |
+|----|-------------|------|------|-------|------|
+| 2.1 | `MirrorManager`: bare mirror, ref namespaces, mirror lock, `--no-tags` for upstream, worktree provisioning (`master` tip, PR branch, detached release branch), worktree removal and retention, repair functions (stale locks, prune, fsck, re-clone) for the recovery pass, disk guard primitive. Tested against local bare repositories | `git/` (except `ProcessRunner`) | 9, 5.1.1, 3.4.3 step 1 | 1.4 | M |
+| 2.2 | `PodmanClient`: exact `podman run` argument assembly (golden tests of the argument list for every kind, the secret passed as `--env BOB_API_KEY`, `release` with no secret), inspect, kill, rm, list by label, network and proxy check used by `doctor` | `podman/` | 7.2, 13.3.4 | 1.4 | M |
+| 2.3 | **Stub agent image**: `Dockerfile.stub` (test only), stub `bob` that replays canned `bob.jsonl` and `result.json` per scenario, finished `agent-entrypoint.sh`, prompt templates `chaos/docker/prompts/<kind>.md` | `chaos/scripts/agent-entrypoint.sh`, `chaos/docker/` | 13.3.1, 13.3.2, 7.1 | 0.3 | M |
+| 2.4 | `BobOutcomeClassifier` and failure classification: the 7.5.1 table as a pure function of exit code, `OOMKilled`, `result.json` state, and the last events of `bob.jsonl`, with fixture files per case | `supervisor/classify/` | 7.5.1, 7.5.2, 5.3 rule 5 | 1.2, 1.5 | S |
+| 2.5 | `ContainerSupervisor`: tick, `job.json` writer, launch, lease renewal, timeout kill, log and inspect capture, result harvest, attempt accounting, `not_before` backoff, `bob.outage-pause`, teardown | `supervisor/` | 7.5, 5.3, 13.3.4, 3.4.5 | 1.3, 1.5, 2.1, 2.2, 2.4 | L |
+| 2.6 | E2E harness (Maven profile `e2e`, real rootless Podman, stub image) with the scenarios of phase 2: success, `LIMIT_REACHED`, `BOB_UNAVAILABLE`, OOM, timeout, invalid result | `src/e2e/` | 13.4, 13.5 | 2.3, 2.5 | M |
+
+**Parallel group:** 2.1, 2.2, 2.3, 2.4, then 2.5, then 2.6.
+
+---
+
+### Phase 3: Stage mode
+
+**Phase 3 Acceptance criteria:** End-to-end: a scan over a fixture upstream creates one candidate per commit, every commit gets a `triage` job, verdicts and `security` flags are published, `backport-skip` and `backport-accept` work, no write other than ledger writes reaches the (WireMock) GitHub, and `stage_blocked` is zero in a normal run.
+
+| WP | Deliverable | Owns | Read | Needs | Size |
+|----|-------------|------|------|-------|------|
+| 3.1 | `GitHubGateway` core: REST client (timeouts, ETag, rate limits, `Retry-After`), reads, **ledger writes** (issues, comments, labels, label bootstrap), 5 second pacing, ref allowlist, **stage-mode refusal** with `stage_blocked` events, token passing to git through `GIT_CONFIG_*`. WireMock tests | `github/` | 3.2, 4.3, 4.4, 11, 3.5.4 | 1.2, 1.3 | L |
+| 3.2 | `DailyScheduler` and ingest: fetch, enumerate (first-parent, `scan.since`, non-ancestor fallback), bug-id parse, candidate creation, T1 trigger input, catch-up after 24 h, `duplicate_bug_commit`. Tested against a fixture repository | `scan/` | 6, 5.1.1, 14.2 | 1.3, 2.1 | M |
+| 3.3 | `Dispatcher` rules 1 to 6 as pure functions plus the loop, priority order, triage slot limit, pause (`PAUSE`, label, command), command-file consumer and all `chaosctl` write commands except `release-verify` | `dispatch/`, `cli/` write commands, `ops/Commands*` | 5.3, 3.3, 14.4, 10.2 | 1.3, 2.5 | M |
+| 3.4 | `LedgerWatcher`: watch cycle with watermark and ETags, T1 and T10 evaluation, revert of system label edits, control-issue pause, heartbeat, stage-only restrictions | `watch/` | 4.4, 5.2, 3.5, 4.3 | 1.3, 3.1 | M |
+| 3.5 | Publication and reporting: **all text templates** with golden files (candidate issue, daily summary, control issue, report, `[chaos] ALERT`), candidate-status to label mirror (candidate row first, label second), alert rules of section 12, daily report | `publish/`, `ops/` (alerts, report) | 4.2, 4.3, 6, 12 | 1.1, 3.1 | M |
+| 3.6 | Stage integration: in-process wiring test and e2e (fixture upstream, stub image, WireMock GitHub) proving the phase 3 acceptance criteria, **including that each of the three stage layers (watcher, dispatcher, gateway) refuses independently** | `src/e2e/stage/`, `src/test/.../stage/` | 13.5 phase 3, 3.5.4 | 3.1 to 3.5 | M |
+
+**Parallel group:** 3.1, 3.2, 3.3 first (3.1 is on the critical path), then 3.4 and 3.5, then 3.6.
+
+---
+
+### Phase 4: Production pipeline
+
+**Phase 4 Acceptance criteria:** End-to-end against WireMock: a candidate goes from `queued` to `merged` through author, review, gate, and squash merge with the specified message. Rejection, `REQUEST_CHANGES` with a fix, `CANNOT_BACKPORT`, exhausted attempts, and a failing CI gate each end in the specified terminal state. A `CANNOT_BACKPORT` with prerequisites blocks the candidate, backports the prerequisite first, and re-queues the author without consuming an attempt. A flaky CI failure ends in `CI_UNRELATED`, an empty retrigger commit, and a later merge, with at most `limits.max-ci-retriggers` retriggers. A CI run that never starts, times out, or is cancelled is retriggered the same way (T14) and ends in `failed` with `CI_UNAVAILABLE` when no retrigger is left. A cycle or a depth over `limits.max-prerequisite-depth` fails the candidate. Every terminal state closes the candidate's issue.
+
+| WP | Deliverable | Owns | Read | Needs | Size |
+|----|-------------|------|------|-------|------|
+| 4.1 | Gateway **write operations**: push with allowlist, branch, PR, review, merge (with the daemon-built squash message), `update-branch`, empty retrigger commit, branch delete, Actions runs, jobs, and job logs. Idempotent lookup by marker or name, intent events, WireMock and local bare-repo tests | `github/` | 8.2, 8.3, 3.4.1, 3.4.4, 11 | 3.1 | L |
+| 4.2 | Prerequisite graph: reporting, verification and `git log --grep` fallback, blocking, promotion, cascade, auto-discovery, depth, cycles, `prerequisite_epoch` | `watch/prereq/` | 5.3.1, 14.1 | 1.3, 2.1 | M |
+| 4.3 | Triggers T2, T4, T5, T7, T8, T11, T12, T14 as pure functions, the candidate state machine of 8.1 (every edge a test), stage-to-production promotion of `staged` candidates | `watch/triggers/`, `watch/StateMachine` | 5.2, 8.1, 3.5.3 | 3.4, 4.2 | M |
+| 4.4 | CI tracking and **Merge Gate**: `ci_runs`, run lookup by `head_sha` and `event=push`, G1 to G5, carry-over rules for sync commits, retrigger accounting (`CI_UNRELATED`, T14 timers `ci.start-timeout` and `ci.timeout`), failure-log capture | `gate/` | 8.3, 5.2, 14.1 | 4.1, 4.3 | L |
+| 4.5 | Result processing: author `READY` (path checks, no `.github/`, push, open PR, labels), review posting, fix handling, `CANNOT_BACKPORT` paths, fix and stale ceilings, terminal outcomes and issue closing, the janitor | `pr/` | 8.2, 8.4, 7.3, 14.3 | 4.1, 4.3 | L |
+| 4.6 | Merge train: one PR at a time, queue order (version-bump first, `cpu-security`, oldest), `update-branch`, conflict to `fix`, squash merge, `merge_commit`, prerequisite promotion after merge | `gate/train/` | 8.3 | 4.4, 4.5 | M |
+| 4.7 | Production integration: the e2e scenarios of the phase 4 acceptance text (merged, `REQUEST_CHANGES`, `CANNOT_BACKPORT`, prerequisites, flaky CI, CI never started, cycle and depth) | `src/e2e/prod/` | 13.5 phase 4 | 4.1 to 4.6 | M |
+
+**Parallel group:** 4.1 and 4.2 together, then 4.3, then 4.4 and 4.5 together, then 4.6, then 4.7.
+
+---
+
+### Phase 5: Release
+
+**Phase 5 Acceptance criteria:** A due schedule entry produces one release branch at `base_sha`, and, only when the release job and the CI run both pass, one tag, a correct tag message (first 50 merged backports since the previous release, then "and N more"), and the report issue. A failing release job or CI run produces the branch, no tag, and a `[chaos] Release Failure` issue. Several due entries produce one release and the rest are `missed`. A conflicting existing branch or tag raises an alert and creates nothing. The bump PR is opened `release.version-bump-days` before the date, is skipped when the tree already carries the version, and a missing bump yields `VERSION_MISMATCH`. `release-verify <tag> <branch>` after a human fix of `master` and an operator-created `release/<tag>-*` branch is accepted only when the preconditions of [14.4](architecture/data-formats.md#144-operator-command-files) hold, and then verifies and tags that branch. The version-bump PR is first on the merge train.
+
+| WP | Deliverable | Owns | Read | Needs | Size |
+|----|-------------|------|------|-------|------|
+| 5.2 | Version bump: read and edit `make/autoconf/version-numbers`, T13, `release-prep/*` branch and PR, `release_bump:<tag>` state, `-2` fallback after a conflict, daemon diff check replacing G1, top train priority | `release/bump/` | 5.4.2, 8.3 | 4.1, 4.4, 5.1 | M |
+| 5.3 | Release orchestration: T9, cut branch at `base_sha`, `release` job dispatch, parallel CI lookup by `head_sha` and `head_branch`, tag only on double success, tag message (first 50, then "and N more"), `[chaos] Release` and `Release Failure` issues, `tag_conflict`, `release-verify` preconditions | `release/` | 5.4, 14.2, 14.4, 3.4.4 (release rows) | 2.5, 4.1, 4.4, 5.1, 5.2, 5.4 | L |
+| 5.5 | Release e2e: the phase 5 acceptance text (single due, several due, failing job, failing CI, conflicting ref, missing bump, `release-verify`) | `src/e2e/release/` | 13.5 phase 5 | 5.3 | M |
+
+---
+
+### Phase 6: Recovery hardening
+
+**Phase 6 Acceptance criteria:** The recovery tests pass, and killing the daemon at random points during an end-to-end run and restarting it ends with no duplicate GitHub object and the same final state as an uninterrupted run.
+
+| WP | Deliverable | Owns | Read | Needs | Size |
+|----|-------------|------|------|-------|------|
+| 6.1 | Recovery pass steps 1 to 5 and 7, `boot_id` detection, SQLite integrity check and rebuild from markers, job lease rules | `recovery/` | 3.4.2, 3.4.3, 3.4.5 | phases 2 to 5 | L |
+| 6.2 | GitHub reconciliation: **one test per row** of the 3.4.4 table, each seeded in SQLite and in WireMock, stage-mode skipping of restricted rows | `recovery/reconcile/` | 3.4.4, 3.5.4 | 6.1 | L |
+| 6.3 | Graceful shutdown with `INTERRUPTED` requeue, daily backups (7 kept), disk guard collection, `chaosctl gc` | `ops/`, `recovery/` | 3.3, 3.4.5, 9 | 6.1 | M |
+| 6.4 | Kill-and-restart test: random-point `SIGKILL` during an e2e run, assert no duplicate GitHub object and the same final state as an uninterrupted run | `src/e2e/chaos/` | 13.5 phase 6 | 6.1 to 6.3, 4.7, 5.5 | M |
+
+---
+
+### Phase 7: Real agent assets (parallel track after phase 2)
+
+**Phase 7 Acceptance criteria:** The image builds from the UBI minimal base, runs as UID 1001 with a read-only root, and a manual run of each kind in the container produces a schema-valid `result.json`. Open items in [`plan.md`](plan.md) that concern the image are closed.
+
+| WP | Deliverable | Needs |
+|----|-------------|-------|
+| 7.1 | `chaos/docker/Dockerfile.agent` from a UBI minimal base on `registry.redhat.io`, non-root UID 1001, read-only root, Boot JDK 11, `jtreg`, `ccache`, Python, Git, Bob Shell from `chaos/bobshell/`, clear failure when it is missing, version label and tag | `chaos/bobshell/`, registry login |
+| 7.2 | Egress proxy: operator runbook and reference configuration, the answer to "how does an internal rootless network reach the proxy", and the `doctor` and startup checks verified against it. Closes the proxy items of [`plan.md`](plan.md) section 1 | 7.1, 2.2 |
+| 7.3 | Capture real Bob signatures (invalid key, outage, `--max-turns`, `--max-cost`) and replace the fixtures of WP2.4. Confirm `HTTPS_PROXY` handling and the cost unit | Bob key, 7.1 |
+| 7.4 | Skill validation: run each kind by hand in the image on prepared fixtures (varied recent `openjdk/jdk` commits) and fix the skills and prompts until each gives a schema-valid `result.json`. Measure cold and warm ccache review, the `limits.pids` value, and the triage worktree cost | 7.1, 7.3 |
+
+---
+
+### Phase 8: Acceptance (operator-led, orchestrator assists)
+
+**Phase 8 Acceptance criteria:** The stage procedure passes. Production acceptance is the success criterion of [section 1.1](architecture.md#11-purpose-goals-and-non-goals).
+
+| WP | Deliverable |
+|----|-------------|
+| 8.1 | Stage smoke, the ten steps of [13.8](#138-stage-mode-acceptance-procedure). Findings update the architecture and [`plan.md`](plan.md) |
+| 8.2 | Production prerequisites: repository settings ([10.2](architecture/configuration-and-operations.md#102-deployment)), the CI gate checks, the version-check format, the release-branch CI run, the CI retrigger ([`plan.md`](plan.md) sections 3 and 4). Each is a short experiment script with a recorded result |
+| 8.3 | **Rehearsal on a scratch fork**: run production mode with `repo.slug` pointing at a throwaway fork (seeded `master`, Actions enabled) with the real Bob key, and a temporary near-term `release.schedule` entry, so that the first merge, the first release, and a kill-and-restart happen away from `jiekang/jchaos` |
+| 8.4 | **Canary promotion** on `jiekang/jchaos` with `limits.max-containers=1` and `limits.max-open-prs=1`, until one backport PR is merged end to end. Then raise the limits step by step |
+| 8.5 | Observe the first scheduled release (branch, CI, tag, report issue), then close the open items of [`plan.md`](plan.md) |
 
 Phases 7 and 8 need a real Bob key, and phase 8 needs the repository settings of
 [section 10.2](architecture/configuration-and-operations.md#102-deployment) and the repository content questions of
 [`plan.md`](plan.md) resolved. Phases 1 to 6 do not.
 
-## 13.6 Stage-mode acceptance procedure
+---
+
+## 13.7 Phase gates
+
+A phase is done only when **all** of these hold, and the orchestrator records the result before starting the next phase.
+
+| Gate | Check |
+|------|-------|
+| Build | `./mvnw -f chaos/daemon/pom.xml verify` is green on `jchaos` with no new warnings. From phase 2, `-Pe2e` is also green |
+| Acceptance | Every acceptance criterion of the phase in [13.6](#136-implementation-phases-and-work-package-catalogue) has a named test that passed. The handoff names it |
+| Tables | Each table the phase owns has one test per row (triggers, dispatch rules, failure classes, reconciliation cases, command schema, event types) |
+| Conformance review | An `explore` reviewer read the phase's architecture sections and the merged code, and its findings are fixed or accepted in writing |
+| Security review | An `explore` reviewer checked: no secret in logs, events, fixtures, or command lines; ref allowlist and stage refusal covered by tests; dependency versions and scan result recorded; no listener |
+| Docs | Deviations are folded into the architecture documents (with operator approval) or reverted. [`plan.md`](plan.md) lists only what is still open |
+| Earlier phases | The tests of earlier phases still pass |
+
+---
+
+## 13.8 Stage-mode acceptance procedure
 
 Run by the operator with a real `BOB_API_KEY` and a real `GITHUB_API_KEY` (fine-grained, scoped to
 `jiekang/jchaos` only), `chaos.mode=stage`, and a small `scan.since` (for example 3 days) so the first scan is small.
@@ -186,3 +489,41 @@ Run by the operator with a real `BOB_API_KEY` and a real `GITHUB_API_KEY` (fine-
 Promotion to production is allowed only after all steps pass and the production-only prerequisites of
 [section 10.2](architecture/configuration-and-operations.md#102-deployment) are done (repository settings, content of
 `master`, CI gate checks from [`plan.md`](plan.md)).
+
+---
+
+## 13.9 Risks and pre-decided fallbacks
+
+| Risk | Where | Fallback decided now |
+|------|-------|----------------------|
+| `--userns=keep-id` or the read-only mirror mount does not work for worktrees | 2.1, 2.2, 7.4 | Keep worktree provisioning behind `MirrorManager` so that **reference clones** ([9](architecture/workspaces-and-git.md)) replace worktrees without changing callers |
+| Real Bob error output differs from the fixtures | 2.4, 7.3 | Only `BobOutcomeClassifier` and its fixtures change. An unknown final event is classified as a workload failure, so it consumes an attempt and never loops silently |
+| GitHub starts no run for a release branch created at a known commit | 5.3, 8.2 | Per [`plan.md`](plan.md) section 3: the empty-commit fallback needs an architecture exception, so keep the CI lookup behind a `ReleaseCiLocator` and stop at the experiment result rather than guess |
+| Strict CI is too flaky or too costly | 4.4, 8.2, 8.3 | Restrict `JDK_SUBMIT_PLATFORMS` (configuration only) as already described in [`plan.md`](plan.md) |
+| First scan creates hundreds of issues, and GitHub throttles | 3.1, 8.1 | Pacing is already 5 seconds. Add backoff on secondary limits in 3.1 and measure in 8.1 |
+| Triage worktrees (about 700 MB each) are too slow or large | 2.1, 7.4 | Provision worktrees through one method so that a sparse or shared checkout can be added later. Do not build it before it is measured |
+| Parallel agents conflict on shared files | all | Disjoint ownership, a worktree each, change requests for `pom.xml`, and the orchestrator as the only merger |
+| An agent silently changes the architecture | all | Rule 1 of [13.5.6](#1356-mandatory-rules-for-every-agent), and the conformance reviewer in each gate |
+| Context exhaustion on large WPs (3.1, 4.1, 4.4, 4.5, 5.3, 6.1, 6.2) | L-size WPs | Run them as `start_subtask` with a todo list, cite only the listed sections, and split by trigger or by table rows if a worker reports it cannot finish |
+
+---
+
+## 13.10 Operator inputs and kickoff
+
+| Input | Needed by | Notes |
+|-------|-----------|-------|
+| Approval to reduce the `jchaos` branch (WP0.2) | before deployment | Destructive for the branch, not for `master` |
+| Design-gate review of the contracts (after WP1.2) | phase 2 | The only mandatory review before phase 8 |
+| Bob Shell install in `chaos/bobshell/` and an Inference-scope `BOB_API_KEY` | phase 7 | Untracked, never committed |
+| Login to `registry.redhat.io` | WP7.1 | Base image |
+| Fine-grained `GITHUB_API_KEY` limited to the target repository (Contents, Pull requests, Issues read/write, Actions read-only) | phase 8 | A second token for the scratch fork in WP8.3 |
+| Scratch fork with `master` seeded and Actions enabled | WP8.3 | |
+| Repository rulesets and branch protection | WP8.2 | [10.2](architecture/configuration-and-operations.md#102-deployment) |
+
+**Kickoff prompt for the orchestrator task** (Agent mode):
+
+> Read `chaos/docs/implementation.md` and `chaos/docs/architecture.md`. Create the todo list from section 13.6.
+> Execute phase 0, then phase 1 following sections 13.5 to 13.7: create one worktree per parallel WP, spawn workers
+> with the brief template, merge in dependency order, run `verify`, run the conformance and security reviewers, and stop
+> at the design gate after WP1.2 and at the end of every phase to report the gate result. Do not edit the architecture
+> documents without asking me.

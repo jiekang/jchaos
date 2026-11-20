@@ -60,15 +60,14 @@ attempt and retries.
 | `attempt` | all | 1-based attempt number |
 | `build_jobs` | all | Value to use for `make JOBS=` |
 | `timeout_min` | all | Wall-clock budget. The supervisor kills the container at this limit |
-| `upstream_commit` | all | Full SHA of the first upstream commit, always a commit of `openjdk/jdk`. It is present in the worktree's object store |
-| `upstream_commits` | all | **All** upstream commits for this bug (subject starts with the bug id), oldest first. Usually one. `upstream_commit` is the first. An `author` backports them in this order into one PR, and a `review` compares against all of them |
+| `upstream_commit` | all | Full SHA of the upstream commit, always a commit of `openjdk/jdk`. It is present in the worktree's object store |
 | `branch` | `author`, `fix`, `review` | `author`: the branch name to create. Others: the PR branch you are on |
 | `base_sha` | `author`, `fix`, `review` | The `master` tip the work is based on (`fix` conflict mode: the tip to merge in) |
 | `head_sha` | `fix`, `review` | The PR head you start from |
 | `pr_number` | `fix`, `review` | PR number, for context only |
-| `feedback` | `fix`, `review` | List of `{ "source": "review", "file": "<name under /job>" }` items, where `source` is one of `review`, `ci`, or `conflict`. For `review`, these are findings from an earlier review of this PR that you must confirm were addressed |
+| `feedback` | `fix`, `review` | List of `{ "source": "review", "file": "<name under /job>" }` items, where `source` is one of `review`, `ci`, or `conflict` (files `review-<review_id>.md`, `ci-failure.log`, and `conflict.txt`). For `review`, these are findings from an earlier review of this PR that you must confirm were addressed |
 | `test_targets` | `review` | The `tests.targets` of the latest `author` or `fix` result. You must re-run them (see `backport-reviewer`) |
-| `ci_retriggers_left` | `fix` | `0` to `2`: how many times the daemon will still retrigger CI by an empty commit. At `0` you may not return `CI_UNRELATED` |
+| `ci_retriggers_left` | `fix` | `0` or more: how many times the daemon will still retrigger CI by an empty commit. At `0` you may not return `CI_UNRELATED` |
 
 The authoritative schema of `job.json` is `job.schema.json` in this skill's directory.
 

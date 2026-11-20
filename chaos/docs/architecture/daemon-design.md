@@ -4,7 +4,7 @@
 
 ## 3.1 Process model
 
-* A single **Quarkus application** (`jchaosd`) running in JVM mode on a current LTS JDK (21 or newer, for virtual
+* A single **Quarkus application** (`jchaosd`) running in JVM mode on a current LTS JDK (25 or newer, for virtual
   threads), packaged as a Quarkus `fast-jar`. It is run as a systemd user service (`Restart=on-failure`) by an
   unprivileged account that runs **rootless Podman** (see [section 10.2](configuration-and-operations.md#102-deployment) and
   [section 11](security-model.md#11-security-model)). The daemon's own JDK is unrelated to the JDK 11 being maintained.
@@ -24,7 +24,7 @@
   Secrets come only from the environment (systemd `EnvironmentFile` with mode 0600) and are never written to
   `chaos.properties`.
 * **Operator commands never write state directly.** `chaosctl` opens `state.db` read-only. The commands that change
-  anything (`pause`, `resume`, `cancel <bug>`, `scan-now`, `release-retry <tag>`, `gc`) write a small JSON file into
+  anything (`pause`, `resume`, `cancel <bug>`, `scan-now`, `release-verify <tag> <branch>`, `gc`) write a small JSON file into
   `$JCHAOS_HOME/commands/` (atomic rename), and the daemon's supervisor tick consumes and deletes each file through the
   `StateStore` writer, so the single-writer rule holds. `pause` and `resume` also create and remove the `PAUSE` file, which
   works even while the daemon is down. If the daemon is not running, command files wait until it starts.
@@ -65,7 +65,7 @@
    GitHub operations, in the fixed order given in [section 3.4](#34-crash-and-reboot-recovery).
 3. **Steady state**: the three clocks in [section 1](../architecture.md#1-executive-summary).
 4. **Shutdown (SIGTERM)**: the JVM shutdown hook triggers Quarkus shutdown, whose `ShutdownEvent` handler pauses the
-   scheduler (stop dispatching), lets running containers finish up to a grace period (default 10 min), then stops them
+   scheduler (stop dispatching), lets running containers finish up to a grace period (`shutdown.grace`, default 10 min), then stops them
    and marks their jobs `INTERRUPTED` so they requeue without consuming an attempt. Finally it closes the database
    and releases the lock. The systemd unit's `TimeoutStopSec` is longer than the grace period
    ([section 10.2](configuration-and-operations.md#102-deployment)), so systemd never kills the daemon mid-shutdown.
@@ -104,12 +104,12 @@ The steps run in this order, before the dispatcher and watcher start.
 | # | Step | Action |
 |---|------|--------|
 | 1 | **Repair git** | Remove stale `*.lock` files in `mirror.git`, run `git worktree prune`, and run `git fsck --connectivity-only` on the mirror. If the mirror is corrupt, move it aside and re-clone it from `origin` (`jiekang/jchaos`, including `master`, its `release/*` branches, and its release tags) and `openjdk/jdk`. It holds no unique data, since all pushed work is on GitHub. A release tag created locally but not yet pushed is recreated from the `intent` event by step 6. |
-| 2 | **Check SQLite** | Run `PRAGMA integrity_check` after the WAL has been replayed. If the database is unusable, move it aside and rebuild `candidates` from the `jchaos:v1` markers on `backport` issues ([section 4.2](state-model.md#42-one-issue-per-candidate)). Attempts, job history, and `events` for the lost period are lost, and the daemon raises an alert. |
+| 2 | **Check SQLite** | Run `PRAGMA integrity_check` after the WAL has been replayed. If the database is unusable, move it aside and rebuild `candidates` from the `jchaos:v1` markers on `backport` issues ([section 4.2](state-model.md#42-one-issue-per-candidate)), best effort: `bug_id` and `upstream_commit` come from the marker, `title`, `security` (the `cpu-security` label), and `issue_number` from the issue, `status` from its `status:*` label, and `branch` and `pr_number` from the PR marker. The triage rationale, the prerequisites, the jobs (and so the attempt counts), and the `events` for the lost period are lost, and the daemon raises an alert. An operator may restore a backup from `$JCHAOS_HOME/backups/` instead. |
 | 3 | **Harvest results** | For each `RUNNING` job, check `jobs/<job_id>/result.json`. If it exists and passes schema validation (and the container exit is unknown or 0), process it as a normal completion (the daemon-side checks of [section 8.2](pull-request-lifecycle.md#82-opening-a-pr) still apply). |
 | 4 | **Reattach or requeue** | For each remaining `RUNNING` job, list containers by the `jchaos.job_id` label. If the container is alive (daemon-only crash), reattach and keep the timeout measured from `started_at`. Otherwise mark the job `LOST` and requeue it. If the host rebooted or an infra fault occurred, the requeue does **not** increment `attempt`, behaving like `INTERRUPTED`. In a daemon-only crash with a dead container that died from workload faults (e.g. OOM, crash), the attempt is incremented as `FAILED` ([section 7.5](agent-containers.md#75-container-failure-modes-and-crash-recovery-policies)). A job requeued by recovery this way gets a fresh worktree, as in step 5. |
-| 5 | **Reset job workspaces** | For each requeued job, delete `worktrees/<job_id>/` and any local branch it created, and recreate the worktree from the current `master` tip (or from the PR branch tip for `fix` jobs, or from the recorded release branch at `base_sha` for `release` jobs). Containers and worktrees with no matching non-terminal job are removed. Worktrees of `FAILED` jobs within their 3-day retention window are kept. |
+| 5 | **Reset job workspaces** | For each requeued job, delete `worktrees/<job_id>/` and any local branch it created, and recreate the worktree from the current `master` tip (or from the PR branch tip for `fix` jobs, or from the recorded release branch at `base_sha` for `release` jobs). Containers and worktrees with no matching non-terminal job are removed. Worktrees of `FAILED` jobs within their `retention.failed-worktree` window are kept. |
 | 6 | **Reconcile GitHub** | For each candidate in a transitional state, compare SQLite with GitHub and complete the interrupted step. The cases are in the table below. |
-| 7 | **Release the dispatcher** | Only now resume the Quarkus scheduler, which starts the supervisor, watcher, and dispatcher ticks. The watcher's first cycle ignores the stored watermark and ETags (a full read), because a crash may have occurred between processing a change and committing the watermark. In stage mode, steps 3 and 6 skip every action that would push, open a PR, review, merge, or tag ([section 3.5.4](#354-restrictions-in-stage-mode)), and those items wait until the daemon runs in production mode. |
+| 7 | **Release the dispatcher** | Create any missing labels ([section 4.3](state-model.md#43-label-vocabulary)), run the stale-PR janitor once ([section 8.4](pull-request-lifecycle.md#84-terminal-outcomes), production mode only), and only now resume the Quarkus scheduler, which starts the supervisor, watcher, and dispatcher ticks. The watcher's first cycle ignores the stored watermark and ETags (a full read), because a crash may have occurred between processing a change and committing the watermark. In stage mode, steps 3 and 6 skip every action that would push, open a PR, review, merge, or tag ([section 3.5.4](#354-restrictions-in-stage-mode)), and those items wait until the daemon runs in production mode. |
 
 ### 3.4.4 GitHub reconciliation cases
 
@@ -129,7 +129,7 @@ The steps run in this order, before the dispatcher and watcher start.
 | Release branch `intent` recorded, no result | Branch exists at a different commit | Raise an alert and do nothing. Release branches are never updated. |
 | Release `intent` for the tag recorded (the release job is terminal), no result | Tag absent on `origin` | If the release job and the CI run both succeeded, create and push the annotated tag on the release branch tip, or at `base_sha` if the tip differs. Otherwise record `verification_failed` and create no tag ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)). |
 | Release `intent` for the tag recorded, no result | Tag exists on `origin` at `base_sha` | Record the tag and finish the release. |
-| Release `intent` for the tag recorded, no result | Tag exists on `origin` at a different commit | Raise an alert, record `tag_conflict`, and do nothing. Tags are never moved. |
+| Release `intent` for the tag recorded, no result | Tag exists on `origin` at a different commit | Raise an alert, record `tag_conflict`, and do nothing. Tags are never moved, and a `tag_conflict` has no automated recovery ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)). |
 | `release_bump:<tag>` intent recorded, no result | No `release-prep/<version>` branch | Recompute the one-line edit on the current `master` tip (or at the recorded base), push the branch, and open the PR ([section 5.4.2](jobs-and-scheduling.md#542-version-bump)). |
 | `release_bump:<tag>` intent recorded | Branch exists, no PR | Verify the branch head holds the expected commit, then open the PR and record `bump_pr`. |
 | `release_bump:<tag>` intent recorded | Branch and PR exist | Record them and skip creation. |
@@ -191,8 +191,9 @@ period is not re-scanned later.
 The human review consists of reading the `[chaos] Daily scan` summaries and the candidate issues, which carry the
 verdict, `security` flag, and rationale ([section 4.2](state-model.md#42-one-issue-per-candidate)). The reviewer corrects
 the system with the two stage-mode labels: `backport-skip` on a staged candidate that should not be backported
-(status `skipped`), and `backport-accept` on an `excluded` candidate that should be (verdict `ACCEPT`, status
-`staged`). Systematic errors (for example a triage prompt that excludes too much) are corrected by changing the
+(status `skipped`), and `backport-accept` on an `excluded` candidate (whose issue is closed,
+[section 8.4](pull-request-lifecycle.md#84-terminal-outcomes)) that should be (verdict `ACCEPT`, status
+`staged`, and the daemon reopens the issue). Systematic errors (for example a triage prompt that excludes too much) are corrected by changing the
 `triage-patch` skill on the `jchaos` branch and redeploying ([section 10.2](configuration-and-operations.md#102-deployment)).
 A stage period ends when the operator decides, with no fixed length.
 

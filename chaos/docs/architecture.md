@@ -53,7 +53,8 @@ consumers**, and its tags carry **no support or quality guarantees**.
 * **Every release tag is a JDK that compiles and runs.** The Merge Gate and the release use the same strict CI
   condition (no baseline tolerance), and a tag is created only when the full CI run of the release branch and the
   `release.sh` build and version check all pass ([section 5.4](architecture/jobs-and-scheduling.md#54-release-and-tagging)). A failed
-  verification creates no tag, and a human resolves it with `chaosctl release-retry`.
+  verification creates no tag, and a human repairs `master`, creates a new release branch, and has the daemon verify and tag it with
+  `chaosctl release-verify`.
 * Keep the agents safe to run: agents have no GitHub access, and all side effects pass through deterministic,
   auditable daemon code.
 * Survive crashes, reboots, and provider outages without duplicating or losing work ([section 3.4](architecture/daemon-design.md#34-crash-and-reboot-recovery)).
@@ -148,8 +149,8 @@ branches that hold the tagged commits.
 | Branch | Contents | Written by |
 |--------|----------|-----------|
 | `master` | The JDK 11 source tree being maintained (the code, `.github/workflows`, and `.jcheck` of the distribution). It is already a JDK 11 tree, at version 11.0.34 dated 2027-01-19 in `make/autoconf/version-numbers` | By design only the daemon (branch protection should block direct pushes), by squash-merging `backport/*` and `release-prep/*` PRs through the GitHub API. Merging is never paused for a release. The one exception is a **human operator** repairing a `verification_failed` release ([section 5.4](architecture/jobs-and-scheduling.md#54-release-and-tagging)), outside the daemon. |
-| `release/<tag>-<short-sha>` | A pointer to the `master` commit (`base_sha`) selected for one release, for example `release/jdk-11.0.34-ga-1a2b3c4d5e6f`. The release is verified here and its release tag (for example `jdk-11.0.34-ga`) is created on this branch tip, on a date of the release schedule ([section 5.4.1](architecture/jobs-and-scheduling.md#541-release-schedule)). | The daemon creates it once at `base_sha`. It is never updated, force-pushed, or deleted ([section 5.4](architecture/jobs-and-scheduling.md#54-release-and-tagging)). |
-| `jchaos` | Only the chaos system: `chaos/docs/` (these documents), `chaos/skills/`, `chaos/scripts/` (including the `release` script), `chaos/docker/` (`Dockerfile.agent`), and `chaos/daemon/` (the Maven module that builds `jchaosd` and `chaosctl`, [implementation guide](implementation.md)). It holds no JDK source and no `.github/workflows`. | Humans (development of the chaos system). The daemon never writes to it. |
+| `release/<tag>-<short-sha>` | A pointer to the `master` commit (`base_sha`) selected for one release, for example `release/jdk-11.0.34-ga-1a2b3c4d5e6f`. The release is verified here and its release tag (for example `jdk-11.0.34-ga`) is created on this branch tip, on a date of the release schedule ([section 5.4.1](architecture/jobs-and-scheduling.md#541-release-schedule)). | The daemon creates it once at `base_sha`. After a `verification_failed` release, the **human operator** creates a replacement branch, outside the daemon, and names it to `chaosctl release-verify`. A release branch is never updated, force-pushed, or deleted by the daemon. The operator may delete the branch of an abandoned release manually ([section 5.4](architecture/jobs-and-scheduling.md#54-release-and-tagging)). |
+| `jchaos` | Only the chaos system: `chaos/docs/` (these documents), `chaos/skills/`, `chaos/scripts/` (including the `release` script), `chaos/docker/` (`Dockerfile.agent`), and `chaos/daemon/` (the Maven module that builds `jchaosd` and `chaosctl`, [implementation guide](implementation.md)). It holds no JDK source and no `.github/workflows`. The untracked, gitignored directory `chaos/bobshell/` (the operator's local Bob Shell install, copied into the agent image, [section 7.1](architecture/agent-containers.md#71-image)) sits beside them in a working copy but is never committed. | Humans (development of the chaos system). The daemon never writes to it. |
 
 Other branches created by the daemon: `backport/JDK-<id>-<slug>` (short-lived, one per candidate, based on the `master` tip) and
 `release-prep/<version>` (short-lived, one deterministic version-bump commit on the `master` tip, [section 5.4.2](architecture/jobs-and-scheduling.md#542-version-bump)).
@@ -186,5 +187,5 @@ Consequences:
 | 10 | [Configuration and Operations](architecture/configuration-and-operations.md) | `chaos.properties`, deployment, `chaosctl` |
 | 11 | [Security Model](architecture/security-model.md) | Credential separation, isolation, CI trust boundary |
 | 12 | [Observability](architecture/observability.md) | Logs, audit trail, reports, alerting |
-| 13 | [Implementation Guide](implementation.md) | Source layout, build, agent invocation, test strategy, implementation phases, and the stage-mode acceptance procedure |
+| 13 | [Implementation Guide and Plan](implementation.md) | Source layout, build, agent invocation, test strategy, work packages, agent orchestration, phase gates, risks, and stage-mode acceptance |
 | 14 | [Data Formats](architecture/data-formats.md) | SQLite V1 DDL, `job.json` and `result.json` schemas, command-file format, `events.type` catalogue |
