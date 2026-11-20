@@ -18,7 +18,7 @@
   tags, and it changes `master` only by merging a pull request through the API. It never pushes to `jchaos` (which holds
   the daemon's own code and skills), never force-pushes, never updates or deletes an existing release branch (a replacement
   release branch after a failed verification is created by the operator, with the owner on the ruleset bypass list, and
-  registered with `chaosctl release-verify`, [section 5.4.1](jobs-and-scheduling.md#541-release-schedule)), and never
+  registered with `jchaosctl release-verify`, [section 5.4.1](jobs-and-scheduling.md#541-release-schedule)), and never
   moves or deletes a tag. Branch protection on `master`, a `release/*` branch ruleset, and a tag ruleset ([section 10.2](configuration-and-operations.md#102-deployment))
   back this up on the GitHub side, with the owner on their bypass list.
 * **Untrusted agent output**: `result.json` is schema-validated, and branch contents are path-checked before push ([section 8.2](pull-request-lifecycle.md#82-opening-a-pr)).
@@ -48,10 +48,10 @@
   changes) is what keeps the gate untampered. `release/*` branches point at existing `master` commits, so they run the
   `master` workflow definition, and `release-prep/*` branches carry only the daemon's own two-line version edit, checked before merge ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)). The repository must hold no secrets other than the optional
   `JDK_SUBMIT_*` selectors, and the default `GITHUB_TOKEN` permission must stay read-only.
-* **Kill switches**: `PAUSE` file, `chaos-paused` label, `chaosctl pause`, and `chaosctl cancel <bug>`. These are the
+* **Kill switches**: `PAUSE` file, `jchaos-paused` label, `jchaosctl pause`, and `jchaosctl cancel <bug>`. These are the
   only human controls honoured in production mode. Human labels and comments on candidates and PRs are ignored there, so
   a third party who can comment on the repository cannot steer the daemon.
-* **Stage mode**: with `chaos.mode=stage` (the default) the GitHub Gateway refuses every push, PR, review, merge, branch,
+* **Stage mode**: with `jchaos.mode=stage` (the default) the GitHub Gateway refuses every push, PR, review, merge, branch,
   and tag operation, in addition to the watcher and dispatcher not requesting them ([section 3.5.4](daemon-design.md#354-restrictions-in-stage-mode)).
   Only `triage` containers run, and they have the same isolation as any other agent container.
 * **Dependency hygiene**: the daemon is built with Maven against the Quarkus platform BOM, which pins all managed dependency versions. The few extra dependencies (SQLite JDBC driver, Flyway, JSON Schema validator) are pinned explicitly, the resolved set is locked and scanned for vulnerabilities in CI, and the Quarkus platform is kept on the latest supported release. The daemon is run on Java 25 (LTS) or newer.

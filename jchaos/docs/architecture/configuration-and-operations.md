@@ -2,16 +2,16 @@
 
 # 10. Configuration and Operations
 
-## 10.1 `chaos.properties` (defaults)
+## 10.1 `jchaos.properties` (defaults)
 
-`$JCHAOS_HOME/chaos.properties` is a standard Quarkus/SmallRye Config source (see [section 3.1](daemon-design.md#31-process-model)).
-All application keys are under the `chaos.` prefix and are bound to a typed `@ConfigMapping`. Any key can be overridden
-by a system property or an environment variable (for example `CHAOS_LIMITS_MAX_CONTAINERS`), and a missing or invalid
+`$JCHAOS_HOME/jchaos.properties` is a standard Quarkus/SmallRye Config source (see [section 3.1](daemon-design.md#31-process-model)).
+All application keys are under the `jchaos.` prefix and are bound to a typed `@ConfigMapping`. Any key can be overridden
+by a system property or an environment variable (for example `JCHAOS_LIMITS_MAX_CONTAINERS`), and a missing or invalid
 value fails startup. Durations use the `60s` / `5m` / `4h` form. The Quarkus settings that the design depends on
 (`quarkus.http.host-enabled=false`, `quarkus.scheduler.start-mode=halted`) are fixed in the packaged
 `application.properties` and are not operator settings.
 
-| Key (prefix `chaos.`) | Default | Meaning |
+| Key (prefix `jchaos.`) | Default | Meaning |
 |-----------------------|---------|---------|
 | `mode` | `stage` | Operating mode, `stage` or `production`. In `stage` the daemon only ingests and triages, and holds accepted candidates as `staged` for human review. It starts no `author`, `review`, `fix`, or `release` job and performs no push, PR, review, merge, or tag ([section 3.5](daemon-design.md#35-operating-modes)). Read at startup only |
 | `scan.cron` | `0 0 2 * * ?` | Daily scan time, a Quartz-style cron expression in host local time (02:00) |
@@ -42,7 +42,7 @@ value fails startup. Durations use the `60s` / `5m` / `4h` form. The Quarkus set
 | `proxy.url` | `http://jchaos-proxy:3128` | URL of the allowlist HTTPS proxy container, passed to agent containers as `HTTPS_PROXY` (not to `release`, which has no network). The proxy container is attached to `network.name` and to an external network, and the URL uses its container name on `network.name` |
 | `proxy.allowed-hosts` | the Bob endpoint and `bugs.openjdk.org` | Comma-separated hostnames the proxy must allow. The daemon does not run the proxy. It uses the list for the `doctor` check |
 | `repo.slug` | `jiekang/jchaos` | Target repository |
-| `repo.base-branch` | `master` | PR target, merge base, and the branch that release branches are cut from. Must not be `jchaos`, which holds only the chaos system ([section 2.1](../architecture.md#21-branch-model)) |
+| `repo.base-branch` | `master` | PR target, merge base, and the branch that release branches are cut from. Must not be `jchaos`, which holds only the jchaos system ([section 2.1](../architecture.md#21-branch-model)) |
 | `repo.release-branch-prefix` | `release/` | Prefix of release branches (`<prefix><tag>-<short-sha>`), on which release tags are created ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)) |
 | `repo.tag-prefix` | empty | Optional prefix for release tag names (default: `jdk-<version>-ga` unchanged) |
 | `image.tag` | pinned | Agent image tag |
@@ -54,11 +54,11 @@ value fails startup. Durations use the `60s` / `5m` / `4h` form. The Quarkus set
 
 ## 10.2 Deployment
 
-* **Build and deploy from the `jchaos` branch.** The `jchaosd` and `chaosctl` fast-jar, `chaos/docker/Dockerfile.agent`,
-  `chaos/skills/`, and `chaos/scripts/` are built from the `jchaos` branch (not `master`, which holds only the JDK tree).
+* **Build and deploy from the `jchaos` branch.** The `jchaosd` and `jchaosctl` fast-jar, `jchaos/docker/Dockerfile.agent`,
+  `jchaos/skills/`, and `jchaos/scripts/` are built from the `jchaos` branch (not `master`, which holds only the JDK tree).
   The operator checks out `jchaos`, builds the app into `$JCHAOS_HOME/app/`, places the Bob Shell installation in
-  the untracked `chaos/bobshell/` folder, and builds the agent image with
-  `podman build -f chaos/docker/Dockerfile.agent` (the build fails clearly if `chaos/bobshell/` is missing,
+  the untracked `jchaos/bobshell/` folder, and builds the agent image with
+  `podman build -f jchaos/docker/Dockerfile.agent` (the build fails clearly if `jchaos/bobshell/` is missing,
   [section 7.1](agent-containers.md#71-image)). The daemon never updates its own code or the image.
 * **Repository settings.** The daemon uses the repository owner's account (`jiekang`) with a fine-grained token
   ([section 11](security-model.md#11-security-model)). Protect `master` (no force pushes, no branch deletion, and no
@@ -81,11 +81,11 @@ value fails startup. Durations use the `60s` / `5m` / `4h` form. The Quarkus set
   `proxy.allowed-hosts`) and the internal Podman network (`network.name`) that agent and release containers join
   ([section 7.2](agent-containers.md#network-egress)). Both are part of the deployment and are checked by `doctor` and at
   daemon startup.
-* **Stage first.** A new installation starts in `stage` mode (the default of `chaos.mode`). The operator reviews the
-  triage output on GitHub and then promotes the daemon by setting `chaos.mode=production` and restarting the service
+* **Stage first.** A new installation starts in `stage` mode (the default of `jchaos.mode`). The operator reviews the
+  triage output on GitHub and then promotes the daemon by setting `jchaos.mode=production` and restarting the service
   ([section 3.5.3](daemon-design.md#353-promotion-to-production)). The repository settings above must be in place before
   promotion, because stage mode never pushes or merges and so does not exercise them.
-* `chaosctl` (a Quarkus Picocli command-mode application built from the same module as the daemon) offers: `status`, `jobs`,
+* `jchaosctl` (a Quarkus Picocli command-mode application built from the same module as the daemon) offers: `status`, `jobs`,
   `pause`, `resume`, `scan-now`, `cancel <bug>`, `release-verify <tag> <branch>`, `gc`, `doctor`. `status`, `jobs`, and `doctor` read the SQLite database
   read-only. `pause`, `resume`, `cancel`, `scan-now`, `release-verify`, and `gc` hand their request to the daemon through
   `$JCHAOS_HOME/commands/` files ([section 3.1](daemon-design.md#31-process-model)). `status` and `doctor` report the
@@ -93,4 +93,4 @@ value fails startup. Durations use the `60s` / `5m` / `4h` form. The Quarkus set
   retry of candidates. A failed release is recorded, and is verified again only by an explicit `release-verify` after the
   operator has fixed `master` and created a replacement `release/<tag>-*` branch
   ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)).
-* `doctor` checks that rootless Podman works, image presence, that the host meets the sizing in this section, disk space, token scopes, clock skew, and database integrity, and the **`master` seed**: `make/autoconf/version-numbers` and `.github/workflows/main.yml` exist on `master`, the version values parse, and they are consistent with the first unreleased `release.schedule` entry ([section 5.4.2](jobs-and-scheduling.md#542-version-bump)). `doctor` also checks the egress proxy and the internal network (an allowed host succeeds and a disallowed host is refused), that all `chaos/*` and `backport` labels exist, and that the image carries its Bob version label. The daemon runs the same checks at startup and does not dispatch until Podman, the proxy and network, and the clock pass.
+* `doctor` checks that rootless Podman works, image presence, that the host meets the sizing in this section, disk space, token scopes, clock skew, and database integrity, and the **`master` seed**: `make/autoconf/version-numbers` and `.github/workflows/main.yml` exist on `master`, the version values parse, and they are consistent with the first unreleased `release.schedule` entry ([section 5.4.2](jobs-and-scheduling.md#542-version-bump)). `doctor` also checks the egress proxy and the internal network (an allowed host succeeds and a disallowed host is refused), that all `jchaos/*` and `backport` labels exist, and that the image carries its Bob version label. The daemon runs the same checks at startup and does not dispatch until Podman, the proxy and network, and the clock pass.

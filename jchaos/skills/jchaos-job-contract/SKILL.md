@@ -1,5 +1,5 @@
 ---
-name: chaos-job-contract
+name: jchaos-job-contract
 description: Use at the start of every jchaos agent job (triage, author, review, fix) inside the agent container. Defines the container layout, the job.json input, the result.json output, the untrusted-data rules, and the actions an agent must never take.
 ---
 
@@ -23,7 +23,7 @@ through files. Activate this skill first, then follow the skill named for your j
 | `/workspace` | read-write | Git worktree for this job. `author` and `triage`: on the current `master` tip. `fix` and `review`: on the PR branch head. |
 | `/job` | read-write | `job.json` (input). You write `result.json`, `agent.log`, `build.log`, `jtreg.log` here. |
 | `/ccache` | read-write | Shared compiler cache. Use it for every build (`--enable-ccache --with-ccache-dir=/ccache`). |
-| `~/.bob/skills` | read-only | These skills (a symlink to `/opt/chaos/skills`). |
+| `~/.bob/skills` | read-only | These skills (a symlink to `/opt/jchaos/skills`). |
 
 Only `BOB_API_KEY` is in your environment. The network allows HTTPS to the Bob endpoint and to `bugs.openjdk.org`
 only. There is no GitHub access and no git credentials. The `/workspace/.git` file points into a shared mirror that is

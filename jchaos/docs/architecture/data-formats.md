@@ -4,7 +4,7 @@
 
 This section holds the machine-validated formats that an implementation must reproduce exactly: the SQLite V1 schema,
 the agent job and result schemas, the operator command files, the `sync_state` keys, and the `events.type` catalogue.
-Text templates (issue bodies, PR bodies, daily summary, tag message) and the `chaosctl` output are **not** specified here and are
+Text templates (issue bodies, PR bodies, daily summary, tag message) and the `jchaosctl` output are **not** specified here and are
 decided during implementation within the constraints of the sections that own them. All timestamps are UTC
 ISO-8601 text (`2027-01-19T02:00:00Z`).
 
@@ -129,7 +129,7 @@ Conventions the schema relies on:
 | `scan_since` | The fixed first-scan start date |
 | `upstream_tip` | SHA of `refs/remotes/upstream-jdk/master` at the last scan (the high-water mark, [section 6](daily-scan.md)) |
 | `issues_watermark`, `issues_etag`, `prs_etag` | Watcher watermark and conditional-request validators ([section 4.4](state-model.md#44-watch-cycle-every-60-s)) |
-| `control_issue`, `daily_issue` | Issue numbers of `[chaos] Control` and the current daily summary |
+| `control_issue`, `daily_issue` | Issue numbers of `[jchaos] Control` and the current daily summary |
 | `dispatch_paused_until` | End of a Bob-outage pause, or empty |
 | `bob_unavailable_streak` | Consecutive Bob auth or outage failures (alert at 3) |
 | `release:<tag>` | JSON `{"state","release_branch","base_sha","ci_run_id","tag","reason"}`, `state` one of `missed`, `cut`, `verifying`, `tagged`, `verification_failed`, `tag_conflict`. `release-verify` moves `verification_failed` to `verifying` with a new `release_branch` and `base_sha` ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)) |
@@ -137,7 +137,7 @@ Conventions the schema relies on:
 
 ## 14.3 Agent job input and result
 
-* **`job.json`** is validated against `chaos/skills/chaos-job-contract/job.schema.json` (`jchaos.job.v1`) before the
+* **`job.json`** is validated against `jchaos/skills/jchaos-job-contract/job.schema.json` (`jchaos.job.v1`) before the
   daemon starts a container, so the daemon never launches an agent with an invalid input. Example for a `review`:
 
 ```json
@@ -159,7 +159,7 @@ Conventions the schema relies on:
 }
 ```
 
-* **`result.json`** is validated against `chaos/skills/chaos-job-contract/result.schema.json` (`jchaos.result.v1`,
+* **`result.json`** is validated against `jchaos/skills/jchaos-job-contract/result.schema.json` (`jchaos.result.v1`,
   [section 7.3](agent-containers.md#73-resultjson-contract)). Both schemas use JSON Schema draft 2020-12 and are copied onto the
   daemon's classpath at build time ([implementation guide](../implementation.md#1311-java-package-layout)).
 * The daemon applies checks the schemas cannot express: `head_sha` equals the worktree `HEAD`, `bug_id` and `kind`
@@ -170,7 +170,7 @@ Conventions the schema relies on:
 
 ## 14.4 Operator command files
 
-`chaosctl` writes `$JCHAOS_HOME/commands/<epoch-millis>-<ulid>.json.tmp` and renames it to `.json` (atomic). The
+`jchaosctl` writes `$JCHAOS_HOME/commands/<epoch-millis>-<ulid>.json.tmp` and renames it to `.json` (atomic). The
 daemon's supervisor tick processes the files in name order, validates each against the schema below, applies it
 through the `StateStore` writer, writes an `events` row, and deletes the file. A file that fails validation is moved to
 `$JCHAOS_HOME/commands/rejected/` with a `command_rejected` event. Applying is idempotent: the `id` of an applied
@@ -206,7 +206,7 @@ command is recorded in its `command_applied` event, and a file whose `id` is alr
 
 | Command | Effect |
 |---------|--------|
-| `pause`, `resume` | Stop or resume dispatching. `chaosctl` also creates or removes `$JCHAOS_HOME/PAUSE` itself, so the pause works while the daemon is down |
+| `pause`, `resume` | Stop or resume dispatching. `jchaosctl` also creates or removes `$JCHAOS_HOME/PAUSE` itself, so the pause works while the daemon is down |
 | `cancel` | Cancel all non-terminal jobs of the bug, close its open PR with a comment, and set the candidate `closed` (or `failed` if it has no PR) |
 | `scan-now` | Run the daily scan immediately |
 | `release-verify` | For a release in `verification_failed`, with a replacement branch the operator created. Accepted only if the branch name starts with `release/<tag>-`, it exists on `origin`, its head is reachable from `master`, and `make/autoconf/version-numbers` at its head matches the scheduled version and date. The daemon records the head as `base_sha`, resets attempts, sets the release `verifying`, and runs the normal verify and tag steps ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)). Rejected (`command_rejected`) otherwise |
@@ -222,7 +222,7 @@ object. Fields marked in the table are the minimum, and more may be added.
 | Daemon | `daemon_started`, `daemon_stopped` | Startup and shutdown | `mode`, `boot_id`, `version` |
 | | `reboot_detected` | `boot_id` differs at startup | `old`, `new` |
 | | `recovery_pass` | Recovery pass finished | `steps` (per step: `ok`, `repaired`) |
-| | `mode_changed` | Stored mode differs from `chaos.mode` | `from`, `to` |
+| | `mode_changed` | Stored mode differs from `jchaos.mode` | `from`, `to` |
 | | `db_rebuilt` | `state.db` was unusable and rebuilt | `reason` |
 | | `backup_done`, `disk_guard` | Daily backup, disk guard action | `path` or `free_gb` |
 | Commands | `command_applied`, `command_rejected` | An operator command was processed | `id`, `command`, `reason` for rejection |

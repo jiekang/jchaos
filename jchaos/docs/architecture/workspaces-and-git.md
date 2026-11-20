@@ -4,17 +4,17 @@
 
 One persistent **bare mirror** on the host holds the `origin` (`jiekang/jchaos`) and upstream remotes. Each task gets a **`git worktree`**
 bind-mounted into its container, with a **shared ccache volume**. Work is based on the **`master`** branch of `origin`, which holds
-the JDK 11 tree. The `jchaos` branch holds only the chaos system ([section 2.1](../architecture.md#21-branch-model)) and is never used as a
+the JDK 11 tree. The `jchaos` branch holds only the jchaos system ([section 2.1](../architecture.md#21-branch-model)) and is never used as a
 worktree base.
 
 ```
 $JCHAOS_HOME/
-├── chaos.properties
-├── app/                     # Quarkus fast-jar of jchaosd and chaosctl
+├── jchaos.properties
+├── app/                     # Quarkus fast-jar of jchaosd and jchaosctl
 ├── state.db                 # SQLite (WAL)
 ├── jchaosd.lock
 ├── PAUSE                    # optional, pauses dispatching (operator kill switch)
-├── commands/                # JSON command files written by chaosctl, consumed by the daemon
+├── commands/                # JSON command files written by jchaosctl, consumed by the daemon
 ├── mirror.git/              # persistent bare repo: origin (jiekang/jchaos), upstream-jdk (openjdk/jdk)
 ├── worktrees/<job_id>/      # per-job git worktree, bind-mounted into the container
 ├── jobs/<job_id>/           # job.json, result.json, agent.log, bob.jsonl, build.log, jtreg.log, release.log
@@ -37,7 +37,7 @@ $JCHAOS_HOME/
   `git show`, `git rev-list`) run without it.
 * **Release branches and tags.** The daemon creates `release/<tag>-<short-sha>` at `base_sha` and pushes it as a new ref.
   After a `verification_failed`, the operator creates a replacement `release/<tag>-*` branch themselves and registers it
-  with `chaosctl release-verify` ([section 5.4.1](jobs-and-scheduling.md#541-release-schedule)). The daemon fetches and
+  with `jchaosctl release-verify` ([section 5.4.1](jobs-and-scheduling.md#541-release-schedule)). The daemon fetches and
   uses it like any daemon-created release branch but never creates, moves, or deletes it.
   Once the release job and CI run are terminal and both succeeded, it creates an annotated tag in the mirror (the scheduled release tag, for example
   `jdk-11.0.34-ga`, [section 5.4.1](jobs-and-scheduling.md#541-release-schedule)) pointing at the release branch tip, and pushes it as a new ref ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)). Neither the

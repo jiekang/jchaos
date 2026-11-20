@@ -4,38 +4,38 @@
 
 ## 7.1 Image
 
-* One image, `jchaos-agent:<version>`, built with `podman build` from `chaos/docker/Dockerfile.agent` on the **`jchaos` branch**: toolchain, Boot JDK 11, `jtreg`,
-  `ccache`, Python, Git, and the IBM Bob CLI (Bob Shell), with `chaos/skills/`, `chaos/scripts/`, and the prompt
-  templates `chaos/docker/prompts/<kind>.md` baked in at known paths (`/opt/chaos/skills`, `/opt/chaos/scripts`,
-  `/opt/chaos/prompts`). The JDK source is never in the image. It arrives only as the `master`-based worktree. The exact
+* One image, `jchaos-agent:<version>`, built with `podman build` from `jchaos/docker/Dockerfile.agent` on the **`jchaos` branch**: toolchain, Boot JDK 11, `jtreg`,
+  `ccache`, Python, Git, and the IBM Bob CLI (Bob Shell), with `jchaos/skills/`, `jchaos/scripts/`, and the prompt
+  templates `jchaos/docker/prompts/<kind>.md` baked in at known paths (`/opt/jchaos/skills`, `/opt/jchaos/scripts`,
+  `/opt/jchaos/prompts`). The JDK source is never in the image. It arrives only as the `master`-based worktree. The exact
   package list and toolchain versions are decided by the implementer in the Dockerfile (the open image
   questions are in [`plan.md`](../plan.md)). The Boot JDK 11 and `jtreg` are **not downloaded** during the build: the
-  operator places them as local files in `chaos/docker/`, and the Dockerfile `COPY`s them in after verifying their
-  pinned checksums (the build fails on a mismatch or a missing file). Like `chaos/bobshell/`, the files are listed in `.gitignore` and never committed.
+  operator places them as local files in `jchaos/docker/`, and the Dockerfile `COPY`s them in after verifying their
+  pinned checksums (the build fails on a mismatch or a missing file). Like `jchaos/bobshell/`, the files are listed in `.gitignore` and never committed.
 * **Bob Shell comes from a local install**, not from a registry. The operator places the Bob Shell install in
-  `chaos/bobshell/` (untracked and listed in `.gitignore`, never committed) before building, and the Dockerfile `COPY`s it
-  into the image and puts `bob` on the `PATH`. The build **fails with a clear message** if `chaos/bobshell/` is missing or does
+  `jchaos/bobshell/` (untracked and listed in `.gitignore`, never committed) before building, and the Dockerfile `COPY`s it
+  into the image and puts `bob` on the `PATH`. The build **fails with a clear message** if `jchaos/bobshell/` is missing or does
   not contain a runnable `bob`. The Bob Shell version (as reported by the installed `bob`) is recorded as an image label and in the image tag.
 * Base image is a minimal Red Hat UBI image from `registry.redhat.io`. The image runs as non-root UID 1001, is rebuilt
   on a schedule for security patches, and is scanned before use.
-* The image tag is pinned in `chaos.properties` (`image.tag`). The daemon never pulls `latest` implicitly.
+* The image tag is pinned in `jchaos.properties` (`image.tag`). The daemon never pulls `latest` implicitly.
 * Bob Shell loads skills from `~/.bob/skills/`. Because the root filesystem is read-only, the container's `HOME` is a
-  `tmpfs` (`/home/agent`), and the entrypoint creates `~/.bob/skills` as a symlink to `/opt/chaos/skills`, so the
+  `tmpfs` (`/home/agent`), and the entrypoint creates `~/.bob/skills` as a symlink to `/opt/jchaos/skills`, so the
   worktree stays clean of agent files.
-* Skills in `chaos/skills/`: `chaos-job-contract` (container layout, `job.json`, `result.json` schema, safety rules,
+* Skills in `jchaos/skills/`: `jchaos-job-contract` (container layout, `job.json`, `result.json` schema, safety rules,
   read first by every job), `triage-patch`, `backport-author` (with `fix-mode.md` for `fix` jobs), and
-  `backport-reviewer` (with `jdk11-compat.md`). The `release` job uses no skill and runs `chaos/scripts/release.sh` against a detached worktree at the head of its `release/*` branch. The `result.json` JSON schema the
-  daemon validates against is `chaos/skills/chaos-job-contract/result.schema.json`.
+  `backport-reviewer` (with `jdk11-compat.md`). The `release` job uses no skill and runs `jchaos/scripts/release.sh` against a detached worktree at the head of its `release/*` branch. The `result.json` JSON schema the
+  daemon validates against is `jchaos/skills/jchaos-job-contract/result.schema.json`.
 
 ## 7.2 Container contract
 
 | Aspect | Specification |
 |--------|---------------|
-| Command | The entrypoint (`/opt/chaos/scripts/agent-entrypoint.sh`) runs, in `/workspace`: `bob run --mode agent --trust --accept-license --format stream-json --max-turns <n> --max-cost <c>`, with the prompt on stdin taken from `/opt/chaos/prompts/<kind>.md` (a fixed template that names the skill to follow, `/job/job.json`, and the job kind, with no candidate text in it). The stream goes to `/job/bob.jsonl`. `bob run` pre-approves every tool, so the container is the only sandbox. The `release` kind runs `/opt/chaos/scripts/release.sh` instead and does not call Bob |
-| Mounts | Worktree at `/workspace` (read-write); ccache volume at `/ccache` (read-write); skills at `/opt/chaos/skills` (read-only, linked into `~/.bob/skills`); job directory `/job` (read-write, holds `job.json` in and `result.json`, `agent.log`, `bob.jsonl` out); `tmpfs` for `/tmp` and `/home/agent` |
+| Command | The entrypoint (`/opt/jchaos/scripts/agent-entrypoint.sh`) runs, in `/workspace`: `bob run --mode agent --trust --accept-license --format stream-json --max-turns <n> --max-cost <c>`, with the prompt on stdin taken from `/opt/jchaos/prompts/<kind>.md` (a fixed template that names the skill to follow, `/job/job.json`, and the job kind, with no candidate text in it). The stream goes to `/job/bob.jsonl`. `bob run` pre-approves every tool, so the container is the only sandbox. The `release` kind runs `/opt/jchaos/scripts/release.sh` instead and does not call Bob |
+| Mounts | Worktree at `/workspace` (read-write); ccache volume at `/ccache` (read-write); skills at `/opt/jchaos/skills` (read-only, linked into `~/.bob/skills`); job directory `/job` (read-write, holds `job.json` in and `result.json`, `agent.log`, `bob.jsonl` out); `tmpfs` for `/tmp` and `/home/agent` |
 | Environment | `BOB_API_KEY` as the only secret (an Inference-scope key, so `--team-id` is not needed), plus the non-secret `HTTPS_PROXY` / `https_proxy` pointing at the allowlist proxy ([Network](#network-egress)). **No `GITHUB_API_KEY`** and no git credentials. The `release` container receives no secret at all. |
 | Network | `triage`, `author`, `review`, and `fix`: only the Podman network `network.name` (internal, no route out) and the allowlist HTTPS proxy, see [Network egress](#network-egress). `release`: `--network none`, no network at all. A release that needs the network is a bug in `release.sh` |
-| Limits | `--cpus` (= `limits.build-jobs`), `--memory` (`limits.memory-gb`, default 9 GB), `--pids-limit` (`limits.pids`), a per-kind wall-clock timeout (`timeout.<kind>`: `author` 90 min, `fix` 60 min, `review` 60 min, `triage` 15 min, `release` 120 min), and per-kind Bob caps `bob.max-turns.<kind>` and `bob.max-cost.<kind>` ([section 10.1](configuration-and-operations.md#101-chaosproperties-defaults)) |
+| Limits | `--cpus` (= `limits.build-jobs`), `--memory` (`limits.memory-gb`, default 9 GB), `--pids-limit` (`limits.pids`), a per-kind wall-clock timeout (`timeout.<kind>`: `author` 90 min, `fix` 60 min, `review` 60 min, `triage` 15 min, `release` 120 min), and per-kind Bob caps `bob.max-turns.<kind>` and `bob.max-cost.<kind>` ([section 10.1](configuration-and-operations.md#101-jchaosproperties-defaults)) |
 | Hardening | Rootless Podman, non-root user, `--userns=keep-id` so bind-mounted worktrees stay writable by the service user, read-only root filesystem with `tmpfs` for `/tmp`, `--cap-drop=ALL`, `--security-opt=no-new-privileges` |
 | Build parallelism | `make JOBS=<cpus per container>`, set from `limits.build-jobs` (default: host cores divided by `limits.max-containers`) |
 | Labels | `jchaos.job_id`, `jchaos.bug_id`, `jchaos.kind` (used by the recovery pass) |
@@ -57,7 +57,7 @@ route out. The `release` container uses no network ([section 7.2](#72-container-
   their only way out. The daemon passes `HTTPS_PROXY` (= `proxy.url`) to the container. The worktree is already populated, so
   no GitHub access is needed.
 * The proxy implementation (for example Squid or tinyproxy, from `registry.redhat.io` or another trusted vendor) and its exact configuration are the operator's choice, and
-  its host list is `proxy.allowed-hosts`. `chaosctl doctor` and the daemon's startup check verify that the network exists and
+  its host list is `proxy.allowed-hosts`. `jchaosctl doctor` and the daemon's startup check verify that the network exists and
   that a request through the proxy to an allowed host succeeds and to a denied host fails (the check runs from a short-lived container of the agent image on `network.name`, because the proxy name resolves only there). The daemon does not dispatch if
   this check fails. Whether the Bob Shell honours `HTTPS_PROXY` is an open item ([`plan.md`](../plan.md)).
 
@@ -86,8 +86,8 @@ free-text field is treated as untrusted data.
 `security` is required for `triage` and omitted for the other kinds. Allowed outcomes per kind are `ACCEPT` or
 `EXCLUDE` for `triage`, `READY` or `CANNOT_BACKPORT` for `author`, `READY`, `CANNOT_BACKPORT`, or `CI_UNRELATED` for `fix`, and `APPROVE`, `REQUEST_CHANGES`, or
 `REJECT` for `review`. There is no outcome that asks a human for help, and no `UNSURE`. The `release` kind produces no
-`result.json`. The authoritative definitions are `chaos/skills/chaos-job-contract/result.schema.json` (output) and
-`chaos/skills/chaos-job-contract/job.schema.json` (the `job.json` input), both described in [section 14](data-formats.md).
+`result.json`. The authoritative definitions are `jchaos/skills/jchaos-job-contract/result.schema.json` (output) and
+`jchaos/skills/jchaos-job-contract/job.schema.json` (the `job.json` input), both described in [section 14](data-formats.md).
 
 * `prerequisites` is allowed only with `ACCEPT` (triage) or `CANNOT_BACKPORT` (author, fix), and the daemon verifies and
   sequences them ([section 5.3.1](jobs-and-scheduling.md#531-prerequisite-sequencing-and-cascading-failures)).

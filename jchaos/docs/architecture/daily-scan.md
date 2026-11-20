@@ -32,7 +32,7 @@ reads `openjdk/jdk11u`, and it does not decide when releases happen (releases fo
    result says `security: true`. The label means priority and exemption from the open-PR ceiling
    ([section 5.3](jobs-and-scheduling.md#53-dispatch-rules)). It has no effect on releases.
 5. **Publish the list**: create or update the candidate issues, run the janitor ([section 8.3](pull-request-lifecycle.md#84-terminal-outcomes)), and post a single daily summary issue comment or new issue
-   (`[chaos] Daily scan YYYY-MM-DD`) listing counts and links for accepted, excluded, triage pending, skipped
+   (`[jchaos] Daily scan YYYY-MM-DD`) listing counts and links for accepted, excluded, triage pending, skipped
    (no JBS id), and security items, plus the next scheduled release and its date
    ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)). This is the
    human-readable "list of issues to consider for backporting". It is a report, not an approval gate.

@@ -9,7 +9,7 @@
 ([section 1.1](#11-purpose-goals-and-non-goals)). It is a **long-running Quarkus-based daemon (`jchaosd`) on a Linux x64 machine** that orchestrates the maintenance of
 an OpenJDK 11 distribution held on the **`master` branch** of `github.com/jiekang/jchaos`. Backports are merged into
 `master`, and releases are cut onto `release/*` branches where the release tags are created, so merging into `master` never
-stops. The separate **`jchaos` branch** holds only the chaos system itself
+stops. The separate **`jchaos` branch** holds only the jchaos system itself
 (docs, scripts, skills, and code, [section 2.1](#21-branch-model)). The daemon does not do the engineering work itself. It
 decides *what* work exists, *when* it may run, and *where* it runs, and it spawns short-lived **rootless Podman containers**
 that run the **IBM Bob CLI** with a task-specific skill to perform that work.
@@ -25,8 +25,8 @@ Three clocks drive the system:
 In **production mode** the system is **fully autonomous**. No state or outcome waits for a human: accepted candidates are
 queued for backporting automatically, every decision is made by an agent or by deterministic daemon code, and the
 daemon ignores human labels and comments on candidates and PRs. The only human controls are operator kill switches
-(`PAUSE` file, `chaosctl pause`, `resume`, and `cancel`, and the `chaos-paused` label). In **stage mode**
-(`chaos.mode=stage`) the daemon performs only the ingestion and triage half of the daily scan and publishes its
+(`PAUSE` file, `jchaosctl pause`, `resume`, and `cancel`, and the `jchaos-paused` label). In **stage mode**
+(`jchaos.mode=stage`) the daemon performs only the ingestion and triage half of the daily scan and publishes its
 verdicts, so a human can review the triage (`backport-skip` and `backport-accept`) before any backport work starts.
 **Stage mode is the only place where human review takes part.** Nothing is authored, pushed, reviewed, merged, or
 tagged until the operator promotes the daemon to production mode
@@ -54,7 +54,7 @@ consumers**, and its tags carry **no support or quality guarantees**.
   condition (no baseline tolerance), and a tag is created only when the full CI run of the release branch and the
   `release.sh` build and version check all pass ([section 5.4](architecture/jobs-and-scheduling.md#54-release-and-tagging)). A failed
   verification creates no tag, and a human repairs `master`, creates a new release branch, and has the daemon verify and tag it with
-  `chaosctl release-verify`.
+  `jchaosctl release-verify`.
 * Keep the agents safe to run: agents have no GitHub access, and all side effects pass through deterministic,
   auditable daemon code.
 * Survive crashes, reboots, and provider outages without duplicating or losing work ([section 3.4](architecture/daemon-design.md#34-crash-and-reboot-recovery)).
@@ -149,8 +149,8 @@ branches that hold the tagged commits.
 | Branch | Contents | Written by |
 |--------|----------|-----------|
 | `master` | The JDK 11 source tree being maintained (the code, `.github/workflows`, and `.jcheck` of the distribution). It is already a JDK 11 tree, at version 11.0.34 dated 2027-01-19 in `make/autoconf/version-numbers` | By design only the daemon (branch protection should block direct pushes), by squash-merging `backport/*` and `release-prep/*` PRs through the GitHub API. Merging is never paused for a release. The one exception is a **human operator** repairing a `verification_failed` release ([section 5.4](architecture/jobs-and-scheduling.md#54-release-and-tagging)), outside the daemon. |
-| `release/<tag>-<short-sha>` | A pointer to the `master` commit (`base_sha`) selected for one release, for example `release/jdk-11.0.34-ga-1a2b3c4d5e6f`. The release is verified here and its release tag (for example `jdk-11.0.34-ga`) is created on this branch tip, on a date of the release schedule ([section 5.4.1](architecture/jobs-and-scheduling.md#541-release-schedule)). | The daemon creates it once at `base_sha`. After a `verification_failed` release, the **human operator** creates a replacement branch, outside the daemon, and names it to `chaosctl release-verify`. A release branch is never updated, force-pushed, or deleted by the daemon. The operator may delete the branch of an abandoned release manually ([section 5.4](architecture/jobs-and-scheduling.md#54-release-and-tagging)). |
-| `jchaos` | Only the chaos system: `chaos/docs/` (these documents), `chaos/skills/`, `chaos/scripts/` (including the `release` script), `chaos/docker/` (`Dockerfile.agent`), and `chaos/daemon/` (the Maven module that builds `jchaosd` and `chaosctl`, [implementation guide](implementation.md)). It holds no JDK source and no `.github/workflows`. The untracked, gitignored directory `chaos/bobshell/` (the operator's local Bob Shell install, copied into the agent image, [section 7.1](architecture/agent-containers.md#71-image)) sits beside them in a working copy but is never committed. | Humans (development of the chaos system). The daemon never writes to it. |
+| `release/<tag>-<short-sha>` | A pointer to the `master` commit (`base_sha`) selected for one release, for example `release/jdk-11.0.34-ga-1a2b3c4d5e6f`. The release is verified here and its release tag (for example `jdk-11.0.34-ga`) is created on this branch tip, on a date of the release schedule ([section 5.4.1](architecture/jobs-and-scheduling.md#541-release-schedule)). | The daemon creates it once at `base_sha`. After a `verification_failed` release, the **human operator** creates a replacement branch, outside the daemon, and names it to `jchaosctl release-verify`. A release branch is never updated, force-pushed, or deleted by the daemon. The operator may delete the branch of an abandoned release manually ([section 5.4](architecture/jobs-and-scheduling.md#54-release-and-tagging)). |
+| `jchaos` | Only the jchaos system: `jchaos/docs/` (these documents), `jchaos/skills/`, `jchaos/scripts/` (including the `release` script), `jchaos/docker/` (`Dockerfile.agent`), and `jchaos/daemon/` (the Maven module that builds `jchaosd` and `jchaosctl`, [implementation guide](implementation.md)). It holds no JDK source and no `.github/workflows`. The untracked, gitignored directory `jchaos/bobshell/` (the operator's local Bob Shell install, copied into the agent image, [section 7.1](architecture/agent-containers.md#71-image)) sits beside them in a working copy but is never committed. | Humans (development of the jchaos system). The daemon never writes to it. |
 
 Other branches created by the daemon: `backport/JDK-<id>-<slug>` (short-lived, one per candidate, based on the `master` tip) and
 `release-prep/<version>` (short-lived, one deterministic version-bump commit on the `master` tip, [section 5.4.2](architecture/jobs-and-scheduling.md#542-version-bump)).
@@ -162,7 +162,7 @@ Consequences:
 * Because a release is pinned to its own branch, `master` is never frozen. Backports keep merging while the release is
   built, verified, and tagged, and anything merged after the release branch was cut belongs to the next release.
 * The daemon, the agent image, the skills, and the release script are built and deployed from the `jchaos` branch. Agents
-  read skills from the image (`/opt/chaos/skills`), never from the JDK tree in `/workspace`, so a change on `master` cannot alter
+  read skills from the image (`/opt/jchaos/skills`), never from the JDK tree in `/workspace`, so a change on `master` cannot alter
   agent instructions.
 * Because the `jchaos` branch has no `.github/workflows`, pushes to it start no CI. Only `backport/*`, `release-prep/*`,
   and `release/*` branches (which inherit the workflows from `master`) run the build and test gate.
@@ -184,7 +184,7 @@ Consequences:
 | 7 | [Agent Containers](architecture/agent-containers.md) | Image, container contract, `result.json`, crash recovery policies, rationale |
 | 8 | [Pull Request Lifecycle](architecture/pull-request-lifecycle.md) | State machine, opening PRs, review, Merge Gate, terminal outcomes |
 | 9 | [Workspaces and Git Handling](architecture/workspaces-and-git.md) | Bare mirror, worktrees, ccache, disk guard |
-| 10 | [Configuration and Operations](architecture/configuration-and-operations.md) | `chaos.properties`, deployment, `chaosctl` |
+| 10 | [Configuration and Operations](architecture/configuration-and-operations.md) | `jchaos.properties`, deployment, `jchaosctl` |
 | 11 | [Security Model](architecture/security-model.md) | Credential separation, isolation, CI trust boundary |
 | 12 | [Observability](architecture/observability.md) | Logs, audit trail, reports, alerting |
 | 13 | [Implementation Guide and Plan](implementation.md) | Source layout, build, agent invocation, test strategy, work packages, agent orchestration, phase gates, risks, and stage-mode acceptance |

@@ -7,14 +7,14 @@
 SQLite holds internal job state and is authoritative for execution. GitHub Issues are the human-facing ledger. In
 **stage mode** they are also authoritative for the little human intent there is (`backport-skip` and `backport-accept`).
 In **production mode** the ledger is **read-only for humans**: the daemon publishes to it and ignores human labels and
-comments, apart from the `chaos-paused` kill switch ([section 3.5](daemon-design.md#35-operating-modes)).
+comments, apart from the `jchaos-paused` kill switch ([section 3.5](daemon-design.md#35-operating-modes)).
 
 | Concern | SQLite (`state.db`) | GitHub Issues / PRs |
 |---------|---------------------|----------------------|
 | Job queue, attempts, leases, container IDs | **Authoritative** | Not stored |
 | Candidate triage verdict and rationale | Authoritative copy | Rendered into the issue body |
 | Lifecycle status of a backport | Authoritative | Mirrored as a `status:*` label |
-| Human intent (stage mode: `backport-skip`, `backport-accept`; kill switch: `chaos-paused`) | Cached | **Authoritative** |
+| Human intent (stage mode: `backport-skip`, `backport-accept`; kill switch: `jchaos-paused`) | Cached | **Authoritative** |
 | PR state, reviews, GitHub Actions build and test results | Cached (`ci_runs`) | **Authoritative** |
 | Run statistics, scan history | Authoritative | Summarised in a daily report issue |
 
@@ -63,13 +63,13 @@ work. Releases do not depend on candidate states ([section 5.4](jobs-and-schedul
 | `cpu-security` | system | Set when the commit's triage result says `security: true` ([section 6](daily-scan.md)). Jobs with this label are prioritised and exempt from the open-PR ceiling. It has no effect on releases. |
 | `backport-skip` | human, **stage mode only** | Veto during triage review. Sets the candidate `skipped`, cancels its jobs, and closes any open PR with a comment. Ignored in production mode. |
 | `backport-accept` | human, **stage mode only** | Overturns an `excluded` candidate: sets its verdict to `ACCEPT` and its status to `staged`. Ignored in production mode, where `EXCLUDE` is final. |
-| `chaos-paused` | human, kill switch | Only valid on the control issue (`[chaos] Control`, created by the daemon on first start and recorded in `sync_state` as `control_issue`). Pauses dispatching. Honoured in both modes. |
+| `jchaos-paused` | human, kill switch | Only valid on the control issue (`[jchaos] Control`, created by the daemon on first start and recorded in `sync_state` as `control_issue`). Pauses dispatching. Honoured in both modes. |
 
 `backport-retry` and `backport-priority` do not exist. Retry and priority are not human decisions in this system.
 
 **Label bootstrap.** At startup (after the recovery pass, before the scheduler resumes) the Gateway creates every label of
 the table above that is missing, with idempotent calls (`POST /repos/{r}/labels`, ignoring "already
-exists"). In stage mode this counts as a ledger write. `chaosctl doctor` checks that all labels exist.
+exists"). In stage mode this counts as a ledger write. `jchaosctl doctor` checks that all labels exist.
 
 ## 4.4 Watch cycle (every 60 s)
 
@@ -78,7 +78,7 @@ The watcher only considers issues labelled `backport` and PRs from `backport/*` 
 1. **Issues**: `GET /repos/{r}/issues?labels=backport&state=all&since=<watermark>` with `If-None-Match`.
    A `304` response costs no rate limit. Process each changed issue: in stage mode diff its labels against SQLite to
    find `backport-skip` and `backport-accept`, and in both modes revert any edit of a system-owned label. In
-   production mode all other human changes are ignored. The control issue is read for `chaos-paused`.
+   production mode all other human changes are ignored. The control issue is read for `jchaos-paused`.
 2. **PRs**: list open PRs with head ref `backport/*`, again with ETag. For each PR whose `updated_at` or head SHA
    changed, fetch its reviews, only to reconcile the reviews the daemon itself posted
    ([section 3.4.4](daemon-design.md#344-github-reconciliation-cases)). Human reviews and comments are ignored. For each PR whose latest head SHA

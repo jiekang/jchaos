@@ -19,31 +19,31 @@
   compare-and-set transactions (`UPDATE ... WHERE state = <expected>`), so concurrent ticks cannot double-dispatch.
 * A **single-instance lock** (an exclusive OS lock taken with `FileChannel.tryLock()` on `$JCHAOS_HOME/jchaosd.lock`)
   prevents two daemons from running. The kernel releases it when the process dies, however it dies.
-* Configuration comes from `$JCHAOS_HOME/chaos.properties`, read by SmallRye Config and bound to a typed
-  `@ConfigMapping(prefix = "chaos")` interface that is validated at startup (a missing or invalid key fails the boot).
+* Configuration comes from `$JCHAOS_HOME/jchaos.properties`, read by SmallRye Config and bound to a typed
+  `@ConfigMapping(prefix = "jchaos")` interface that is validated at startup (a missing or invalid key fails the boot).
   Secrets come only from the environment (systemd `EnvironmentFile` with mode 0600) and are never written to
-  `chaos.properties`.
-* **Operator commands never write state directly.** `chaosctl` opens `state.db` read-only. The commands that change
+  `jchaos.properties`.
+* **Operator commands never write state directly.** `jchaosctl` opens `state.db` read-only. The commands that change
   anything (`pause`, `resume`, `cancel <bug>`, `scan-now`, `release-verify <tag> <branch>`, `gc`) write a small JSON file into
   `$JCHAOS_HOME/commands/` (atomic rename), and the daemon's supervisor tick consumes and deletes each file through the
   `StateStore` writer, so the single-writer rule holds. `pause` and `resume` also create and remove the `PAUSE` file, which
   works even while the daemon is down. If the daemon is not running, command files wait until it starts.
 * **No listeners**: the Quarkus HTTP server is disabled (`quarkus.http.host-enabled=false`), and no management
   interface, health endpoint, or metrics endpoint is exposed ([section 11](security-model.md#11-security-model)). Liveness is observed
-  through the `last_watch_ok` heartbeat ([section 12](observability.md#12-observability)) and `chaosctl doctor`.
+  through the `last_watch_ok` heartbeat ([section 12](observability.md#12-observability)) and `jchaosctl doctor`.
 
 ### 3.1.1 Quarkus building blocks
 
 | Concern | Realisation |
 |---------|-------------|
-| Scheduling | `quarkus-scheduler`: `@Scheduled(cron = "{chaos.scan.cron}")` for the daily scan, `@Scheduled(every = "{chaos.watch.interval}")` for the watcher, `@Scheduled(every = "{chaos.supervisor.interval}")` for the supervisor and dispatcher. The scheduler starts halted (`quarkus.scheduler.start-mode=halted`) and is resumed only when the recovery pass completes ([section 3.4.3](#343-recovery-pass)). |
+| Scheduling | `quarkus-scheduler`: `@Scheduled(cron = "{jchaos.scan.cron}")` for the daily scan, `@Scheduled(every = "{jchaos.watch.interval}")` for the watcher, `@Scheduled(every = "{jchaos.supervisor.interval}")` for the supervisor and dispatcher. The scheduler starts halted (`quarkus.scheduler.start-mode=halted`) and is resumed only when the recovery pass completes ([section 3.4.3](#343-recovery-pass)). |
 | Lifecycle | A `@Observes StartupEvent` handler takes the lock, opens the database, runs migrations, and runs the recovery pass. A `@Observes ShutdownEvent` handler performs the graceful drain of [section 3.3](#33-lifecycle-and-recovery). |
 | Persistence | SQLite through the `sqlite-jdbc` driver, with WAL. Quarkus has no built-in SQLite datasource, so `StateStore` opens its connections programmatically and runs the numbered migrations ([section 4.5](state-model.md#45-sqlite-schema-logical)) with Flyway through its Java API. |
 | GitHub access | `quarkus-rest-client` (Jackson) in the GitHub Gateway only, with explicit connect and read timeouts, conditional requests (`If-None-Match`), and rate-limit handling. |
 | Subprocesses | `git` and `podman` run through a small `ProcessRunner` helper on `ProcessBuilder`, with explicit timeouts, no shell, and secrets passed only through the child environment. |
 | Validation | `result.json` is validated against its JSON schema ([section 7.3](agent-containers.md#73-resultjson-contract)) with a JSON Schema validator library. |
 | Logging | `quarkus-logging-json` with MDC fields (`job_id`, `bug_id`, `kind`, `event`) and a log filter that redacts secrets ([section 12](observability.md#12-observability)). |
-| Operator CLI | `chaosctl` is a Quarkus Picocli command-mode entry point built from the same module. It shares the schema classes, opens the database read-only, and does not start the scheduler or the daemon beans. State-changing commands go through `$JCHAOS_HOME/commands/` files, as described above ([section 10.2](configuration-and-operations.md#102-deployment)). |
+| Operator CLI | `jchaosctl` is a Quarkus Picocli command-mode entry point built from the same module. It shares the schema classes, opens the database read-only, and does not start the scheduler or the daemon beans. State-changing commands go through `$JCHAOS_HOME/commands/` files, as described above ([section 10.2](configuration-and-operations.md#102-deployment)). |
 | Packaging | JVM-mode `fast-jar` only. A native image is not used, because the daemon is dominated by subprocess and JDBC work and gains little from it. |
 
 ## 3.2 Components
@@ -69,7 +69,7 @@
    and marks their jobs `INTERRUPTED` so they requeue without consuming an attempt. Finally it closes the database
    and releases the lock. The systemd unit's `TimeoutStopSec` is longer than the grace period
    ([section 10.2](configuration-and-operations.md#102-deployment)), so systemd never kills the daemon mid-shutdown.
-5. **Pause**: the existence of `$JCHAOS_HOME/PAUSE`, or the `chaos-paused` label on the control issue
+5. **Pause**: the existence of `$JCHAOS_HOME/PAUSE`, or the `jchaos-paused` label on the control issue
    ([section 4.3](state-model.md#43-label-vocabulary)), stops dispatching but leaves running jobs and the watcher alive.
    These are the only human controls that production mode honours.
 
@@ -157,7 +157,7 @@ The steps run in this order, before the dispatcher and watcher start.
 
 ## 3.5 Operating modes
 
-The daemon runs in exactly one of two modes, set by `chaos.mode` ([section 10.1](configuration-and-operations.md#101-chaosproperties-defaults)).
+The daemon runs in exactly one of two modes, set by `jchaos.mode` ([section 10.1](configuration-and-operations.md#101-jchaosproperties-defaults)).
 The mode is read at startup and cannot change while the daemon is running, so a change always passes through the
 graceful shutdown and the recovery pass of [section 3.3](#33-lifecycle-and-recovery).
 
@@ -176,7 +176,7 @@ must be chosen explicitly.
 | Daily scan steps 1 to 5 ([section 6](daily-scan.md)): fetch, enumerate, create candidates (and their `triage` jobs), security classification, publication of candidate issues and the daily summary | Runs as in production mode |
 | `triage` jobs (T1) in agent containers | Runs as in production mode |
 | Ledger watcher | Runs. It reads issues and labels (so `backport-skip` and `backport-accept` are honoured) and applies only triggers T1 and T10 |
-| Supervisor, backups, disk guard, recovery pass, alerting, `chaosctl` | Runs as in production mode |
+| Supervisor, backups, disk guard, recovery pass, alerting, `jchaosctl` | Runs as in production mode |
 | `author`, `review`, `fix`, and `release` jobs (T2 to T9), and the triggers T11 to T13 (merge, version-bump PR) | Never created and never dispatched |
 | Merge train and Merge Gate | Does not run |
 | Pushes of `backport/*`, `release-prep/*`, and `release/*` branches, PRs, reviews, merges, and release tags | Refused by the Gateway |
@@ -188,7 +188,7 @@ A candidate whose verdict is `ACCEPT` from a `triage` job is not queued in stage
 candidates awaiting triage behave as in production mode. The high-water mark of the scan advances normally, so a stage
 period is not re-scanned later.
 
-The human review consists of reading the `[chaos] Daily scan` summaries and the candidate issues, which carry the
+The human review consists of reading the `[jchaos] Daily scan` summaries and the candidate issues, which carry the
 verdict, `security` flag, and rationale ([section 4.2](state-model.md#42-one-issue-per-candidate)). The reviewer corrects
 the system with the two stage-mode labels: `backport-skip` on a staged candidate that should not be backported
 (status `skipped`), and `backport-accept` on an `excluded` candidate (whose issue is closed,
@@ -200,8 +200,8 @@ A stage period ends when the operator decides, with no fixed length.
 ### 3.5.3 Promotion to production
 
 1. The operator reviews the triage output and fixes the skill as needed.
-2. The operator sets `chaos.mode=production` and restarts `jchaosd` (graceful shutdown, then the normal recovery pass).
-   `chaosctl status` and `chaosctl doctor` report the active mode.
+2. The operator sets `jchaos.mode=production` and restarts `jchaosd` (graceful shutdown, then the normal recovery pass).
+   `jchaosctl status` and `jchaosctl doctor` report the active mode.
 3. The first watcher cycle in production mode moves every `staged` candidate to `queued` (`status:queued`), and T2
    creates its `author` job. `skipped` and `excluded` candidates stay as they are. From here on, behaviour is exactly
    that of the rest of this document, and `backport-skip` and `backport-accept` are ignored from then on. A release
