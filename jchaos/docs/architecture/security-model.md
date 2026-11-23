@@ -49,7 +49,7 @@
   `master` workflow definition, and `release-prep/*` branches carry only the daemon's own two-line version edit, checked before merge ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)). The repository must hold no secrets other than the optional
   `JDK_SUBMIT_*` selectors, and the default `GITHUB_TOKEN` permission must stay read-only.
 * **Kill switches**: `PAUSE` file, `jchaos-paused` label, `jchaosctl pause`, and `jchaosctl cancel <bug>`. These are the
-  only human controls honoured in production mode. Human labels and comments on candidates and PRs are ignored there, so
+  only human controls honoured, in both modes. Human labels and comments on candidates and PRs are ignored, so
   a third party who can comment on the repository cannot steer the daemon.
 * **Stage mode**: with `jchaos.mode=stage` (the default) the GitHub Gateway refuses every push, PR, review, merge, branch,
   and tag operation, in addition to the watcher and dispatcher not requesting them ([section 3.5.4](daemon-design.md#354-restrictions-in-stage-mode)).

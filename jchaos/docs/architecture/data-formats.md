@@ -25,7 +25,7 @@ CREATE TABLE candidates (
   status             TEXT NOT NULL CHECK (status IN (
                        'discovered', 'staged', 'excluded', 'blocked', 'queued', 'authoring',
                        'pr_open', 'reviewing', 'fixing', 'merging',
-                       'merged', 'closed', 'failed', 'skipped')),
+                       'merged', 'closed', 'failed')),
   issue_number       INTEGER UNIQUE,                                       -- one issue per bug
   branch             TEXT,
   pr_number          INTEGER UNIQUE,
@@ -95,7 +95,7 @@ CREATE INDEX events_bug ON events (bug_id, id);
 CREATE INDEX events_type ON events (type, id);
 
 CREATE TABLE daily_stats (
-  day          TEXT PRIMARY KEY,                                           -- local date, YYYY-MM-DD
+  day          TEXT PRIMARY KEY,                                           -- UTC date, YYYY-MM-DD
   jobs_started INTEGER NOT NULL DEFAULT 0,
   tokens_used  INTEGER,                                                    -- if reported by Bob
   cost_used    REAL,                                                       -- Bobcoins, if reported

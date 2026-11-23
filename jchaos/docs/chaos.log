@@ -55,3 +55,9 @@ Review the chaos architecture and prepare an implementation plan that will be wo
 Ask me questions to resolve the open items in plan.md
 
 Review the implementation plan and ask me questions for anything that is still needed before starting.
+
+Based on the jchaos architecture, what happens if merging of a backport causes other existing backports to have conflicts? How are the other backports resolved?
+
+Review the jchaos architecture and help me determine how necessary the SQLite database is. Can it be dropped in favour of relying on GitHub state?
+
+Implement jchaos based on the content in folder @jchaos/

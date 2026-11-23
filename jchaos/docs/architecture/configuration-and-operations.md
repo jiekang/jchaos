@@ -7,16 +7,20 @@
 `$JCHAOS_HOME/jchaos.properties` is a standard Quarkus/SmallRye Config source (see [section 3.1](daemon-design.md#31-process-model)).
 All application keys are under the `jchaos.` prefix and are bound to a typed `@ConfigMapping`. Any key can be overridden
 by a system property or an environment variable (for example `JCHAOS_LIMITS_MAX_CONTAINERS`), and a missing or invalid
-value fails startup. Durations use the `60s` / `5m` / `4h` form. The Quarkus settings that the design depends on
-(`quarkus.http.host-enabled=false`, `quarkus.scheduler.start-mode=halted`) are fixed in the packaged
-`application.properties` and are not operator settings.
+value fails startup. Besides each key's own format, startup also fails when `limits.max-triage-containers` is larger
+than `limits.max-containers`, when `limits.ccache-gb` or `limits.min-free-gb` is below 1, when `ci.workflow`
+contains a `/`, when `proxy.url` is not an http(s) URL, or when a `proxy.allowed-hosts` entry is not a host name.
+Durations use the `60s` / `5m` / `4h` form. The Quarkus settings that the design depends on
+(`quarkus.scheduler.start-mode=halted`) are fixed in the packaged `application.properties` and are not operator
+settings. No HTTP extension is on the classpath, so the daemon has no listener (a boot test guards this), and
+`quarkus.http.host-enabled` is not set.
 
 | Key (prefix `jchaos.`) | Default | Meaning |
 |-----------------------|---------|---------|
 | `mode` | `stage` | Operating mode, `stage` or `production`. In `stage` the daemon only ingests and triages, and holds accepted candidates as `staged` for human review. It starts no `author`, `review`, `fix`, or `release` job and performs no push, PR, review, merge, or tag ([section 3.5](daemon-design.md#35-operating-modes)). Read at startup only |
-| `scan.cron` | `0 0 2 * * ?` | Daily scan time, a Quartz-style cron expression in host local time (02:00) |
+| `scan.cron` | `0 0 2 * * ?` | Daily scan time, a Quartz-style cron expression in UTC (02:00) |
 | `scan.since` | 30 days before the first run | First-scan start date for `openjdk/jdk` commits and the earliest release schedule date considered. Fixed in `sync_state` at the first scan, so it does not move ([section 6](daily-scan.md)) |
-| `release.schedule` | the 2027 table of [section 5.4.1](jobs-and-scheduling.md#541-release-schedule) | Comma-separated `<date>=<version>` entries (for example `2027-01-19=11.0.34,2027-02-16=11.0.35`), the dates being the third Tuesday of the month in host local time. The tag name is `jdk-<version>-ga`. Read at startup only. The operator adds the entries of each later year (the default covers 2027 only, and there is no warning when no future entry remains). A missing, malformed, or unsorted list fails startup, as does a version whose feature and interim components are not 11 and 0 |
+| `release.schedule` | the 2027 table of [section 5.4.1](jobs-and-scheduling.md#541-release-schedule) | Comma-separated `<date>=<version>` entries (for example `2027-01-19=11.0.34,2027-02-16=11.0.35`), the dates being the third Tuesday of the month in UTC. The tag name is `jdk-<version>-ga`. Read at startup only. The operator adds the entries of each later year (the default covers 2027 only, and there is no warning when no future entry remains). A missing, malformed, or unsorted list fails startup, as does a version whose feature and interim components are not 11 and 0 |
 | `release.version-bump-days` | `1` | Days before a scheduled release date when the daemon opens the version-bump PR ([section 5.4.2](jobs-and-scheduling.md#542-version-bump)), which has top priority on the merge train |
 | `watch.interval` | `60s` | Ledger watch period |
 | `supervisor.interval` | `5s` | Supervisor tick |
@@ -93,4 +97,4 @@ value fails startup. Durations use the `60s` / `5m` / `4h` form. The Quarkus set
   retry of candidates. A failed release is recorded, and is verified again only by an explicit `release-verify` after the
   operator has fixed `master` and created a replacement `release/<tag>-*` branch
   ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)).
-* `doctor` checks that rootless Podman works, image presence, that the host meets the sizing in this section, disk space, token scopes, clock skew, and database integrity, and the **`master` seed**: `make/autoconf/version-numbers` and `.github/workflows/main.yml` exist on `master`, the version values parse, and they are consistent with the first unreleased `release.schedule` entry ([section 5.4.2](jobs-and-scheduling.md#542-version-bump)). `doctor` also checks the egress proxy and the internal network (an allowed host succeeds and a disallowed host is refused), that all `jchaos/*` and `backport` labels exist, and that the image carries its Bob version label. The daemon runs the same checks at startup and does not dispatch until Podman, the proxy and network, and the clock pass.
+* `doctor` checks that rootless Podman works, image presence, that the host meets the sizing in this section, disk space, token scopes, clock skew, and database integrity, and the **`master` seed**: `make/autoconf/version-numbers` and `.github/workflows/main.yml` exist on `master`, the version values parse, and they are consistent with the first unreleased `release.schedule` entry ([section 5.4.2](jobs-and-scheduling.md#542-version-bump)). `doctor` also checks the egress proxy and the internal network (an allowed host succeeds and a disallowed host is refused), that all `jchaos/*` and `backport` labels exist, and that the image carries its Bob version label (`jchaos.bob-version`). The daemon runs the same checks at startup and does not dispatch until Podman, the proxy and network, and the clock pass.

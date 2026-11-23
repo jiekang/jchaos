@@ -41,6 +41,7 @@ command-mode main class). The `jchaos` branch has no `.github/workflows` ([secti
 | Package | Contents | Architecture reference |
 |---------|----------|------------------------|
 | `jchaos.config` | `JchaosConfig` (`@ConfigMapping(prefix = "jchaos")`), mode enum | [10.1](architecture/configuration-and-operations.md#101-jchaosproperties-defaults) |
+| `jchaos.model` | Shared enums (`CandidateStatus`, `JobKind`, `JobState`, `TriageVerdict`, and the like) and `Ulid`, used by `store`, `github`, and the packages above them | [4.2.1](architecture/state-model.md#421-candidate-status), [4.5](architecture/state-model.md#45-sqlite-schema-logical) |
 | `jchaos.store` | `StateStore` (single writer thread, read connections), Flyway migrations (`V1__schema.sql` is the DDL of [14.1](architecture/data-formats.md#141-sqlite-schema-migration-v1__schemasql)), DAOs for `candidates`, `candidate_prerequisites`, `jobs`, `ci_runs`, `events`, `daily_stats`, `sync_state` | [4.5](architecture/state-model.md#45-sqlite-schema-logical), [14](architecture/data-formats.md) |
 | `jchaos.scan` | `DailyScheduler`, upstream ingest from `openjdk/jdk`, candidate creation | [6](architecture/daily-scan.md) |
 | `jchaos.watch` | `LedgerWatcher`, trigger evaluation T1 to T14 (pure functions of state, T9 and T13 also of the release schedule and the clock), the prerequisite graph (blocking, promotion, cascade, depth and cycle checks, [5.3.1](architecture/jobs-and-scheduling.md#531-prerequisite-sequencing-and-cascading-failures)) | [4.4](architecture/state-model.md#44-watch-cycle-every-60-s), [5](architecture/jobs-and-scheduling.md) |
@@ -73,15 +74,17 @@ timeout.
   `quarkus-scheduler`, `quarkus-rest-client-jackson`, `quarkus-picocli`, `quarkus-logging-json`, `quarkus-arc`
   (included), `quarkus-config-yaml` is **not** used (properties only).
 * **Other dependencies:** `org.xerial:sqlite-jdbc`, `org.flywaydb:flyway-core`, a JSON Schema validator
-  (`com.networknt:json-schema-validator`, draft 2020-12). Test scope: JUnit 5 (`quarkus-junit5`), AssertJ, WireMock,
+  (`com.networknt:json-schema-validator`, draft 2020-12). Test scope: JUnit 5 (`quarkus-junit`), AssertJ, WireMock,
   Awaitility.
 * **Fixed settings** in `src/main/resources/application.properties`: `quarkus.package.jar.type=fast-jar`,
-  `quarkus.http.host-enabled=false`, `quarkus.scheduler.start-mode=halted`, `quarkus.virtual-threads.enabled=true`, JSON
-  logging on. `jchaos.*` operator settings are not set there except for non-secret defaults that match
+  `quarkus.scheduler.start-mode=halted`, `quarkus.virtual-threads.enabled=true`, JSON
+  logging on. No HTTP extension is on the classpath, so the daemon has no listener (and `quarkus.http.host-enabled` is
+  not set, since it would only be an unrecognized key); a boot test asserts that the HTTP configuration class is
+  absent. `jchaos.*` operator settings are not set there except for non-secret defaults that match
   [section 10.1](architecture/configuration-and-operations.md#101-jchaosproperties-defaults).
-* **Commands.**
-  * `./mvnw -f jchaos/daemon/pom.xml verify` builds and runs unit tests.
-  * `./mvnw -f jchaos/daemon/pom.xml verify -Pe2e` also runs the e2e tests ([section 13.4](#134-test-strategy)).
+* **Commands.** Run them from `jchaos/daemon/`, where the wrapper lives.
+  * `cd jchaos/daemon && ./mvnw verify` builds and runs unit tests.
+  * `cd jchaos/daemon && ./mvnw verify -Pe2e` also runs the e2e tests ([section 13.4](#134-test-strategy)).
   * Output: `jchaos/daemon/target/quarkus-app/` (the fast-jar), copied by the operator to `$JCHAOS_HOME/app/`.
   * Agent image: first place the Bob Shell install in `jchaos/bobshell/`, then
     `podman build -f jchaos/docker/Dockerfile.agent -t jchaos-agent:<version> jchaos/`. The build fails clearly when
@@ -204,7 +207,7 @@ git -C ../jchaos-wt/<id> checkout
 ```
 
 * `jchaos` is the **integration branch**. Workers commit on `wp/<id>`. The orchestrator merges with `--no-ff` in
-  dependency order and runs `./mvnw -f jchaos/daemon/pom.xml verify` after each merge. A red build blocks the next merge.
+  dependency order and runs `cd jchaos/daemon && ./mvnw verify` after each merge. A red build blocks the next merge.
 * Every WP owns **disjoint paths** ([13.6](#136-implementation-phases-and-work-package-catalogue)). `jchaos/daemon/pom.xml` and
   `application.properties` belong to WP1.1 only. A worker that needs a dependency or a key writes a **change request**
   in its handoff, and the orchestrator applies it. To reduce this, WP1.1 declares every dependency of
@@ -228,7 +231,7 @@ Read-only:   everything else (especially pom.xml, application.properties, other 
 Consumes:    interfaces and tables that already exist (names and paths)
 Provides:    interfaces, classes, files that other WPs will use
 Tests:       table-driven tests derived from the listed doc tables, with the test class names
-Done when:   acceptance bullets of 13.6, and "./mvnw -f jchaos/daemon/pom.xml verify" green in the worktree with no new warnings
+Done when:   acceptance bullets of 13.6, and "cd jchaos/daemon && ./mvnw verify" green in the worktree with no new warnings
 Rules:       13.5.6 verbatim
 Handoff:     the format of 13.5.7
 ```
@@ -356,14 +359,14 @@ flowchart LR
 
 ### Phase 3: Stage mode
 
-**Phase 3 Acceptance criteria:** End-to-end: a scan over a fixture upstream creates one candidate per commit, every commit gets a `triage` job, verdicts and `security` flags are published, `backport-skip` and `backport-accept` work, no write other than ledger writes reaches the (WireMock) GitHub, and `stage_blocked` is zero in a normal run.
+**Phase 3 Acceptance criteria:** End-to-end: a scan over a fixture upstream creates one candidate per commit, every commit gets a `triage` job, verdicts and `security` flags are published, no write other than ledger writes reaches the (WireMock) GitHub, and `stage_blocked` is zero in a normal run.
 
 | WP | Deliverable | Owns | Read | Needs | Size |
 |----|-------------|------|------|-------|------|
 | 3.1 | `GitHubGateway` core: REST client (timeouts, ETag, rate limits, `Retry-After`), reads, **ledger writes** (issues, comments, labels, label bootstrap), 5 second pacing, ref allowlist, **stage-mode refusal** with `stage_blocked` events, token passing to git through `GIT_CONFIG_*`. WireMock tests | `github/` | 3.2, 4.3, 4.4, 11, 3.5.4 | 1.2, 1.3 | L |
 | 3.2 | `DailyScheduler` and ingest: fetch, enumerate (first-parent, `scan.since`, non-ancestor fallback), bug-id parse, candidate creation, T1 trigger input, catch-up after 24 h, `duplicate_bug_commit`. Tested against a fixture repository | `scan/` | 6, 5.1.1, 14.2 | 1.3, 2.1 | M |
 | 3.3 | `Dispatcher` rules 1 to 6 as pure functions plus the loop, priority order, triage slot limit, pause (`PAUSE`, label, command), command-file consumer and all `jchaosctl` write commands except `release-verify` | `dispatch/`, `cli/` write commands, `ops/Commands*` | 5.3, 3.3, 14.4, 10.2 | 1.3, 2.5 | M |
-| 3.4 | `LedgerWatcher`: watch cycle with watermark and ETags, T1 and T10 evaluation, revert of system label edits, control-issue pause, heartbeat, stage-only restrictions | `watch/` | 4.4, 5.2, 3.5, 4.3 | 1.3, 3.1 | M |
+| 3.4 | `LedgerWatcher`: watch cycle with watermark and ETags, T1 evaluation, revert of system label edits, control-issue pause, heartbeat, stage-only restrictions | `watch/` | 4.4, 5.2, 3.5, 4.3 | 1.3, 3.1 | M |
 | 3.5 | Publication and reporting: **all text templates** with golden files (candidate issue, daily summary, control issue, report, `[jchaos] ALERT`), candidate-status to label mirror (candidate row first, label second), alert rules of section 12, daily report | `publish/`, `ops/` (alerts, report) | 4.2, 4.3, 6, 12 | 1.1, 3.1 | M |
 | 3.6 | Stage integration: in-process wiring test and e2e (fixture upstream, stub image, WireMock GitHub) proving the phase 3 acceptance criteria, **including that each of the three stage layers (watcher, dispatcher, gateway) refuses independently** | `src/e2e/stage/`, `src/test/.../stage/` | 13.5 phase 3, 3.5.4 | 3.1 to 3.5 | M |
 
@@ -451,7 +454,7 @@ A phase is done only when **all** of these hold, and the orchestrator records th
 
 | Gate | Check |
 |------|-------|
-| Build | `./mvnw -f jchaos/daemon/pom.xml verify` is green on `jchaos` with no new warnings. From phase 2, `-Pe2e` is also green |
+| Build | `cd jchaos/daemon && ./mvnw verify` is green on `jchaos` with no new warnings. From phase 2, `-Pe2e` is also green |
 | Acceptance | Every acceptance criterion of the phase in [13.6](#136-implementation-phases-and-work-package-catalogue) has a named test that passed. The handoff names it |
 | Tables | Each table the phase owns has one test per row (triggers, dispatch rules, failure classes, reconciliation cases, command schema, event types) |
 | Conformance review | An `explore` reviewer read the phase's architecture sections and the merged code, and its findings are fixed or accepted in writing |
@@ -475,15 +478,13 @@ Run by the operator with a real `BOB_API_KEY` and a real `GITHUB_API_KEY` (fine-
 4. Read at least 10 verdicts against the actual commits. Check that `ACCEPT` and `EXCLUDE` are plausible for JDK 11, and
    that obviously security-relevant commits are flagged. Record the cost and turns of the triage jobs
    (`bob.jsonl`) and adjust `bob.max-turns.triage` and `bob.max-cost.triage` if any job hit a limit.
-5. Apply `backport-skip` to one staged candidate and `backport-accept` to one excluded candidate. Within two watch cycles
-   the statuses become `skipped` and `staged`.
-6. Kill the daemon (`kill -9`) during a triage job and restart it. The recovery pass completes, the job is requeued or
+5. Kill the daemon (`kill -9`) during a triage job and restart it. The recovery pass completes, the job is requeued or
    harvested, and there is no duplicate issue.
-7. `jchaosctl pause`, then `resume`. No new triage job starts while paused, and the running one finishes.
-8. Check the `events` table: `stage_blocked` is zero, and the GitHub audit shows no push, PR, ref, or tag created by the
+6. `jchaosctl pause`, then `resume`. No new triage job starts while paused, and the running one finishes.
+7. Check the `events` table: `stage_blocked` is zero, and the GitHub audit shows no push, PR, ref, or tag created by the
    token.
-9. Check the daily report issue comment and that no log contains either key.
-10. Check the open items of [`plan.md`](plan.md) that stage mode can settle (Bob error signatures, Bob caps, triage
+8. Check the daily report issue comment and that no log contains either key.
+9. Check the open items of [`plan.md`](plan.md) that stage mode can settle (Bob error signatures, Bob caps, triage
     worktree cost, issue-creation rate limit) and update the architecture with the findings.
 
 Promotion to production is allowed only after all steps pass and the production-only prerequisites of

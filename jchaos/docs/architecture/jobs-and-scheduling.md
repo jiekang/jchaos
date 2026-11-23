@@ -28,10 +28,11 @@ counted in the daily summary. An operator who wants such a change can handle it 
 
 The watcher ([section 4.4](state-model.md#44-watch-cycle-every-60-s)) inserts a job when, and only when, one of these conditions is newly true.
 `trigger_fingerprint` is the value that makes the condition idempotent. In stage mode ([section 3.5](daemon-design.md#35-operating-modes))
-only T1 and T10 apply, and a candidate that would trigger T2 is held as `staged` instead. In production mode the
+only T1 applies, and a candidate that would trigger T2 is held as `staged` instead. In both modes the
 watcher reacts to no human input: labels and comments on candidates and PRs are ignored, and only system-owned state
-and the operator kill switches count. (T3 and T6, which reacted to human retry labels and human review comments, no
-longer exist, and their numbers are not reused.)
+and the operator kill switches count. (T3 and T6, which reacted to human retry labels and human review comments, and
+T10, which reacted to the stage-mode labels `backport-skip` and `backport-accept`, no longer exist, and their numbers
+are not reused.)
 
 | # | Observed change | Job | Fingerprint |
 |---|-----------------|-----|-------------|
@@ -44,7 +45,6 @@ longer exist, and their numbers are not reused.)
 | T9 | A date in the release schedule is due and its release is not yet recorded ([section 5.4.1](#541-release-schedule)) | `release` (the daemon first cuts the release branch, and the merge train keeps running) | `release_tag + base_sha` |
 | T13 | `release.version-bump-days` (default 1) before a scheduled release date, the `master` tree does not yet carry that release's version ([section 5.4.2](#542-version-bump)) | no job (the daemon opens the version-bump PR) | `release_tag` |
 | T14 | The CI run for the PR head did not start within `ci.start-timeout`, was cancelled (not by the superseding push of a newer head), or exceeded `ci.timeout` ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)). This is an infrastructure fault, not a PR fault, so there is no failed job and no log to give an agent | no job (the daemon pushes an empty retrigger commit, counted against `limits.max-ci-retriggers`. When none is left, it closes the PR and the candidate becomes `failed` with `failure_reason = "CI_UNAVAILABLE"`) | `pr_number + head_sha` |
-| T10 | **Stage mode only**: `backport-skip` added (cancel the candidate), or `backport-accept` added to an `excluded` candidate (set its verdict to `ACCEPT`, status `staged`) | cancel all non-terminal jobs for the bug, or none | n/a |
 | T11 | Reviewer verdict `APPROVE` | no job (records G1 and queues the PR on the merge train, [section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)) | n/a |
 | T12 | Gates G1 to G5 all hold | no job (daemon merges, [section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)) | n/a |
 
@@ -88,7 +88,7 @@ To ensure backports apply cleanly and compile successfully, prerequisite relatio
   returns `CANNOT_BACKPORT` with prerequisites, the candidate becomes `blocked` and **no attempt is consumed**. For a `fix` job
   the daemon also closes the PR with a comment and deletes its branch, and the later `author` job starts from scratch with a fresh branch suffix.
 * **Promotion**: When the last unmerged prerequisite of a `blocked` candidate becomes `merged` on `master`, the candidate's status transitions to `queued`, triggering T2 to create and schedule an `author` job (the `prerequisite_epoch` of its fingerprint is incremented, so the repeat is a new job).
-* **Cascading Failure**: If any prerequisite of a candidate transitions to a terminal failed state (`failed`, `excluded`, `closed`, or `skipped`), the dependent candidate immediately transitions to `failed` with `failure_reason = "PREREQUISITE_FAILED (<prerequisite-bug-id>)"`, and any active jobs for it are cancelled. This failure cascades recursively to all dependent candidates.
+* **Cascading Failure**: If any prerequisite of a candidate transitions to a terminal failed state (`failed`, `excluded`, or `closed`), the dependent candidate immediately transitions to `failed` with `failure_reason = "PREREQUISITE_FAILED (<prerequisite-bug-id>)"`, and any active jobs for it are cancelled. This failure cascades recursively to all dependent candidates.
 * **Auto-Discovery**: A prerequisite that is neither tracked in `candidates` nor present on `master` becomes a new candidate with status `discovered` (its `upstream_commit` is the verified commit above, regardless of `scan.since`), which triggers a `triage` job (T1). Its issue is created like any other.
 * **Depth and cycles**: The chain of prerequisites of one candidate is limited to **`limits.max-prerequisite-depth`** (default 5). Adding an edge that would exceed it, or that would close a cycle (the prerequisite already depends, directly or transitively, on the dependent), makes the dependent candidate `failed` with `failure_reason = "PREREQUISITE_DEPTH"` or `"PREREQUISITE_CYCLE"`.
 * **Priority**: A prerequisite inherits the `cpu-security` flag of the dependent candidate for dispatch priority and the open-PR ceiling exemption.
@@ -131,7 +131,7 @@ change it ([section 10.1](configuration-and-operations.md#101-jchaosproperties-d
 and the operator adds the entries for each later year. The daemon does not warn when no future entry remains, and no
 release is made after the last entry.
 
-**When a release is due (T9).** An entry is *due* from 00:00 host local time on its date. T9 fires in the first watch
+**When a release is due (T9).** An entry is *due* from 00:00 UTC on its date. T9 fires in the first watch
 cycle in production mode in which an entry is due, is dated on or after `scan.since`, and has no `release:<tag>` record
 in `sync_state`. If several entries are due at once (the daemon was down or in stage mode over a release date), only the
 **latest** one is released, and each earlier due entry is recorded as `missed` in `sync_state` and listed in the daily
@@ -180,8 +180,8 @@ A release reports the version of the tree it is cut from, and the version differ
 the scheduled version **before** the release branch is cut. The version is set by a **daemon-made version-bump PR**
 (trigger T13, no agent):
 
-1. `release.version-bump-days` (default **1**) days before the date of the next unreleased schedule entry (00:00 host
-   local time), and only in production mode, the daemon reads `make/autoconf/version-numbers` at the `master` tip. If
+1. `release.version-bump-days` (default **1**) days before the date of the next unreleased schedule entry (00:00
+   UTC), and only in production mode, the daemon reads `make/autoconf/version-numbers` at the `master` tip. If
    `DEFAULT_VERSION_UPDATE` equals the patch component of the scheduled version and `DEFAULT_VERSION_DATE` equals the
    schedule date, nothing is done (this is the case for the first release, 11.0.34 on 2027-01-19, in the seeded
    tree). Otherwise it creates `release-prep/<version>` from the `master` tip with **one deterministic commit** that

@@ -27,7 +27,8 @@ queued for backporting automatically, every decision is made by an agent or by d
 daemon ignores human labels and comments on candidates and PRs. The only human controls are operator kill switches
 (`PAUSE` file, `jchaosctl pause`, `resume`, and `cancel`, and the `jchaos-paused` label). In **stage mode**
 (`jchaos.mode=stage`) the daemon performs only the ingestion and triage half of the daily scan and publishes its
-verdicts, so a human can review the triage (`backport-skip` and `backport-accept`) before any backport work starts.
+verdicts, so a human can read and judge the triage before any backport work starts. The human only reads what the
+system wrote and does not interact with it: a correction is made by changing the triage skill and redeploying.
 **Stage mode is the only place where human review takes part.** Nothing is authored, pushed, reviewed, merged, or
 tagged until the operator promotes the daemon to production mode
 ([section 3.5](architecture/daemon-design.md#35-operating-modes)). The rest of this

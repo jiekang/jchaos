@@ -18,4 +18,4 @@ NashornProfile.txt
 /.cache
 
 # Local Bob Shell install copied into the agent image (never committed)
-/chaos/bobshell/
+/jchaos/bobshell/

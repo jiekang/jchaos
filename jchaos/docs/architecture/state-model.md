@@ -4,17 +4,17 @@
 
 ## 4.1 Responsibilities
 
-SQLite holds internal job state and is authoritative for execution. GitHub Issues are the human-facing ledger. In
-**stage mode** they are also authoritative for the little human intent there is (`backport-skip` and `backport-accept`).
-In **production mode** the ledger is **read-only for humans**: the daemon publishes to it and ignores human labels and
-comments, apart from the `jchaos-paused` kill switch ([section 3.5](daemon-design.md#35-operating-modes)).
+SQLite holds internal job state and is authoritative for execution. GitHub Issues are the human-facing ledger. In both
+modes the ledger is **read-only for humans**: the daemon publishes to it and ignores human labels and comments, apart
+from the `jchaos-paused` kill switch ([section 3.5](daemon-design.md#35-operating-modes)). In stage mode a human reads
+the ledger to review the triage, and does not write to it.
 
 | Concern | SQLite (`state.db`) | GitHub Issues / PRs |
 |---------|---------------------|----------------------|
 | Job queue, attempts, leases, container IDs | **Authoritative** | Not stored |
 | Candidate triage verdict and rationale | Authoritative copy | Rendered into the issue body |
 | Lifecycle status of a backport | Authoritative | Mirrored as a `status:*` label |
-| Human intent (stage mode: `backport-skip`, `backport-accept`; kill switch: `jchaos-paused`) | Cached | **Authoritative** |
+| Human intent (the kill switch `jchaos-paused` only) | Cached | **Authoritative** |
 | PR state, reviews, GitHub Actions build and test results | Cached (`ci_runs`) | **Authoritative** |
 | Run statistics, scan history | Authoritative | Summarised in a daily report issue |
 
@@ -30,12 +30,18 @@ triage verdict exists):
 * Body: upstream commit link, JBS link, triage verdict, `security` flag and rationale once triage finishes, and a machine-readable block
   `<!-- jchaos:v1 {"bug_id":"JDK-...","commit":"..."} -->` that lets the watcher
   rebuild SQLite rows from GitHub if the database is lost.
-* Labels: `status:*` and `cpu-security` (system-owned), plus the stage-mode human labels below.
+* Release objects carry the same kind of marker, rendered only by the `Markers` class: the version-bump PR
+  `<!-- jchaos:v1 {"release":"<tag>"} -->`, the `[jchaos] Release` issue `{"release":"<tag>","issue":"report"}`, and the
+  `[jchaos] Release Failure` issue `{"release":"<tag>","issue":"failure"}` ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)).
+* A comment that must exist only once (for example a review verdict for a head SHA) ends with the hidden line
+  `<!-- jchaos:comment <key> -->`, where `<key>` is a deterministic name. The Gateway looks for that line before it
+  posts, so a retry after a crash does not post the comment twice.
+* Labels: `status:*` and `cpu-security` (system-owned).
 
 ### 4.2.1 Candidate status
 
-`candidates.status` is one of the values below. The terminal states are `merged`, `excluded`, `closed`, `failed`, and
-`skipped`. The issue of a candidate is **closed** when it reaches a terminal state (as completed for `merged`, as not
+`candidates.status` is one of the values below. The terminal states are `merged`, `excluded`, `closed`, and `failed`.
+The issue of a candidate is **closed** when it reaches a terminal state (as completed for `merged`, as not
 planned for the others, [section 8.4](pull-request-lifecycle.md#84-terminal-outcomes)), so open issues are only in-flight
 work. Releases do not depend on candidate states ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)).
 
@@ -43,7 +49,7 @@ work. Releases do not depend on candidate states ([section 5.4](jobs-and-schedul
 |--------|---------|
 | `discovered` | Created by the scan, `triage` job queued or running |
 | `staged` | Stage mode only: triage said `ACCEPT`, held until promotion |
-| `excluded` | Triage said `EXCLUDE` (final in production mode) |
+| `excluded` | Triage said `EXCLUDE` (final, in both modes) |
 | `blocked` | Accepted, but authoring is blocked by one or more prerequisite candidates that are not yet `merged` ([section 5.3.1](jobs-and-scheduling.md#531-prerequisite-sequencing-and-cascading-failures)). Also entered when an `author` or `fix` job returns `CANNOT_BACKPORT` with prerequisites |
 | `queued` | Accepted (and any prerequisites are `merged`), waiting for an `author` slot |
 | `authoring` | An `author` job is running or retrying |
@@ -51,18 +57,15 @@ work. Releases do not depend on candidate states ([section 5.4](jobs-and-schedul
 | `merged` | PR squash-merged into `master` |
 | `closed` | PR closed by the daemon (reject, fix ceiling, stale) |
 | `failed` | A `triage`, `author`, or `fix` job exhausted its attempts, an `author` or `fix` job returned `CANNOT_BACKPORT` without prerequisites, a prerequisite failed, is unresolved, forms a cycle, or exceeds `limits.max-prerequisite-depth`, or the PR's CI stayed unavailable with no retrigger left (`CI_UNAVAILABLE`, [section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)). Final |
-| `skipped` | Stage mode only: a human added `backport-skip` |
 
 ## 4.3 Label vocabulary
 
 | Label | Owner | Meaning |
 |-------|-------|---------|
 | `backport` | system | Marks a candidate issue. The watcher only reads issues with this label (open and closed). |
-| `status:discovered`, `status:staged`, `status:excluded`, `status:blocked`, `status:queued`, `status:authoring`, `status:pr-open`, `status:reviewing`, `status:fixing`, `status:merged`, `status:closed`, `status:failed`, `status:skipped` | system | Mirror of the SQLite state ([section 4.2.1](#421-candidate-status)). A human edit of these labels is ignored and reverted. `status:staged` marks an `ACCEPT` candidate held by stage mode until the daemon runs in production mode ([section 3.5.2](daemon-design.md#352-staged-candidates)). `status:blocked` means waiting for prerequisite backports. |
+| `status:discovered`, `status:staged`, `status:excluded`, `status:blocked`, `status:queued`, `status:authoring`, `status:pr-open`, `status:reviewing`, `status:fixing`, `status:merged`, `status:closed`, `status:failed` | system | Mirror of the SQLite state ([section 4.2.1](#421-candidate-status)). A human edit of these labels is ignored and reverted. `status:staged` marks an `ACCEPT` candidate held by stage mode until the daemon runs in production mode ([section 3.5.2](daemon-design.md#352-staged-candidates)). `status:blocked` means waiting for prerequisite backports. |
 | `review:approved` | system | Set on the PR when the latest `review` job for the current head SHA returned `APPROVE`. Removed on any new push. |
 | `cpu-security` | system | Set when the commit's triage result says `security: true` ([section 6](daily-scan.md)). Jobs with this label are prioritised and exempt from the open-PR ceiling. It has no effect on releases. |
-| `backport-skip` | human, **stage mode only** | Veto during triage review. Sets the candidate `skipped`, cancels its jobs, and closes any open PR with a comment. Ignored in production mode. |
-| `backport-accept` | human, **stage mode only** | Overturns an `excluded` candidate: sets its verdict to `ACCEPT` and its status to `staged`. Ignored in production mode, where `EXCLUDE` is final. |
 | `jchaos-paused` | human, kill switch | Only valid on the control issue (`[jchaos] Control`, created by the daemon on first start and recorded in `sync_state` as `control_issue`). Pauses dispatching. Honoured in both modes. |
 
 `backport-retry` and `backport-priority` do not exist. Retry and priority are not human decisions in this system.
@@ -76,9 +79,8 @@ exists"). In stage mode this counts as a ledger write. `jchaosctl doctor` checks
 The watcher only considers issues labelled `backport` and PRs from `backport/*` branches.
 
 1. **Issues**: `GET /repos/{r}/issues?labels=backport&state=all&since=<watermark>` with `If-None-Match`.
-   A `304` response costs no rate limit. Process each changed issue: in stage mode diff its labels against SQLite to
-   find `backport-skip` and `backport-accept`, and in both modes revert any edit of a system-owned label. In
-   production mode all other human changes are ignored. The control issue is read for `jchaos-paused`.
+   A `304` response costs no rate limit. Process each changed issue: in both modes revert any edit of a system-owned
+   label and ignore every other human change. The control issue is read for `jchaos-paused`.
 2. **PRs**: list open PRs with head ref `backport/*`, again with ETag. For each PR whose `updated_at` or head SHA
    changed, fetch its reviews, only to reconcile the reviews the daemon itself posted
    ([section 3.4.4](daemon-design.md#344-github-reconciliation-cases)). Human reviews and comments are ignored. For each PR whose latest head SHA
@@ -95,8 +97,8 @@ until the window reopens.
 
 ## 4.5 SQLite schema (logical)
 
-SQLite runs in WAL mode with `synchronous=NORMAL` and a 5 s busy timeout. Job state transitions and `READY` results
-are committed with `synchronous=FULL` ([section 3.4.5](daemon-design.md#345-supporting-requirements)). Schema changes use numbered migrations.
+SQLite runs in WAL mode with `synchronous=NORMAL` and a 5 s busy timeout. Job state transitions, `READY` results, and
+the `intent` and `intent_done` events are committed with `synchronous=FULL` ([section 3.4.5](daemon-design.md#345-supporting-requirements)). Schema changes use numbered migrations.
 
 | Table | Key columns |
 |-------|-------------|
@@ -105,7 +107,7 @@ are committed with `synchronous=FULL` ([section 3.4.5](daemon-design.md#345-supp
 | `jobs` | `job_id` (PK), `bug_id`, `kind` (`triage` / `author` / `review` / `fix` / `release`), `trigger_fingerprint`, `state` (`QUEUED` / `RUNNING` / `SUCCEEDED` / `FAILED` / `LOST` / `INTERRUPTED` / `CANCELLED`), `attempt`, `container_id`, `worktree_path`, `lease_until`, `not_before` (backoff), `started_at`, `finished_at`, `exit_code`, `failure_reason`, `result_json` |
 | `ci_runs` | `pr_number`, `head_sha` (together PK), `run_id`, `base_sha` (the `master` tip contained in the head), `status`, `conclusion`, `failed_jobs_json`, `observed_at`. Cache of GitHub Actions results used by Merge Gate G3 and G4 (strict, no baseline) |
 | `events` | Append-only audit trail: `ts`, `bug_id`, `job_id`, `type` (includes `intent` rows written before external side effects, [section 3.4.5](daemon-design.md#345-supporting-requirements)), `detail_json` |
-| `daily_stats` | `day`, `jobs_started`, `tokens_used` (if reported). Reporting only; there are no caps. |
+| `daily_stats` | `day` (UTC date), `jobs_started`, `tokens_used`, `cost_used`, `turns_used` (the last three if reported by Bob; [section 14.1](data-formats.md#141-sqlite-schema-migration-v1__schemasql)). Reporting only; there are no caps. |
 | `sync_state` | `key`, `value` (watermarks, ETags, last scan timestamps, upstream tip SHAs, `boot_id`) |
 
 Unique constraints: one non-terminal job per `(bug_id, kind)` and one issue per `bug_id`. A `release` job has no bug, so its

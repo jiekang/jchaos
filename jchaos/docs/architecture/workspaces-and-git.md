@@ -3,7 +3,7 @@
 # 9. Workspaces and Git Handling
 
 One persistent **bare mirror** on the host holds the `origin` (`jiekang/jchaos`) and upstream remotes. Each task gets a **`git worktree`**
-bind-mounted into its container, with a **shared ccache volume**. Work is based on the **`master`** branch of `origin`, which holds
+bind-mounted into its container, with a **shared ccache volume**. Work is based on the base branch of `origin` (`repo.base-branch`, default **`master`**), which holds
 the JDK 11 tree. The `jchaos` branch holds only the jchaos system ([section 2.1](../architecture.md#21-branch-model)) and is never used as a
 worktree base.
 

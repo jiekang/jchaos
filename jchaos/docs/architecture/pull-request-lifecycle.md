@@ -18,8 +18,6 @@ stateDiagram-v2
     BLOCKED --> FAILED: prerequisite failed, cycle, or depth over 5
     AUTHORING --> BLOCKED: CANNOT_BACKPORT with prerequisites
     FIXING --> BLOCKED: CANNOT_BACKPORT with prerequisites (PR closed)
-    STAGED --> SKIPPED: backport-skip (stage mode)
-    EXCLUDED --> STAGED: backport-accept (stage mode)
     QUEUED --> AUTHORING: author job starts
     AUTHORING --> PR_OPEN: result READY, daemon pushes and opens PR
     AUTHORING --> FAILED: attempts exhausted or CANNOT_BACKPORT
@@ -35,11 +33,9 @@ stateDiagram-v2
     EXCLUDED --> [*]
     FAILED --> [*]
     CLOSED --> [*]
-    SKIPPED --> [*]
 ```
 
-All of `MERGED`, `EXCLUDED`, `FAILED`, `CLOSED`, and `SKIPPED` are terminal in production mode. Nothing reopens
-them.
+All of `MERGED`, `EXCLUDED`, `FAILED`, and `CLOSED` are terminal. Nothing reopens them.
 
 ## 8.2 Opening a PR
 
@@ -92,7 +88,7 @@ The daemon does not run builds or tests for PRs and adds no workflow of its own.
 | G4 Tier1 green | On that same run, every `test-*` job concluded `success`. There is **no baseline tolerance**: G3 and G4 are exactly the CI condition that a release must meet ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)), so a tree that passed the gate cannot fail the release for a CI reason, apart from flakes and environment drift |
 | G5 Freshness | The head SHA verified by G1 to G4 is still the PR head at merge time (checked immediately before merging) and already contains the current `master` tip |
 
-There is no human gate: human labels, reviews, and comments on a PR are ignored in production mode.
+There is no human gate: human labels, reviews, and comments on a PR are ignored.
 
 If every gate holds, the Gateway **squash-merges** the PR into `master`, records `merge_commit`, closes the issue with
 `status:merged`, and deletes the branch. The squash commit message is built by the daemon, never taken from the
@@ -155,8 +151,7 @@ at the end of the startup recovery pass ([section 3.4.3](daemon-design.md#343-re
 lists open `backport/*` PRs with no live job and no recent activity, and either schedules the next
 action (review, fix, merge) or closes them with a reason comment.
 
-**Issues close with their candidate.** When a candidate reaches any terminal state (`merged`, `excluded`, `closed`,
-`failed`, or `skipped`), the daemon closes its issue after setting the final `status:*` label: as completed for `merged`,
+**Issues close with their candidate.** When a candidate reaches any terminal state (`merged`, `excluded`, `closed`, or
+`failed`), the daemon closes its issue after setting the final `status:*` label: as completed for `merged`,
 and as not planned for the others. Open issues are therefore only in-flight work (including `staged` candidates in
-stage mode). A `backport-accept` label added to a closed `excluded` issue is read like any other, and the daemon reopens
-the issue when it moves the candidate to `staged` ([section 3.5.2](daemon-design.md#352-staged-candidates)).
+stage mode).

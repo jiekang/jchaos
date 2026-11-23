@@ -138,9 +138,11 @@ The steps run in this order, before the dispatcher and watcher start.
 
 ### 3.4.5 Supporting requirements
 
-* **Durable job transitions.** The `jobs` state transitions (`QUEUED` to `RUNNING`, terminal states) and the `READY`
-  result are committed with `synchronous=FULL`, so a power loss cannot lose a recorded transition that GitHub or a
-  container already reflects. Other writes use `synchronous=NORMAL` ([section 4.5](state-model.md#45-sqlite-schema-logical)).
+* **Durable job transitions.** The `jobs` state transitions (`QUEUED` to `RUNNING`, terminal states), the `READY`
+  result, and the `intent` and `intent_done` events are committed with `synchronous=FULL`, so a power loss cannot lose
+  a recorded transition or intent that GitHub or a container already reflects. An `intent_done` event names the
+  `intent` event it completes in its `intent` detail field (the id of that event). Other writes use `synchronous=NORMAL`
+  ([section 4.5](state-model.md#45-sqlite-schema-logical)).
 * **Write the intent first.** Before a Gateway call with an external side effect, the daemon records an `events` row
   (`type=intent`, with the target name). After the call, it records the result. The reconciliation in step 6 starts
   from `intent` rows without a result.
@@ -163,7 +165,7 @@ graceful shutdown and the recovery pass of [section 3.3](#33-lifecycle-and-recov
 
 | Mode | Purpose |
 |------|---------|
-| `stage` (default) | Triage only. The daemon ingests upstream commits, triages every one with an agent, and publishes the verdicts, so a human can review the triage before anything is backported. It never produces code, PRs, or releases. **The only mode in which humans review or steer.** |
+| `stage` (default) | Triage only. The daemon ingests upstream commits, triages every one with an agent, and publishes the verdicts, so a human can review the triage before anything is backported. It never produces code, PRs, or releases. **The only mode in which humans review.** The human reads and does not interact: only the operator kill switches work, as in production mode. |
 | `production` | The full system described in the rest of this document, **fully autonomous**: no state waits for a human, and human labels and comments on candidates and PRs are ignored. Only the operator kill switches ([section 3.3](#33-lifecycle-and-recovery)) work. |
 
 The default is `stage`, so a freshly installed or misconfigured daemon cannot push or merge anything. Production mode
@@ -175,7 +177,7 @@ must be chosen explicitly.
 |--------------------|------------|
 | Daily scan steps 1 to 5 ([section 6](daily-scan.md)): fetch, enumerate, create candidates (and their `triage` jobs), security classification, publication of candidate issues and the daily summary | Runs as in production mode |
 | `triage` jobs (T1) in agent containers | Runs as in production mode |
-| Ledger watcher | Runs. It reads issues and labels (so `backport-skip` and `backport-accept` are honoured) and applies only triggers T1 and T10 |
+| Ledger watcher | Runs. It reads issues and labels (the control issue for `jchaos-paused`, and system labels so that human edits are reverted) and applies only trigger T1 |
 | Supervisor, backups, disk guard, recovery pass, alerting, `jchaosctl` | Runs as in production mode |
 | `author`, `review`, `fix`, and `release` jobs (T2 to T9), and the triggers T11 to T13 (merge, version-bump PR) | Never created and never dispatched |
 | Merge train and Merge Gate | Does not run |
@@ -188,13 +190,11 @@ A candidate whose verdict is `ACCEPT` from a `triage` job is not queued in stage
 candidates awaiting triage behave as in production mode. The high-water mark of the scan advances normally, so a stage
 period is not re-scanned later.
 
-The human review consists of reading the `[jchaos] Daily scan` summaries and the candidate issues, which carry the
-verdict, `security` flag, and rationale ([section 4.2](state-model.md#42-one-issue-per-candidate)). The reviewer corrects
-the system with the two stage-mode labels: `backport-skip` on a staged candidate that should not be backported
-(status `skipped`), and `backport-accept` on an `excluded` candidate (whose issue is closed,
-[section 8.4](pull-request-lifecycle.md#84-terminal-outcomes)) that should be (verdict `ACCEPT`, status
-`staged`, and the daemon reopens the issue). Systematic errors (for example a triage prompt that excludes too much) are corrected by changing the
-`triage-patch` skill on the `jchaos` branch and redeploying ([section 10.2](configuration-and-operations.md#102-deployment)).
+In stage mode a human reviews what the system wrote and does not interact with it. The review consists of reading the
+`[jchaos] Daily scan` summaries and the candidate issues, which carry the verdict, `security` flag, and rationale
+([section 4.2](state-model.md#42-one-issue-per-candidate)). The system has no stage-mode labels, and `jchaos-paused` on
+the control issue is the only human label. Errors (for example a triage prompt that excludes too much) are corrected by
+changing the `triage-patch` skill on the `jchaos` branch and redeploying ([section 10.2](configuration-and-operations.md#102-deployment)).
 A stage period ends when the operator decides, with no fixed length.
 
 ### 3.5.3 Promotion to production
@@ -203,15 +203,14 @@ A stage period ends when the operator decides, with no fixed length.
 2. The operator sets `jchaos.mode=production` and restarts `jchaosd` (graceful shutdown, then the normal recovery pass).
    `jchaosctl status` and `jchaosctl doctor` report the active mode.
 3. The first watcher cycle in production mode moves every `staged` candidate to `queued` (`status:queued`), and T2
-   creates its `author` job. `skipped` and `excluded` candidates stay as they are. From here on, behaviour is exactly
-   that of the rest of this document, and `backport-skip` and `backport-accept` are ignored from then on. A release
+   creates its `author` job. `excluded` candidates stay as they are. From here on, behaviour is exactly
+   that of the rest of this document. A release
    date that passed during the stage period is handled by the due rule of [section 5.4.1](jobs-and-scheduling.md#541-release-schedule)
    (only the latest due date is released).
    `cpu-security` candidates are dispatched first ([section 5.3](jobs-and-scheduling.md#53-dispatch-rules)),
    and the open-PR ceiling throttles the initial burst.
 
-Staged candidates are not re-triaged on promotion. Their stored verdict is used as it stands. The recovery pass and
-the watcher in production mode do not revisit `skipped` candidates.
+Staged candidates are not re-triaged on promotion. Their stored verdict is used as it stands.
 
 Returning from `production` to `stage` is allowed. The graceful shutdown stops running containers and marks their jobs
 `INTERRUPTED`. In stage mode the remaining non-triage jobs stay `QUEUED` and open PRs stay open and untouched, and
