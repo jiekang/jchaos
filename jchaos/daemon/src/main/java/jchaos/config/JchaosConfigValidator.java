@@ -18,8 +18,14 @@ public final class JchaosConfigValidator {
     private static final Pattern NETWORK_NAME = Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9_.-]*");
     private static final Pattern IMAGE_TAG = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}");
     private static final Pattern TAG_PREFIX = Pattern.compile("[A-Za-z0-9._-]*");
+    private static final String LABEL = "[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?";
+    /**
+     * An exact host name, or {@code *.} followed by at least two labels ({@code *.example.com}). A bare {@code *}, a
+     * wildcard inside a label and a wildcard over a single label ({@code *.com}) would turn the egress allowlist into
+     * "everything" and are refused (architecture 11, network egress).
+     */
     private static final Pattern HOSTNAME =
-            Pattern.compile("[A-Za-z0-9*]([A-Za-z0-9*-]*[A-Za-z0-9*])?(\\.[A-Za-z0-9*]([A-Za-z0-9*-]*[A-Za-z0-9*])?)*");
+            Pattern.compile("(" + LABEL + "(\\." + LABEL + ")*)|(\\*\\." + LABEL + "(\\." + LABEL + ")+)");
 
     /** The branch that holds only the jchaos system and is never a PR target (architecture 2.1). */
     static final String SYSTEM_BRANCH = "jchaos";
@@ -152,6 +158,9 @@ public final class JchaosConfigValidator {
             boolean httpScheme = "http".equals(uri.getScheme()) || "https".equals(uri.getScheme());
             if (!httpScheme || uri.getHost() == null) {
                 p.add("jchaos.proxy.url must be an http(s) URL with a host");
+            } else if (uri.getUserInfo() != null) {
+                // The URL is handed to every agent container as HTTPS_PROXY and can reach logs: no credentials in it.
+                p.add("jchaos.proxy.url must not contain credentials");
             }
         } catch (URISyntaxException e) {
             p.add("jchaos.proxy.url is not a valid URL");
@@ -161,7 +170,7 @@ public final class JchaosConfigValidator {
         }
         for (String host : proxy.allowedHosts()) {
             if (!HOSTNAME.matcher(host).matches()) {
-                p.add("jchaos.proxy.allowed-hosts contains an invalid hostname");
+                p.add("jchaos.proxy.allowed-hosts contains an invalid host name or an over-broad wildcard");
                 break;
             }
         }

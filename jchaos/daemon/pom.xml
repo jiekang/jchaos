@@ -147,6 +147,28 @@
       <plugin>
         <artifactId>maven-resources-plugin</artifactId>
         <version>${resources-plugin.version}</version>
+        <executions>
+          <!-- The job and result schemas are owned by the skills folder; the daemon validates against the same files
+               (architecture 14.3). -->
+          <execution>
+            <id>copy-job-contract-schemas</id>
+            <phase>process-resources</phase>
+            <goals>
+              <goal>copy-resources</goal>
+            </goals>
+            <configuration>
+              <outputDirectory>${project.build.outputDirectory}/schemas</outputDirectory>
+              <resources>
+                <resource>
+                  <directory>${project.basedir}/../skills/jchaos-job-contract</directory>
+                  <includes>
+                    <include>*.schema.json</include>
+                  </includes>
+                </resource>
+              </resources>
+            </configuration>
+          </execution>
+        </executions>
       </plugin>
       <plugin>
         <artifactId>maven-surefire-plugin</artifactId>

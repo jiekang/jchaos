@@ -61,3 +61,9 @@ Based on the jchaos architecture, what happens if merging of a backport causes o
 Review the jchaos architecture and help me determine how necessary the SQLite database is. Can it be dropped in favour of relying on GitHub state?
 
 Implement jchaos based on the content in folder @jchaos/
+
+Close the design gate review and continue implementation of all remaining phase 1 steps for jchaos.
+
+Review current jchaos implementation from a security perspective
+
+Implement S2, S4, S6, and S9, fold the rest into phase 2 and 3 work packages. Update the jchaos architecture to address S1, and add a work package for that.

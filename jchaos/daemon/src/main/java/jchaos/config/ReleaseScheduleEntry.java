@@ -9,9 +9,9 @@ import java.util.regex.Pattern;
 
 /**
  * One entry of {@code jchaos.release.schedule} (architecture 5.4.1): a release date and the version released on it.
- * The date is the day (host local time, 00:00) from which the release is due. Parsing is strict, because a bad list
- * must fail startup (architecture 10.1). The due rule, {@code missed} entries and everything clock related belong to
- * the {@code jchaos.release} package (WP5.1) and consume this record.
+ * The date is the day (00:00 UTC) from which the release is due. Parsing is strict, because a bad list must fail
+ * startup (architecture 10.1). The due rule, {@code missed} entries and everything clock related are in
+ * {@link jchaos.release.Schedule}, which consumes this record.
  *
  * @param date    the scheduled date, for example {@code 2027-01-19}
  * @param version the scheduled version, always {@code 11.0.<update>}

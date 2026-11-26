@@ -9,7 +9,9 @@ All application keys are under the `jchaos.` prefix and are bound to a typed `@C
 by a system property or an environment variable (for example `JCHAOS_LIMITS_MAX_CONTAINERS`), and a missing or invalid
 value fails startup. Besides each key's own format, startup also fails when `limits.max-triage-containers` is larger
 than `limits.max-containers`, when `limits.ccache-gb` or `limits.min-free-gb` is below 1, when `ci.workflow`
-contains a `/`, when `proxy.url` is not an http(s) URL, or when a `proxy.allowed-hosts` entry is not a host name.
+contains a `/`, when `proxy.url` is not an http(s) URL or carries credentials (userinfo), or when a
+`proxy.allowed-hosts` entry is not a host name. A wildcard entry is accepted only as `*.` followed by at least two labels
+(`*.example.com`). A bare `*` or a top-level wildcard such as `*.com` is rejected.
 Durations use the `60s` / `5m` / `4h` form. The Quarkus settings that the design depends on
 (`quarkus.scheduler.start-mode=halted`) are fixed in the packaged `application.properties` and are not operator
 settings. No HTTP extension is on the classpath, so the daemon has no listener (a boot test guards this), and
@@ -76,6 +78,8 @@ settings. No HTTP extension is on the classpath, so the daemon has no listener (
 * Installed as a systemd **user** service `jchaosd.service` of a dedicated unprivileged `jchaos` account, with
   lingering enabled (`loginctl enable-linger jchaos`) so it starts at boot, and with subuid/subgid ranges allocated so
   rootless Podman works. `Restart=on-failure`, `After=network-online.target time-sync.target`, `NoNewPrivileges=yes`,
+  `UMask=0077` (so every file the daemon creates is owner-only; `$JCHAOS_HOME`, `state.db` and its WAL files, the lock file,
+  `jchaos.properties`, and `logs/` are created or checked as 0700 directories and 0600 files),
   `TimeoutStopSec` greater than the shutdown grace period (default 10 min, so 11 min), and an `EnvironmentFile=` (mode 0600, under the
   account's home) holding `GITHUB_API_KEY` and `BOB_API_KEY` (an Inference-scope Bob API key). Crash and reboot behaviour is specified in
   [section 3.4](daemon-design.md#34-crash-and-reboot-recovery).
@@ -97,4 +101,4 @@ settings. No HTTP extension is on the classpath, so the daemon has no listener (
   retry of candidates. A failed release is recorded, and is verified again only by an explicit `release-verify` after the
   operator has fixed `master` and created a replacement `release/<tag>-*` branch
   ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)).
-* `doctor` checks that rootless Podman works, image presence, that the host meets the sizing in this section, disk space, token scopes, clock skew, and database integrity, and the **`master` seed**: `make/autoconf/version-numbers` and `.github/workflows/main.yml` exist on `master`, the version values parse, and they are consistent with the first unreleased `release.schedule` entry ([section 5.4.2](jobs-and-scheduling.md#542-version-bump)). `doctor` also checks the egress proxy and the internal network (an allowed host succeeds and a disallowed host is refused), that all `jchaos/*` and `backport` labels exist, and that the image carries its Bob version label (`jchaos.bob-version`). The daemon runs the same checks at startup and does not dispatch until Podman, the proxy and network, and the clock pass.
+* `doctor` checks that rootless Podman works, that git is version 2.45.1 or later ([section 9.1](workspaces-and-git.md#91-trust-boundary-the-job-repository-belongs-to-the-agent)), that the daemon's files and directories are private to the service user (`file permissions`), image presence, that the host meets the sizing in this section, disk space, token scopes, clock skew, and database integrity, and the **`master` seed**: `make/autoconf/version-numbers` and `.github/workflows/main.yml` exist on `master`, the version values parse, and they are consistent with the first unreleased `release.schedule` entry ([section 5.4.2](jobs-and-scheduling.md#542-version-bump)). `doctor` also checks the egress proxy and the internal network (an allowed host succeeds and a disallowed host is refused), that all `jchaos/*` and `backport` labels exist, and that the image carries its Bob version label (`jchaos.bob-version`). The daemon runs the same checks at startup and does not dispatch until Podman, the proxy and network, and the clock pass.

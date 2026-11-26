@@ -1,15 +1,19 @@
 # jchaos implementation progress log
 
-> **Design gate review in progress (started 2026-11-23).** The review of the implementation against the architecture
-> was done on 2026-11-23 (section 5.3), and the doc change requests DCR-1 to DCR-12 are applied to the docs
-> (section 5.2). The gate stays **open** until the owner says it is closed. Do not start WP1.3 until then.
+> **Design gate closed (2026-11-23).** The owner closed the gate after the review of section 5.3 and asked for the rest
+> of phase 1. **Phase 1 is complete** (WP1.1 to WP1.6, plus the early-start items WP5.1 and WP5.4): see section 1 and
+> the handoff notes of section 5.4. Phase 2 is next (section 9). The contracts are frozen: a change to a contract
+> signature needs the owner's approval.
 
 This file is for agents and people who resume the implementation. It records what is done, what was decided, and what
 to do next. It does not replace the contract: the documents in `jchaos/docs/` stay authoritative, and the rules of
 `jchaos/docs/implementation.md` section 13.5 apply. Update this file at the end of every work package (WP) or session.
 
-Last updated: 2026-11-23. Branch: `jchaos`. **Nothing is committed yet**: `jchaos/daemon/` and this file are untracked.
-`.gitignore` and `jchaos/docs/chaos.log` were already modified before the work began and were not touched by it.
+Last updated: 2026-11-26 (security review fixes, section 5.5; end of phase 1 otherwise). Branch: `jchaos`. The owner committed WP0 to WP1.2 as `3acd72cc40`. **The work
+of WP1.3 to WP1.6, WP5.1 and WP5.4 is not committed** (the owner said not to commit): new files under `jchaos/daemon/`
+and `jchaos/scripts/` are untracked, and `PROGRESS.md`, `pom.xml`, `application.properties` and
+`config/ReleaseScheduleEntry.java` are modified. `.gitignore` and `jchaos/docs/chaos.log` were modified before the work
+began and were not touched by it.
 
 ## 1. Where we are
 
@@ -17,17 +21,16 @@ Last updated: 2026-11-23. Branch: `jchaos`. **Nothing is committed yet**: `jchao
 |-------|----|-------|
 | 0 | Prepare (toolchain, repo check) | Done |
 | 1 | 1.1 Maven module, config, `Markers`, `Clock` | Done, tested |
-| 1 | 1.2 Contract freeze (interfaces and records) | Done, tested. **Design gate reached: waiting for the owner's review of the contracts (section 5)** |
-| 1 | 1.3 `StateStore` implementation, Flyway `V1__schema.sql` | Not started |
-| 1 | 1.4 `ProcessRunner` implementation and fake-executable harness | Not started |
-| 1 | 1.5 `result.json` / `job.json` validators | Not started (skills folder not read yet) |
-| 1 | 1.6 Lifecycle, lock file, `jchaosctl` skeleton, `Secrets` implementation, picocli top command | Not started |
-| 1 | WP5.1 schedule due rule, WP5.4 `release.sh` (early-start items) | Not started (`ReleaseScheduleEntry` parse and validation exist already) |
-| 2 to 8 | Everything else | Not started |
+| 1 | 1.2 Contract freeze (interfaces and records) | Done, tested. Design gate **closed 2026-11-23** |
+| 1 | 1.3 `StateStore` implementation, Flyway `V1__schema.sql` | Done, tested |
+| 1 | 1.4 `ProcessRunner` implementation and fake-executable harness | Done, tested |
+| 1 | 1.5 `result.json` / `job.json` validators | Done, tested |
+| 1 | 1.6 Lifecycle, lock file, `jchaosctl` skeleton, `Secrets` implementation, picocli top command, log redaction | Done, tested, verified on the packaged jar (section 5.4) |
+| 1 | WP5.1 schedule due rule, WP5.4 `release.sh` (early-start items) | Done, tested |
+| 2 to 8 | Everything else | Not started. **Phase 2 is next** |
 
-Do not start WP1.3 or later until the owner has closed the gate (the kickoff prompt in `implementation.md` 13.10 says
-to stop at it). The contracts are accepted and the doc change requests are applied; only the owner's "gate closed" and
-the scope after it (WP1.3 only, finish phase 1, or beyond) are missing.
+The owner's instruction was "close the design gate and continue implementation of all remaining phase 1 steps". Nothing
+beyond phase 1 (and its two early-start items) was started.
 
 ## 2. How to build and verify
 
@@ -37,7 +40,10 @@ cd jchaos/daemon && ./mvnw -B -ntp verify
 
 * Run it from `jchaos/daemon/`. The wrapper lives there, so the doc's `./mvnw -f jchaos/daemon/pom.xml` form does not
   apply.
-* Last result (2026-11-23, after the review changes of section 5.3): **BUILD SUCCESS, 72 tests, 0 failures**.
+* Last result (2026-11-23, end of phase 1): **BUILD SUCCESS, 280 tests (266 at the end of phase 1, +14 for the security review, section 5.5), 0 failures, no compiler warning**. The
+  `verify` run also packages the Quarkus app, so a failing `%prod` configuration fails the build.
+* The JSON console logs flood the terminal: redirect the build (`> /tmp/build.log 2>&1`) and grep
+  `grep -E "Tests run:|BUILD|ERROR" /tmp/build.log | grep -v '^{'`.
 * The compiler runs with `-Xlint:all,-classfile -Werror`: any new warning fails the build. The `WARNING:` lines from
   the Maven JVM (`jansi`, `Unsafe`) are not from the project.
 * Toolchain seen: Java 25.0.5, Maven 3.9.11 (through the wrapper), Podman 5.8.9, git 2.56.1.
@@ -73,19 +79,31 @@ record `intent_done`.
 
 | Package | Contents | State |
 |---------|----------|-------|
-| `config` | `JchaosConfig` (`@ConfigMapping(prefix="jchaos")`), `JchaosConfigValidator`, `Mode`, `ReleaseScheduleEntry`, `ConfigBeans` (Clock producer, startup validation), `Secrets` (interface only) | Implemented, except `Secrets` |
+| `config` | `JchaosConfig` (`@ConfigMapping(prefix="jchaos")`), `JchaosConfigValidator`, `Mode`, `ReleaseScheduleEntry`, `ConfigBeans` (Clock producer, startup validation), `Secrets`, `EnvSecrets` (environment secrets, `requireValid()`), `PrivateFiles` (0700 directories and 0600 files, `isPrivate`) | Implemented |
 | `model` | `JobKind`, `JobState`, `CandidateStatus`, `TriageVerdict`, `Ulid` | Implemented |
-| `store` | Contracts: `StateStore`, `StateReader`, `StateWriter`, row records (`Candidate`, `Job`, `CiRun`, `Event`, `DailyStats`, `CandidatePrerequisite`), `New*` and `*Patch` records, `ColumnPatch`, `Durability`, `InsertJobResult`, constants `EventTypes` and `SyncKeys`; implemented helper `Intent` | Interfaces only, **no `StateStore` implementation yet** (WP1.3) |
-| `git` | Contracts: `ProcessRunner`, `ProcessSpec`, `ProcessResult`, `ProcessException`, `MirrorManager`, `Worktree`, `WorktreeBase`, `Mount`, `UpstreamCommit`, `RepairReport` | Interfaces and records only (`ProcessRunner.runChecked` is implemented as a default method) |
+| `store` | Contracts: `StateStore`, `StateReader`, `StateWriter`, row records (`Candidate`, `Job`, `CiRun`, `Event`, `DailyStats`, `CandidatePrerequisite`), `New*` and `*Patch` records, `ColumnPatch`, `Durability`, `InsertJobResult`, constants `EventTypes` and `SyncKeys`; helper `Intent`. Implementation: `SqliteStateStore` (writer thread, read connections, WAL), `SqliteWriter`, `SqlReader`, `ReadOnlyState` (read-only opener for `jchaosctl`), `StoreBeans` (the CDI `StateStore`, `$JCHAOS_HOME/state.db`), `StoreException`. Schema: `src/main/resources/db/migration/V1__schema.sql` (Flyway) | Implemented (WP1.3) |
+| `git` | Contracts: `ProcessRunner`, `ProcessSpec`, `ProcessResult`, `ProcessException`, `MirrorManager`, `Worktree`, `WorktreeBase`, `Mount`, `UpstreamCommit`, `RepairReport`. Implementation: `DefaultProcessRunner` | `ProcessRunner` implemented (WP1.4). `MirrorManager` is an interface only (phase 2) |
 | `podman` | Contracts: `PodmanClient`, `ContainerSpec`, `ContainerState`, `EgressCheck` | Interfaces and records only |
 | `github` | `Markers` (implemented, golden tests), `Labels` (no human labels, see 5.3); contracts: `GitHubGateway`, `GatewayOperation`, `OpContext`, `Created`, `Conditional`, snapshots (`IssueSnapshot`, `PullSnapshot`, `ReviewSnapshot`, `WorkflowRun`, `WorkflowJob`, `RateLimit`), `IssueUpdate`, `MergeResult`, `PushResult`, `UpdateBranchResult`, exceptions (`StageModeException`, `RateLimitedException`, `GitHubUnavailableException`, `RefNotAllowedException`) | Contracts only (WP3.1 implements) |
-| `release` | `ReleaseState`, `BumpState`, `ReleaseRecord`, `ReleaseBumpRecord` (JSON shapes of the `release:<tag>` and `release_bump:<tag>` sync keys) | Records only |
-| `scan`, `watch`, `dispatch`, `supervisor`, `gate`, `recovery`, `ops`, `cli`, `result` | `package-info.java` only | Empty |
+| `release` | `ReleaseState`, `BumpState`, `ReleaseRecord`, `ReleaseBumpRecord` (JSON shapes of the `release:<tag>` and `release_bump:<tag>` sync keys); `Schedule`, `ScheduledRelease` (the due rule, WP5.1) | Schedule implemented; version bump, cut, verify and tag are phase 5 |
+| `result` | `JobInput`, `JobResult`, `Outcome`, `JobContract` (schema validation), `ResultChecker` (the checks of 14.3 the schemas cannot express), `ResultContext`, `UpstreamCommits` | Implemented (WP1.5) |
+| `ops` | `DaemonLifecycle` (start and stop), `InstanceLock`, `BootId`, `SecretRedactor`, `RedactingLogFilter`; `DoctorCheck` with `DatabaseIntegrityCheck`, `DiskSpaceCheck`, `CredentialsCheck`, `PermissionsCheck` ("file permissions"), `MasterSeedCheck` (placeholder, always `SKIPPED`) | Implemented (WP1.6) |
+| `cli` | `JchaosCommand` (`@TopCommand`), `StatusCommand`, `StatusReport`, `DoctorCommand` | Implemented (WP1.6). No other `jchaosctl` command exists yet |
+| `scan`, `watch`, `dispatch`, `supervisor`, `gate`, `recovery` | `package-info.java` only | Empty |
 
-Tests (`src/test/java/jchaos/`): `ApplicationBootTest` (4), `config/JchaosConfigTest` (8),
-`config/ReleaseScheduleEntryTest` (17), `github/MarkersTest` (20), `github/GatewayContractTest` (4),
-`model/UlidTest` (5), `git/ProcessSpecTest` (5), `podman/ContainerSpecTest` (3), `store/EventCatalogueTest` (4),
-`store/IntentTest` (2). Total 72.
+Outside the Maven module: `jchaos/scripts/release.sh` (WP5.4, executable, `shellcheck` clean). The other scripts of
+13.1 (`agent-entrypoint.sh`, the Dockerfile and the prompts) belong to phase 7.
+
+Tests (`src/test/java/jchaos/`), 280 in total (the per-class counts below date from the end of phase 1; section 5.5 lists the additions): `ApplicationBootTest` (4); `cli/JchaosctlTest` (2),
+`cli/StatusReportTest` (7); `config/ConfigBootTest` (4), `config/EnvSecretsTest` (5), `config/JchaosConfigTest` (8),
+`config/ReleaseScheduleEntryTest` (17); `git/DefaultProcessRunnerTest` (14), `git/ProcessSpecTest` (5);
+`github/GatewayContractTest` (4), `github/MarkersTest` (20); `model/UlidTest` (5); `ops/DaemonLifecycleTest` (9),
+`ops/DoctorChecksTest` (6), `ops/InstanceLockTest` (3), `ops/RedactingLogFilterTest` (3), `ops/SecretRedactorTest` (7);
+`podman/ContainerSpecTest` (3); `release/ReleaseRecordsJsonTest` (4), `release/ReleaseScriptTest` (15),
+`release/ScheduleTest` (14); `result/JobContractTest` (57), `result/ResultCheckerTest` (9); `store/EventCatalogueTest`
+(4), `store/IntentTest` (2), `store/SchemaMigrationTest` (1), `store/SqliteStateStoreTest` (34). Test support in
+`src/test/java/jchaos/fakes/`: `FakeExecutables` (fake `git`, `podman`, `make` ... on a `PATH` directory, with call
+recording) and `TestConfig` (a `JchaosConfig` for unit tests).
 
 `EventCatalogueTest` keeps the code and `data-formats.md` in step in both directions (event types of 14.5, sync keys of
 14.2, `CHECK` lists of the DDL in 14.1, the `jobs_one_active` states). If you add an event type or key, **add it to the
@@ -135,7 +153,7 @@ Follow-ups:        WP1.3 to WP1.6 and the early-start items (section 8)
 | 9 | Image label for the Bob version | **Changed** to `jchaos.bob-version` (hyphen, config-key style; the container labels `jchaos.job_id`, `jchaos.bug_id`, `jchaos.kind` keep their underscores as the docs write them). Doc change request DCR-5. The Dockerfile (phase 7) must set it |
 | 10 | `ContainerSpec` release rule, `MERGING` label, `repo.tag-prefix` optional, `image.tag` required, `jchaos.home` | Accepted |
 | 11 | Deviations: wrapper location, `host-enabled` omitted, default `proxy.allowed-hosts` | Accepted. Doc change request DCR-6. `ApplicationBootTest` guards the no-listener rule. The proxy default is a best guess until `plan.md` resolves the Bob hostnames |
-| 12 | Open questions of section 7 (how far to go after the gate, and whether to commit) | **Answered 2026-11-23: keep the gate open, do not commit.** DCR-1 to DCR-12 are now applied to the docs (section 5.2). The gate is closed only when the owner says so. No work after the gate is authorised yet |
+| 12 | Open questions of section 7 (how far to go after the gate, and whether to commit) | **Answered 2026-11-23: do not commit. The owner then closed the gate and asked for all remaining phase 1 steps**, which are done (section 5.4). DCR-1 to DCR-12 are applied to the docs (section 5.2) |
 
 ### 5.2 Doc change requests
 
@@ -236,15 +254,201 @@ the list numbers below.
 * Default `proxy.allowed-hosts` is `api.us-east.bob.ibm.com,bugs.openjdk.org` (from IBM's documentation). `plan.md`
   still lists the real hostnames as open.
 
+### 5.4 Phase 1 handoff notes (WP1.3 to WP1.6, WP5.1, WP5.4)
+
+All of these: **Commit(s):** none (the owner said not to commit). **Tests:** `cd jchaos/daemon && ./mvnw -B -ntp verify`,
+266 run, 0 failed, BUILD SUCCESS. No contract signature changed in phase 1 (the one doc fix is the `ReleaseScheduleEntry`
+javadoc, which said "host local time" where the docs say UTC).
+
+```
+WP 1.3 handoff (StateStore implementation, Flyway schema)
+Files:             main: store/SqliteStateStore, SqliteWriter, SqlReader, ReadOnlyState, StoreBeans, StoreException,
+                   SqlFunction; resources: db/migration/V1__schema.sql (copied exactly from data-formats.md 14.1)
+                   test: store/SqliteStateStoreTest (34), store/SchemaMigrationTest (1)
+Provides:          SqliteStateStore.open(Path, Clock) (runs Flyway, then opens the writer thread and read connections:
+                   WAL, busy_timeout=5000, foreign_keys=ON, synchronous per Durability); ReadOnlyState.open(Path)
+                   (read-only, never migrates, used by jchaosctl); the CDI StateStore at $JCHAOS_HOME/state.db
+                   (created on first injection, so jchaosctl commands that do not inject it never create the file)
+Deviations:        none
+Open questions:   section 7 item 4 (a commandApplied lookup was NOT added; still open for the owner)
+Follow-ups:       db_rebuilt recovery (3.4.3) is phase 6. backupTo and integrityProblems exist and are tested
+```
+
+```
+WP 1.4 handoff (ProcessRunner implementation, fake-executable harness)
+Files:             main: git/DefaultProcessRunner; test: git/DefaultProcessRunnerTest (14), fakes/FakeExecutables
+Provides:          DefaultProcessRunner(Clock): no shell, explicit timeout that kills the whole process tree, minimal
+                   environment (only what the ProcessSpec adds), bounded stdout and stderr capture, secret env values
+                   masked in everything it returns or throws. FakeExecutables.in(dir).script/respond(name, ...) installs
+                   bash fakes that record their calls (calls(name) gives working dir and args); pin(spec) sets PATH
+Deviations:        DefaultProcessRunner resolves a bare command name in the CHILD's PATH itself, because
+                   java.lang.ProcessBuilder resolves it with the parent's PATH, which would defeat the fakes and the
+                   minimal environment
+Follow-ups:       DefaultProcessRunner is NOT a CDI bean yet: phase 2 adds a producer next to MirrorManager and
+                   PodmanClient. Fake scripts append /usr/bin:/bin to their own PATH after recording the call
+```
+
+```
+WP 1.5 handoff (result.json and job.json validators)
+Files:             main: result/{Outcome, JobInput, JobResult, JobContract, UpstreamCommits, ResultContext, ResultChecker};
+                   pom.xml (maven-resources-plugin copies ../skills/jchaos-job-contract/*.schema.json to
+                   target/classes/schemas in process-resources); test: result/JobContractTest (57), ResultCheckerTest (9)
+Provides:          JobContract.validateJob(json) / validateResult(json) -> List<String> problems; parseResult(json);
+                   ResultChecker.check(json, ResultContext) -> Checked(Optional<JobResult>, problems) with the checks
+                   of 14.3 the schemas cannot express; JobInput.of(...).with*(...).toJson() for the supervisor
+Deviations:        the schemas' $id values ("jchaos.job.v1") are not absolute IRIs, which json-schema-validator 3.0.9
+                   rejects. JobContract rewrites the id to "urn:jchaos:<id>" in memory; the schema files are unchanged.
+                   The validator uses Jackson 3 types internally (API: SchemaRegistry.withDefaultDialect(DRAFT_2020_12),
+                   schema.validate(String, InputFormat.JSON)); the daemon's own JSON stays on Jackson 2
+Follow-ups:       the supervisor (phase 4) builds ResultContext from the candidate row and the mirror
+```
+
+```
+WP 1.6 handoff (lifecycle, lock, jchaosctl skeleton, Secrets, log redaction)
+Files:             main: config/EnvSecrets; ops/{DaemonLifecycle, InstanceLock, BootId, SecretRedactor,
+                   RedactingLogFilter, DoctorCheck, DatabaseIntegrityCheck, DiskSpaceCheck, CredentialsCheck,
+                   MasterSeedCheck}; cli/{JchaosCommand, StatusCommand, StatusReport, DoctorCommand};
+                   application.properties (logging). test: config/EnvSecretsTest, cli/{StatusReportTest, JchaosctlTest},
+                   ops/{DaemonLifecycleTest, DoctorChecksTest, InstanceLockTest, SecretRedactorTest,
+                   RedactingLogFilterTest}, config/ConfigBootTest, release/ReleaseRecordsJsonTest
+Provides:          java -jar target/quarkus-app/quarkus-run.jar          = the daemon (jchaosd)
+                   java -jar target/quarkus-app/quarkus-run.jar status   = jchaosctl status (mode, daemon running or
+                                                                           stopped, PAUSE, last heartbeat)
+                   java -jar target/quarkus-app/quarkus-run.jar doctor   = jchaosctl doctor (exit 1 on any FAIL)
+                   New DoctorCheck beans are picked up by DoctorCommand automatically (one class per check)
+Startup order:     credentials -> instance lock -> open and migrate the database -> boot_id compare (reboot_detected)
+                   -> daemon_started event. Shutdown: daemon_stopped event, lock released. The scheduler stays halted
+                   until the phase 6 recovery pass exists, so the running daemon dispatches nothing
+Verified on the packaged jar (not only in unit tests), 2026-11-23: the daemon starts; a second instance exits 1 with
+                   "another jchaosd instance holds ...jchaosd.lock"; a missing or malformed key exits 1 naming the
+                   variable and no value; the schema is created (flyway) and `status` shows the mode and the heartbeat
+                   (`never` until the watcher exists); SIGTERM records daemon_stopped; neither the console log, the
+                   file log ($JCHAOS_HOME/logs/jchaosd.log) nor state.db contains the key values
+Deviations:        (1) The daemon and jchaosctl are one application: no subcommand = daemon, a subcommand = jchaosctl.
+                   The lifecycle starts from JchaosCommand, not from a StartupEvent, so jchaosctl never takes the lock
+                   or opens the database for writing. (2) The %prod log file path has a default,
+                   ${JCHAOS_HOME:/var/jchaos}, because Quarkus expands it while packaging, when JCHAOS_HOME is unset;
+                   at run time an unset JCHAOS_HOME still fails the boot through jchaos.home. (3) RedactingLogFilter
+                   formats the record first (ExtFormatter.formatMessage) and stores the redacted text with NO_FORMAT;
+                   replacing only the message resets the printf style and left "%s" in the log (found on the jar, covered
+                   by RedactingLogFilterTest). Exceptions attached to a record are not redacted (no code puts a secret in
+                   one: messages name variables only)
+Open questions:   (a) SIGTERM ends the JVM with exit status 143, so the systemd unit (phase 7 / 13.8) needs
+                   SuccessExitStatus=143 or the stop looks like a failure. (b) The master seed check, token scopes and
+                   clock skew checks of doctor are not implemented (items 4 and 5 of section 7): MasterSeedCheck is a
+                   placeholder that reports SKIPPED. (c) The disk check uses limits.min-free-gb (40 GiB by default), so
+                   `doctor` fails on a small dev machine; that is the intended behaviour
+Follow-ups:       jchaosctl jobs, pause, resume, release-verify and the command-file mechanism (14.4) are not
+                   implemented; the PAUSE file is only reported by status. The daemon runs the same doctor checks at
+                   startup in the docs (10.2); DaemonLifecycle does not run them yet (nothing to check before phase 2)
+```
+
+```
+WP 5.1 handoff (schedule due rule)
+Files:             main: release/Schedule, release/ScheduledRelease; test: release/ScheduleTest (14)
+Provides:          Schedule.of(scheduleString, tagPrefix, Optional<LocalDate> scanSince) (validates through
+                   ReleaseScheduleEntry.parse); schedule.evaluate(Instant now, Predicate<String> recorded) ->
+                   Decision(Optional<ScheduledRelease> release, List<ScheduledRelease> missed). `recorded` answers
+                   "does sync_state hold release:<tag>?". Pure and clock driven; times are UTC (due from 00:00 UTC)
+Rules implemented: due = date <= today (UTC) and date >= scan.since; the LATEST due entry is released unless it has a
+                   record; every EARLIER due entry without a record is missed (also when the latest one already has a
+                   record, because it is superseded); entries before scan.since are ignored, never missed; nothing is
+                   released after the last entry
+Deviations:        none. The tag name is <repo.tag-prefix>jdk-<version>-ga (plain concatenation: the docs do not say
+                   where the prefix goes)
+Follow-ups:       the T9 caller (phase 5) checks production mode, writes the release_missed events and the `missed`
+                   release:<tag> records for Decision.missed, and cuts the branch for Decision.release. "The next
+                   unreleased entry" for the version bump (T13) is not in Schedule yet (WP5.2)
+```
+
+```
+WP 5.4 handoff (release.sh)
+Files:             jchaos/scripts/release.sh (mode 755, shellcheck clean); test: release/ReleaseScriptTest (15)
+Provides:          input env RELEASE_VERSION (11.0.<update>), RELEASE_DATE (YYYY-MM-DD), optional JOBS; runs in
+                   /workspace, writes /job/release.log whose FIRST line is `RESULT: PASS` or `RESULT: FAIL <code>`
+                   (written last through an EXIT trap, so an unexpected error still gives SCRIPT_ERROR); exit 0 or 1.
+                   Steps: version-numbers check (DEFAULT_VERSION_UPDATE and DEFAULT_VERSION_DATE) -> bash ./configure
+                   -> make [JOBS=n] images -> the one build/*/images/jdk/bin/java must report the scheduled version
+                   (a suffix after it, -internal or +<build>, is accepted; 11.0.3 or 11.0.34.1 are not)
+Reason codes:      VERSION_MISMATCH (also a missing version-numbers file), BAD_INPUT, CONFIGURE_FAILED, BUILD_FAILED,
+                   JAVA_MISSING, JAVA_VERSION_MISMATCH, SCRIPT_ERROR. The docs fix only VERSION_MISMATCH; the others
+                   are mine and appear in the failure issue text. The daemon's own event reason is RELEASE_JOB_FAILED
+Deviations:        WORKSPACE_DIR and JOB_DIR override /workspace and /job (for tests only; the daemon never sets them).
+                   The script needs no network and no secret and prints neither
+Open questions:   the exact java -version comparison is still open in plan.md ("Version Check Format"): the rule above
+                   is the strict reading of "reports the scheduled version" and ignores the date printed by java.
+                   configure gets no flags (no ccache option): add them with the phase 7 image if the build needs them
+Tests:             the harness uses fake configure, make and java; nothing is built
+```
+
+### 5.5 Security review (2026-11-26): fixes and doc changes
+
+A security review of the phase 1 code and the design gave ten findings (S1 to S10). The owner asked for S2, S4, S6 and S9
+in code, the rest folded into the work packages, and the architecture updated for S1. **Nothing is committed.**
+
+```
+Code done (280 tests, BUILD SUCCESS):
+S2  JchaosConfigValidator: proxy.allowed-hosts accepts an exact host or "*." plus at least two labels (no "*", no "*.com");
+    proxy.url with userinfo is rejected. +3 tests (JchaosConfigTest)
+S4  ProcessSpec.toString shows names only (no env values, no stdin). DefaultProcessRunner masks secrets BEFORE truncating
+    output (capture limit = maxOutputBytes + longest secret; a trailing partial secret is dropped when the capture was cut).
+    +3 tests (ProcessSpecTest, DefaultProcessRunnerTest)
+S6  config/PrivateFiles (0700/0600). SqliteStateStore.open and InstanceLock.acquire create files owner-only. New doctor check
+    ops/PermissionsCheck ("file permissions": home, state.db and -wal/-shm, lock, jchaos.properties, logs).
+    +tests: DoctorChecksTest (3), InstanceLockTest, store/StatePermissionsTest (new), JchaosctlTest expects the new line
+S9  InstanceLock.acquire(Path, Duration) retries; DaemonLifecycle waits STARTUP_WAIT = 2 s for the lock, so a concurrent
+    `jchaosctl status` probe (which takes the lock to test it) cannot make the daemon refuse to start.
+    DaemonLifecycle gained a package-private 5-argument constructor (lockWait); the public ones are unchanged.
+    +tests: DaemonLifecycleTest, InstanceLockTest
+
+Docs changed (architecture, S1 and the folded items):
+S1  workspaces-and-git.md new section 9.1 "Trust boundary: the job repository belongs to the agent" (bundle delivery,
+    intake repository, hardened GitCommand, git >= 2.45.1, safe delete, reference clones as fallback); layout tree.
+    Edited to match: pull-request-lifecycle 8.2 steps 1-2, agent-containers 7.2 (Command, Mounts) and 7.5.3,
+    security-model (new bullet, path checks now on the intake repository), daemon-design 3.4.3 steps 1 and 5,
+    data-formats 14.3 (head_sha = tip of the bundle; text only), configuration-and-operations 10.1 (host and proxy.url
+    rules) and 10.2 (UMask=0077, doctor: file permissions and git version).
+    implementation.md: 13.1.1 rows, WP2.7 (new), WP2.1/2.2/2.3/2.5/2.6, 3.1, 3.5, 4.5, gate row "Security review", 13.9.
+Folded into work packages (not implemented):
+S3  redact exception messages and MDC; add base64 and URL-encoded token forms to the masked values -> WP3.1
+S5  dependency vulnerability scan, lock or enforcer check, drop the unused REST client until used -> 13.7 gate, pom
+S7  strict repo.slug, base-branch and prefix validation plus git check-ref-format -> WP3.1; release.sh JOBS ^[0-9]+$ -> WP2.2
+S8  result schema bounds, log file-name pattern, NOFOLLOW reads, byte-size check before reading -> WP2.5;
+    escape @mentions and markers in published text -> WP3.5
+S10 kill the parent first or the process group, ignore relative PATH entries -> WP2.2; backupTo path validation -> WP3.5
+Open points:
+ * The systemd unit needs UMask=0077 (doc says so; no unit file exists yet). Together with SuccessExitStatus=143 (section 7.7).
+ * WP2.7 must confirm that git worktrees can be made safe; otherwise use the reference-clone layout (9.1).
+ * No dependency scan has been run (no scanner here).
+ * PermissionsCheck is a DoctorCheck bean; it is listed by `jchaosctl doctor` but the daemon does not yet run doctor at startup.
+```
+
 ## 6. Gotchas learned (save yourself the time)
 
 * Plain `SmallRyeConfigBuilder` in unit tests needs
   `.withConverter(Duration.class, 100, new io.quarkus.runtime.configuration.DurationConverter())`; then `5m`, `3d`
   and `3h` bind.
 * Static helper methods on a `@ConfigMapping` interface work.
-* The production jar (`java -jar target/quarkus-app/quarkus-run.jar` with `JCHAOS_HOME` set) binds the config and then
-  fails with `UnsatisfiedResolutionException: no bean for @TopCommand`. `quarkus-picocli` needs a top command. WP1.6
-  must add it and choose between daemon mode and command mode.
+* The production jar needs `JCHAOS_HOME` (a directory with a `jchaos.properties` that sets at least
+  `jchaos.image.tag`) and, for the daemon, both keys in the environment. Try it with a throwaway home:
+  `JCHAOS_HOME=$(mktemp -d); echo jchaos.image.tag=x > $JCHAOS_HOME/jchaos.properties; GITHUB_API_KEY=... BOB_API_KEY=...
+  java -jar target/quarkus-app/quarkus-run.jar` (no subcommand = daemon), or with `status` / `doctor` (no keys needed).
+  A shell command that starts the daemon in the background ends it when the command ends: start and stop it inside one
+  command (`... & PID=$!; sleep 6; kill -TERM $PID; wait $PID`).
+* `quarkus-picocli` needs one `@TopCommand` (`JchaosCommand`); `@QuarkusMainTest` + `QuarkusMainLauncher` runs the real
+  entry point in tests (`JchaosctlTest`).
+* `${JCHAOS_HOME}` in a `%prod` property that Quarkus reads while packaging fails the `verify` build
+  (`SRCFG00011`): give such a property a default (`${JCHAOS_HOME:/var/jchaos}`).
+* A `LoggingFilter` must not replace only the message of an `ExtLogRecord`: `setMessage(String)` resets the format
+  style and `%s` placeholders reach the log unexpanded. Format first, then `setMessage(text, FormatStyle.NO_FORMAT)`.
+  `ExtLogRecord.getFormattedMessage()` is deprecated (`-Werror`): use `ExtFormatter.formatMessage`.
+* `-Xlint:try` fails the build on a try-with-resources variable that is never used: close the resource by hand.
+* AssertJ `assertThat(store.write(d, w -> ...))` is ambiguous (Predicate overloads): use a typed helper method.
+* `ResultSet.wasNull()` must be called right after the column read.
+* Flyway 13 with SQLite needs only `flyway-core`; `Flyway.configure().dataSource("jdbc:sqlite:...")`.
+* json-schema-validator 3.0.9: `SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12)`, and the schema
+  `$id` must be an absolute IRI (see the WP1.5 deviation).
+* A `ProcessBuilder` resolves a bare command through the parent's `PATH`; `DefaultProcessRunner` does it itself.
 * `application.properties` profiles: `%prod.quarkus.config.locations=${JCHAOS_HOME}/jchaos.properties`,
   `%prod.jchaos.home=${JCHAOS_HOME}`. `%test` and `%dev` use `target/jchaos-home` and fixed `image.tag` values.
 * `EventCatalogueTest` reads the DDL from `data-formats.md`, so a code change that gets ahead of the docs fails the
@@ -258,8 +462,8 @@ the list numbers below.
 
 ## 7. Open questions for the owner
 
-1. Are the contracts of section 5 accepted for phase 2 and later (the design gate of 13.10)?
-2. Continue after phase 1, or stop there and report?
+1. ~~Are the contracts accepted for phase 2 and later?~~ Answered: the gate was closed on 2026-11-23.
+2. Phase 1 is finished and reported. **Continue with phase 2, or stop?** (Not started: the instruction covered phase 1.)
 3. Real Bob endpoint hostnames and whether the Bob Shell honours `HTTPS_PROXY` (both open in `plan.md`).
 4. `StateReader` has no lookup "was command id X applied?" (14.4 requires idempotent command application; today only
    `eventsByType("command_applied", ...)` and parsing payloads). Owner: revisit later. Reading A: add
@@ -270,16 +474,20 @@ the list numbers below.
    REST client exists. Code unchanged.
 6. Should work be committed, and on which branch? (`wp/<id>` branches are described in 13.5; no commit has been made.
    Any commit needs the footer `Assisted-by: IBM Bob <version>`.) This is item 12 of section 5.1: answered, no commit for now.
+   Phase 1 is a natural point to commit (`jchaos/daemon/`, `jchaos/scripts/`, this file): ask the owner.
+7. The systemd unit must tolerate exit status 143 (SIGTERM ends the JVM with 143): `SuccessExitStatus=143`. The docs of
+   10.2 and 13.8 do not mention it (WP1.6 handoff, open question a).
+8. `java -version` comparison of `release.sh` (plan.md "Version Check Format"): see the WP5.4 handoff.
 
 ## 8. Notes from the review (not blocking)
 
-* **WP1.4 test notes (F8).** Add: (a) every row record and every patch `Column` enum matches the DDL of 14.1 (compare
-  against the Flyway schema once it exists); (b) `ReleaseRecord` and `ReleaseBumpRecord` serialise to the 14.2 JSON
-  shape; (c) `CandidateStatus.MERGING.label()` is `status:reviewing`; (d) an invalid config stops the boot through
-  `ConfigBeans`; (e) an environment variable such as `JCHAOS_LIMITS_MAX_CONTAINERS` overrides a default (10.1 claims
-  it); (f) `ColumnPatch.NULL` handling.
-* **Logging (F15).** 9 and 12 want JSON logs in `$JCHAOS_HOME/logs`, rotated daily. `application.properties` only
-  configures console JSON. Belongs to WP1.6.
+* **Test notes (F8).** (b) `ReleaseRecordsJsonTest`, (c) and (d) and (e) `ConfigBootTest`, and (f)
+  `SqliteStateStoreTest.clearsColumnsWithTheNullSentinel` are done. **(a) is still open:** a test that every row record
+  and every patch `Column` enum matches the columns of the Flyway schema (the DDL itself is compared with the document
+  by `SchemaMigrationTest`, and the `CHECK` lists by `EventCatalogueTest`).
+* **Logging (F15).** Done in WP1.6: JSON console log on stderr and, in `%prod`, a JSON file
+  `$JCHAOS_HOME/logs/jchaosd.log`, rotated daily, 30 files kept, both through the redact filter. The 90-day retention
+  of security logs (security rules, section 8) is longer than the 30 files: confirm which one applies.
 * **Small notes (F16).** `Ulid.isValid` is stricter than the 14.4 command `id` pattern (a first character above `7` is
   rejected). `findIssueByMarker` can match a PR, because the same `BackportMarker` is on the issue and the PR (WP3.1
   must filter). `updatePull` has no caller in the docs. An invalid `scan.cron` is not checked at boot (WP3.2).
@@ -288,26 +496,18 @@ the list numbers below.
 
 ## 9. Next steps, in order
 
-1. Get the design-gate answer (section 7: close the gate, and how far to go). The owner authorised the doc edits of
-   section 5.2 on 2026-11-23. Any further doc change still needs the owner's approval; if a doc is ambiguous, stop that
-   item and report it.
-2. **WP1.3**: `StateStore` implementation (single writer thread, read connections, WAL, `busy_timeout=5000`,
-   `foreign_keys=ON`, per-transaction `synchronous` from `Durability`), Flyway `V1__schema.sql` copied from the DDL of
-   14.1 (the `EventCatalogueTest` regexes read that same DDL), `openIntents()`, `backupTo`, `integrityProblems()`,
-   and a read-only opener for `jchaosctl`. Test against a temporary SQLite file: CAS transitions, idempotent
-   `insertJob`, `jobs_one_active`, durability, rollback.
-3. **WP1.4**: `ProcessRunner` implementation (no shell, timeouts that kill the process tree, env-only secrets, bounded
-   output) and the fake `git` / `podman` executable harness under `src/test/.../fakes/`.
-4. **WP1.5**: read `jchaos/skills/jchaos-job-contract/` (`job.schema.json`, `result.schema.json`), copy the schemas onto
-   the classpath at build time, implement the validators in `jchaos.result` plus the checks schemas cannot express
-   (14.3).
-5. **WP1.6**: `Secrets` implementation (environment, redacting `toString`), lifecycle and lock file `jchaosd.lock`,
-   `PAUSE`, the picocli top command and `jchaosctl` skeleton, log redaction.
-6. Early-start items WP5.1 (due rule on top of `ReleaseScheduleEntry`) and WP5.4 (`release.sh`).
-7. Phase 2 (`MirrorManager`, `PodmanClient` implementations and golden tests), then phases 3 to 8 per 13.6.
-8. Before reporting any WP done: run `./mvnw -B -ntp verify`, add the handoff note (13.5.7) to this file, and keep the
-   security rules in mind (latest stable dependencies, no secrets in code, logs or events, no listeners, TLS always
-   verified, explicit timeouts).
+Phase 1 is done. The owner decides whether to continue (section 7, item 2).
+
+1. **Phase 2** (13.6): start with **WP2.7** (`GitCommand`, the intake repository, hostile-worktree tests; section 5.5), then `MirrorManager` and `PodmanClient` implementations on top of `DefaultProcessRunner` (which needs a
+   CDI producer), with golden tests against the fake `git` and `podman` executables of `FakeExecutables` and a fixture
+   repository. Also the `DoctorCheck` beans for Podman, image presence and the egress proxy as they become possible.
+2. Then phases 3 to 8 per 13.6. WP5.2 (version bump) can start any time: it needs the `Schedule` of WP5.1 plus a
+   "next unreleased entry" method.
+3. The open test note (a) of section 8.
+4. Before reporting any WP done: run `./mvnw -B -ntp verify` (no warning), add the handoff note (13.5.7) to this file,
+   and keep the security rules in mind (latest stable dependencies, no secrets in code, logs or events, no listeners,
+   TLS always verified, explicit timeouts). Any doc change still needs the owner's approval; if a doc is ambiguous, stop
+   that item and report it. A new event type or sync key goes into the document first, then the code.
 
 ## 10. Documents map
 
@@ -317,4 +517,5 @@ the list numbers below.
 * `jchaos/docs/implementation.md`: package layout (13.1.1), rules for workers (13.5), WP catalogue (13.6), kickoff
   prompt (13.10).
 * `jchaos/docs/plan.md`: open items.
-* `jchaos/skills/`: agent skills and the job and result JSON schemas (not yet read by the implementation work).
+* `jchaos/skills/`: agent skills and the job and result JSON schemas. The schemas are validated against and copied to
+  the classpath at build time (WP1.5); the skill texts themselves are phase 7 material.

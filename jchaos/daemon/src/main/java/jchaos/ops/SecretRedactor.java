@@ -1,0 +1,70 @@
+package jchaos.ops;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/**
+ * Masks credentials in text before it reaches a log (architecture 11, 12): the exact values of the configured secrets,
+ * and anything that has the shape of a GitHub token or an {@code Authorization} header.
+ */
+public final class SecretRedactor {
+
+    public static final String MASK = "***";
+
+    /** Variables whose values are secrets. */
+    static final List<String> SECRET_VARIABLES = List.of("GITHUB_API_KEY", "BOB_API_KEY");
+
+    private static final int MIN_SECRET_LENGTH = 4;
+
+    private static final List<Pattern> SHAPES = List.of(
+            Pattern.compile("\\bgh[pousr]_[A-Za-z0-9]{16,}"),
+            Pattern.compile("\\bgithub_pat_[A-Za-z0-9_]{16,}"),
+            Pattern.compile("(?i)\\b(authorization\\s*[:=]\\s*)(?:bearer|basic|token)\\s+\\S+"),
+            Pattern.compile("(?i)\\b(bearer\\s+)[A-Za-z0-9._~+/=-]{16,}"),
+            Pattern.compile("(?i)(https?://)[^/\\s:@]+:[^/\\s@]+@"));
+
+    private final List<String> secrets;
+
+    /** @param values the exact secret values to mask; short values are ignored, they would mask ordinary words */
+    public SecretRedactor(List<String> values) {
+        List<String> kept = new ArrayList<>();
+        for (String value : values) {
+            if (value != null && value.length() >= MIN_SECRET_LENGTH) {
+                kept.add(value);
+            }
+        }
+        // longest first, so that a secret that contains another one is masked as a whole
+        kept.sort((a, b) -> Integer.compare(b.length(), a.length()));
+        this.secrets = List.copyOf(kept);
+    }
+
+    /** A redactor for the secrets in {@code environment}. */
+    public static SecretRedactor forEnvironment(Map<String, String> environment) {
+        List<String> values = new ArrayList<>();
+        for (String name : SECRET_VARIABLES) {
+            values.add(environment.get(name));
+        }
+        return new SecretRedactor(values);
+    }
+
+    public String redact(String text) {
+        if (text == null || text.isEmpty()) {
+            return text;
+        }
+        String result = text;
+        for (String secret : secrets) {
+            result = result.replace(secret, MASK);
+        }
+        for (Pattern shape : SHAPES) {
+            result = shape.matcher(result).replaceAll(match -> {
+                // keep the non-secret lead-in (header name, URL scheme) so that the log stays readable
+                String lead = match.groupCount() >= 1 && match.group(1) != null ? match.group(1) : "";
+                String tail = match.group().endsWith("@") ? "@" : "";
+                return java.util.regex.Matcher.quoteReplacement(lead + MASK + tail);
+            });
+        }
+        return result;
+    }
+}

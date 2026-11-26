@@ -21,7 +21,11 @@
   registered with `jchaosctl release-verify`, [section 5.4.1](jobs-and-scheduling.md#541-release-schedule)), and never
   moves or deletes a tag. Branch protection on `master`, a `release/*` branch ruleset, and a tag ruleset ([section 10.2](configuration-and-operations.md#102-deployment))
   back this up on the GitHub side, with the owner on their bypass list.
-* **Untrusted agent output**: `result.json` is schema-validated, and branch contents are path-checked before push ([section 8.2](pull-request-lifecycle.md#82-opening-a-pr)).
+* **Untrusted job repository**: the worktree and its git metadata are writable by the agent, so the daemon never runs git
+  inside them and never reads agent-controlled git configuration. Commits arrive as a bundle, are fetched into a
+  daemon-owned intake repository, and are verified there with plumbing only. Every daemon git call goes through a hardened
+  command factory, and git 2.45.1 or later is required ([section 9.1](workspaces-and-git.md#91-trust-boundary-the-job-repository-belongs-to-the-agent)).
+* **Untrusted agent output**: `result.json` is schema-validated, and the delivered commits are path-checked in the intake repository before they reach the mirror or are pushed ([section 8.2](pull-request-lifecycle.md#82-opening-a-pr)).
   Upstream commit messages, JBS content (which the agent fetches itself), and CI logs are treated as data, with the
   skills instructing agents to ignore embedded instructions (prompt-injection hygiene). The prompt templates contain no
   candidate text. Because `bob run` pre-approves every tool, the container (rootless, no GitHub credentials,

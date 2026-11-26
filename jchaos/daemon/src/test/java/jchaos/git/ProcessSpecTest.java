@@ -49,6 +49,20 @@ class ProcessSpecTest {
     }
 
     @Test
+    void toStringShowsNamesNeverValuesOrStdin() {
+        ProcessSpec spec = ProcessSpec.of(TIMEOUT, "git", "push", "origin")
+                .withSecretEnv("GITHUB_API_KEY", "s3cr3t-value")
+                .withEnv("GIT_AUTHOR_NAME", "plain-value")
+                .withStdin("stdin-secret");
+
+        String text = spec.toString();
+
+        assertThat(text)
+                .contains("git push origin", "GITHUB_API_KEY", "GIT_AUTHOR_NAME")
+                .doesNotContain("s3cr3t-value", "plain-value", "stdin-secret");
+    }
+
+    @Test
     void runCheckedThrowsOnNonZeroExitAndOnTimeout() {
         ProcessRunner failing = spec -> new ProcessResult(2, "", "boom", false, false, Duration.ZERO);
         ProcessRunner timedOut = spec -> new ProcessResult(-1, "", "", true, false, TIMEOUT);

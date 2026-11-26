@@ -41,9 +41,12 @@ All of `MERGED`, `EXCLUDED`, `FAILED`, and `CLOSED` are terminal. Nothing reopen
 
 When an `author` job returns `READY`, the daemon:
 
-1. Verifies that the worktree HEAD equals `head_sha` and that the commits touch only the expected paths (no `.github/`
-   files, so the CI gate cannot be altered; no files outside the repository; no credential-looking content).
-2. Pushes `backport/JDK-<id>-<slug>` using the GitHub Gateway. The push starts the CI run that serves as the build and
+1. Harvests the agent's commits through an intake repository ([section 9.1](workspaces-and-git.md#91-trust-boundary-the-job-repository-belongs-to-the-agent):
+   the daemon never runs git in the worktree), verifies there that the tip of the delivered bundle equals `head_sha` and
+   descends from `base_sha`, and that the commits touch only the expected paths (no `.github/` files, so the CI gate
+   cannot be altered; no files outside the repository; no credential-looking content). A bundle that is missing,
+   oversized, corrupt, or does not match is an invalid result.
+2. Fetches the verified commits into the mirror and pushes `backport/JDK-<id>-<slug>` from there using the GitHub Gateway. The push starts the CI run that serves as the build and
    test gate (section 8.3), in parallel with the review.
 3. Opens a PR against `master`: title `Backport JDK-<id>: <summary>`, body with upstream commit link, JBS link,
    adaptation notes from `result.json`, and the machine-readable marker. Commits on the branch use the identity

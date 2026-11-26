@@ -162,7 +162,7 @@ Conventions the schema relies on:
 * **`result.json`** is validated against `jchaos/skills/jchaos-job-contract/result.schema.json` (`jchaos.result.v1`,
   [section 7.3](agent-containers.md#73-resultjson-contract)). Both schemas use JSON Schema draft 2020-12 and are copied onto the
   daemon's classpath at build time ([implementation guide](../implementation.md#1311-java-package-layout)).
-* The daemon applies checks the schemas cannot express: `head_sha` equals the worktree `HEAD`, `bug_id` and `kind`
+* The daemon applies checks the schemas cannot express: `head_sha` equals the tip of the delivered `result.bundle` (and descends from `base_sha`), `bug_id` and `kind`
   equal the job's, `prerequisites[].commit` exists upstream and its subject starts with the bug ID
   ([section 5.3.1](jobs-and-scheduling.md#531-prerequisite-sequencing-and-cascading-failures)), and a `fix` result of
   `CI_UNRELATED` is accepted only while `ci_retriggers_left` was above 0. Feedback files are named

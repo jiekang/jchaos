@@ -85,4 +85,19 @@ public record ProcessSpec(
     public String describe() {
         return String.join(" ", command);
     }
+
+    /**
+     * Names only: the default record text would print {@code env} (a secret among it) and {@code stdin} (which can
+     * carry one), and a spec ends up in a log line or an assertion message easily.
+     */
+    @Override
+    public String toString() {
+        return "ProcessSpec[command=" + describe()
+                + ", workingDir=" + workingDir.map(Path::toString).orElse("-")
+                + ", env=" + new java.util.TreeSet<>(env.keySet())
+                + ", secretEnvNames=" + new java.util.TreeSet<>(secretEnvNames)
+                + ", stdin=" + (stdin.isPresent() ? "yes" : "no")
+                + ", timeout=" + timeout
+                + ", maxOutputBytes=" + maxOutputBytes + "]";
+    }
 }

@@ -186,6 +186,34 @@ class JchaosConfigTest {
     }
 
     @Test
+    void allowedHostsAcceptExactNamesAndWildcardsOverAtLeastTwoLabels() {
+        JchaosConfig c = config(Map.of("jchaos.proxy.allowed-hosts", "api.example.com,*.example.com,*.example.co.uk,localhost"));
+
+        assertThat(JchaosConfigValidator.validate(c)).isEmpty();
+    }
+
+    @Test
+    void allowedHostsRefuseWildcardsThatWouldOpenTheEgressAllowlist() {
+        for (String host : List.of("*", "*.com", "**", "*.*", "a.*.com", "ex*.com", "*example.com", ".example.com", "a..b")) {
+            JchaosConfig c = config(Map.of("jchaos.proxy.allowed-hosts", "api.example.com," + host));
+
+            assertThat(JchaosConfigValidator.validate(c))
+                    .as("allowed host '%s'", host)
+                    .anyMatch(s -> s.contains("jchaos.proxy.allowed-hosts"));
+        }
+    }
+
+    @Test
+    void proxyUrlMustNotCarryCredentials() {
+        JchaosConfig c = config(Map.of("jchaos.proxy.url", "http://user:secret@jchaos-proxy:3128"));
+
+        List<String> problems = JchaosConfigValidator.validate(c);
+
+        assertThat(problems).containsExactly("jchaos.proxy.url must not contain credentials");
+        assertThat(String.join(";", problems)).doesNotContain("secret");
+    }
+
+    @Test
     void singleBackoffDelayIsValid() {
         JchaosConfig c = config(Map.of("jchaos.retry.backoff", "5m"));
         assertThat(JchaosConfigValidator.validate(c)).isEmpty();
