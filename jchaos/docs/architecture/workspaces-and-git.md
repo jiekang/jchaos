@@ -21,7 +21,7 @@ $JCHAOS_HOME/
 ├── jobs/<job_id>/           # job.json, result.json, result.bundle, agent.log, bob.jsonl, build.log, jtreg.log, release.log (UNTRUSTED output)
 ├── ccache/                  # shared compiler cache volume
 ├── backups/                 # daily state.db copies (7 kept)
-└── logs/                    # daemon JSON logs
+└── logs/                    # daemon JSON logs, daily files; files older than 90 days are removed (observability.md)
 ```
 
 * The daemon refreshes `mirror.git` before creating each worktree (`git worktree add` from the up-to-date

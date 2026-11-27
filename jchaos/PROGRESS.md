@@ -87,7 +87,7 @@ record `intent_done`.
 | `github` | `Markers` (implemented, golden tests), `Labels` (no human labels, see 5.3); contracts: `GitHubGateway`, `GatewayOperation`, `OpContext`, `Created`, `Conditional`, snapshots (`IssueSnapshot`, `PullSnapshot`, `ReviewSnapshot`, `WorkflowRun`, `WorkflowJob`, `RateLimit`), `IssueUpdate`, `MergeResult`, `PushResult`, `UpdateBranchResult`, exceptions (`StageModeException`, `RateLimitedException`, `GitHubUnavailableException`, `RefNotAllowedException`) | Contracts only (WP3.1 implements) |
 | `release` | `ReleaseState`, `BumpState`, `ReleaseRecord`, `ReleaseBumpRecord` (JSON shapes of the `release:<tag>` and `release_bump:<tag>` sync keys); `Schedule`, `ScheduledRelease` (the due rule, WP5.1) | Schedule implemented; version bump, cut, verify and tag are phase 5 |
 | `result` | `JobInput`, `JobResult`, `Outcome`, `JobContract` (schema validation), `ResultChecker` (the checks of 14.3 the schemas cannot express), `ResultContext`, `UpstreamCommits` | Implemented (WP1.5) |
-| `ops` | `DaemonLifecycle` (start and stop), `InstanceLock`, `BootId`, `SecretRedactor`, `RedactingLogFilter`; `DoctorCheck` with `DatabaseIntegrityCheck`, `DiskSpaceCheck`, `CredentialsCheck`, `PermissionsCheck` ("file permissions"), `MasterSeedCheck` (placeholder, always `SKIPPED`) | Implemented (WP1.6) |
+| `ops` | `DaemonLifecycle` (start and stop), `LogRetention` (deletes rotated log files older than 90 days, at start and every 24 h), `InstanceLock`, `BootId`, `SecretRedactor`, `RedactingLogFilter`; `DoctorCheck` with `DatabaseIntegrityCheck`, `DiskSpaceCheck`, `CredentialsCheck`, `PermissionsCheck` ("file permissions"), `MasterSeedCheck` (placeholder, always `SKIPPED`) | Implemented (WP1.6) |
 | `cli` | `JchaosCommand` (`@TopCommand`), `StatusCommand`, `StatusReport`, `DoctorCommand` | Implemented (WP1.6). No other `jchaosctl` command exists yet |
 | `scan`, `watch`, `dispatch`, `supervisor`, `gate`, `recovery` | `package-info.java` only | Empty |
 
@@ -432,7 +432,9 @@ Open points:
 * The production jar needs `JCHAOS_HOME` (a directory with a `jchaos.properties` that sets at least
   `jchaos.image.tag`) and, for the daemon, both keys in the environment. Try it with a throwaway home:
   `JCHAOS_HOME=$(mktemp -d); echo jchaos.image.tag=x > $JCHAOS_HOME/jchaos.properties; GITHUB_API_KEY=... BOB_API_KEY=...
-  java -jar target/quarkus-app/quarkus-run.jar` (no subcommand = daemon), or with `status` / `doctor` (no keys needed).
+  java -Duser.timezone=UTC -jar target/quarkus-app/quarkus-run.jar` (no subcommand = daemon; the flag is required, the daemon
+  refuses to start in any other JVM time zone), or with `status` / `doctor` (no keys needed). `./mvnw quarkus:dev` passes
+  the flag itself (the `jvmArgs` of the quarkus-maven-plugin in the pom).
   A shell command that starts the daemon in the background ends it when the command ends: start and stop it inside one
   command (`... & PID=$!; sleep 6; kill -TERM $PID; wait $PID`).
 * `quarkus-picocli` needs one `@TopCommand` (`JchaosCommand`); `@QuarkusMainTest` + `QuarkusMainLauncher` runs the real
@@ -482,12 +484,17 @@ Open points:
 ## 8. Notes from the review (not blocking)
 
 * **Test notes (F8).** (b) `ReleaseRecordsJsonTest`, (c) and (d) and (e) `ConfigBootTest`, and (f)
-  `SqliteStateStoreTest.clearsColumnsWithTheNullSentinel` are done. **(a) is still open:** a test that every row record
-  and every patch `Column` enum matches the columns of the Flyway schema (the DDL itself is compared with the document
-  by `SchemaMigrationTest`, and the `CHECK` lists by `EventCatalogueTest`).
+  `SqliteStateStoreTest.clearsColumnsWithTheNullSentinel` are done. **(a) is done (2026-11-27, `store/SchemaColumnsTest`):**
+  every row record and every patch `Column` enum matches the columns of the migrated schema (the DDL itself is compared
+  with the document by `SchemaMigrationTest`, and the `CHECK` lists by `EventCatalogueTest`).
 * **Logging (F15).** Done in WP1.6: JSON console log on stderr and, in `%prod`, a JSON file
-  `$JCHAOS_HOME/logs/jchaosd.log`, rotated daily, 30 files kept, both through the redact filter. The 90-day retention
-  of security logs (security rules, section 8) is longer than the 30 files: confirm which one applies.
+  `$JCHAOS_HOME/logs/jchaosd.log`, rotated daily and at 10 MB, both through the redact filter. Retention (2026-11-27):
+  `max-backup-index` counts the files of one day, not days, so Quarkus never deletes old days. `ops.LogRetention` now
+  deletes rotated files dated more than 90 days before the current UTC date (startup, then every 24 hours). Time zone:
+  the JVM runs in UTC. `DaemonLifecycle.start` refuses any other default zone, and the launch passes
+  `-Duser.timezone=UTC` (architecture 10.2). Verified on the jar (2026-11-27): without the flag under
+  `TZ=Europe/Berlin` the daemon exits 1 with the message; with the flag the log timestamps end in `Z`. Open: the
+  per-day `max-backup-index` value (currently 90, which allows about 900 MB per day at 10 MB).
 * **Small notes (F16).** `Ulid.isValid` is stricter than the 14.4 command `id` pattern (a first character above `7` is
   rejected). `findIssueByMarker` can match a PR, because the same `BackportMarker` is on the issue and the PR (WP3.1
   must filter). `updatePull` has no caller in the docs. An invalid `scan.cron` is not checked at boot (WP3.2).

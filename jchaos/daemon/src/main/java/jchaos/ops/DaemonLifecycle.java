@@ -7,7 +7,9 @@ import jakarta.inject.Inject;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.ZoneOffset;
 import java.util.Optional;
+import java.util.TimeZone;
 import jchaos.config.EnvSecrets;
 import jchaos.config.JchaosConfig;
 import jchaos.store.Durability;
@@ -22,7 +24,8 @@ import org.jboss.logging.Logger;
  * subcommand, never by a {@code StartupEvent}, so that {@code jchaosctl} (the same application in Picocli command
  * mode) does not take the lock or open the database for writing.
  *
- * <p>Startup order: credentials are checked (the configuration was validated when Quarkus started), then the
+ * <p>Startup order: the JVM time zone must be UTC (started with {@code -Duser.timezone=UTC}, architecture 10.2), then
+ * credentials are checked (the configuration was validated when Quarkus started), then the
  * single-instance lock is taken, then the database is opened and migrated, and the boot id is compared with the stored
  * one. The recovery pass (phase 6) and the resumption of the scheduler come after these steps. Until the recovery pass
  * exists the scheduler stays halted ({@code quarkus.scheduler.start-mode=halted}), so nothing is dispatched.
@@ -62,6 +65,11 @@ public class DaemonLifecycle {
     public synchronized void start() {
         if (started) {
             return;
+        }
+        TimeZone jvmZone = TimeZone.getDefault();
+        if (!ZoneOffset.UTC.equals(jvmZone.toZoneId().normalized())) {
+            throw new StartupException("the JVM default time zone is " + jvmZone.getID()
+                    + ", but jchaosd runs in UTC: start it with -Duser.timezone=UTC");
         }
         try {
             secrets.requireValid();
@@ -128,6 +136,10 @@ public class DaemonLifecycle {
     /** The boot must stop. The message is safe to print: it names no secret. */
     public static class StartupException extends RuntimeException {
         private static final long serialVersionUID = 1L;
+
+        public StartupException(String message) {
+            super(message);
+        }
 
         public StartupException(String message, Throwable cause) {
             super(message, cause);

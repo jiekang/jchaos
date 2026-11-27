@@ -5,6 +5,7 @@ import io.quarkus.runtime.Quarkus;
 import jakarta.inject.Inject;
 import java.util.concurrent.Callable;
 import jchaos.ops.DaemonLifecycle;
+import jchaos.ops.LogRetention;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Spec;
@@ -25,6 +26,9 @@ public class JchaosCommand implements Callable<Integer> {
     @Inject
     DaemonLifecycle lifecycle;
 
+    @Inject
+    LogRetention logRetention;
+
     @Spec
     CommandSpec spec;
 
@@ -36,6 +40,7 @@ public class JchaosCommand implements Callable<Integer> {
             spec.commandLine().getErr().println("jchaosd: " + e.getMessage());
             return 1;
         }
+        logRetention.start();
         Quarkus.waitForExit();
         return 0;
     }

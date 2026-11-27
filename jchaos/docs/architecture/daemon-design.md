@@ -59,11 +59,11 @@
 
 ## 3.3 Lifecycle and recovery
 
-1. **Startup** (`StartupEvent`): acquire lock, open the database, run migrations, then run a *recovery pass* while the
+1. **Startup** (`StartupEvent`): check that the JVM time zone is UTC (refuse to start otherwise, [section 10.2](configuration-and-operations.md#102-deployment)), acquire lock, open the database, run migrations, then run a *recovery pass* while the
    Quarkus scheduler is still halted.
 2. **Recovery pass**: repairs local state, harvests finished work, requeues lost work, and reconciles interrupted
    GitHub operations, in the fixed order given in [section 3.4](#34-crash-and-reboot-recovery).
-3. **Steady state**: the three clocks in [section 1](../architecture.md#1-executive-summary).
+3. **Steady state**: the three clocks in [section 1](../architecture.md#1-executive-summary). Log retention ([section 12](observability.md)) runs on its own thread, once at startup and then every 24 hours, and is stopped with the daemon. It does not depend on the scheduler.
 4. **Shutdown (SIGTERM)**: the JVM shutdown hook triggers Quarkus shutdown, whose `ShutdownEvent` handler pauses the
    scheduler (stop dispatching), lets running containers finish up to a grace period (`shutdown.grace`, default 10 min), then stops them
    and marks their jobs `INTERRUPTED` so they requeue without consuming an attempt. Finally it closes the database

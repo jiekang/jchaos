@@ -74,7 +74,11 @@ settings. No HTTP extension is on the classpath, so the daemon has no listener (
   allowlist is the real enforcement.** Keep `jchaos` free of `.github/workflows`, so that pushes to it start no CI.
 * Target host: Linux x64, 16 cores, 32 GB RAM, 250 GB disk, with **rootless Podman** as the container runtime and a
   JDK 25 (LTS) or newer to run the daemon (the Quarkus `fast-jar` is deployed to `$JCHAOS_HOME/app/` and started with
-  `java -jar app/quarkus-run.jar`). The daemon's JVM heap is capped (default `-Xmx1g`), since all heavy work runs in containers.
+  `java -Duser.timezone=UTC -jar app/quarkus-run.jar`). The daemon's JVM heap is capped (default `-Xmx1g`), since all heavy work runs in containers.
+* **Time zone: everything is UTC.** The JVM must run in UTC (`-Duser.timezone=UTC`, which the systemd unit passes in
+  `ExecStart`). The daemon refuses to start in any other JVM time zone. Log timestamps, log file rotation dates
+  (`jchaosd.log.<yyyy-MM-dd>`), the log retention rule and the daily scan all use UTC. Without the flag, Quarkus and the
+  file handler would use the host's zone.
 * Installed as a systemd **user** service `jchaosd.service` of a dedicated unprivileged `jchaos` account, with
   lingering enabled (`loginctl enable-linger jchaos`) so it starts at boot, and with subuid/subgid ranges allocated so
   rootless Podman works. `Restart=on-failure`, `After=network-online.target time-sync.target`, `NoNewPrivileges=yes`,

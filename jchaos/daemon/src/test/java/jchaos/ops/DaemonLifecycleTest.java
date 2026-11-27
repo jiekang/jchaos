@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.TimeZone;
 import jchaos.config.EnvSecrets;
 import jchaos.config.JchaosConfig;
 import jchaos.fakes.TestConfig;
@@ -60,6 +61,20 @@ class DaemonLifecycleTest {
 
     private List<String> eventTypes() {
         return store.eventsByType(EventTypes.DAEMON_STARTED, 0, 100).stream().map(Event::type).toList();
+    }
+
+    @Test
+    void startRefusesAJvmTimeZoneThatIsNotUtc() {
+        TimeZone previous = TimeZone.getDefault();
+        TimeZone.setDefault(TimeZone.getTimeZone("Europe/Berlin"));
+        try {
+            assertThatThrownBy(() -> lifecycle(KEYS).start())
+                    .isInstanceOf(DaemonLifecycle.StartupException.class)
+                    .hasMessageContaining("-Duser.timezone=UTC");
+        } finally {
+            TimeZone.setDefault(previous);
+        }
+        assertThat(InstanceLock.isHeld(home.resolve(InstanceLock.FILE_NAME))).isFalse();
     }
 
     @Test
