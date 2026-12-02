@@ -1,0 +1,27 @@
+# TEST-ONLY agent image for the phase 2 end-to-end tests (implementation guide 13.4, WP2.3). It has the real layout of
+# the agent image (architecture 7.1: /opt/jchaos/{skills,scripts,prompts}, the entrypoint, USER 1001) but a stub `bob`
+# that replays canned scenarios instead of the IBM Bob Shell, and no toolchain. Never use it for real work.
+#
+# Build from the jchaos/ directory:
+#   podman build -f docker/Dockerfile.stub -t jchaos-agent:stub .
+#
+# The base is the public UBI minimal image of Red Hat's registry (registry.access.redhat.com serves the same images as
+# registry.redhat.io without a login; use the latter where the operator is logged in).
+FROM registry.access.redhat.com/ubi10/ubi-minimal:latest
+
+# git for the bundle, python3 for the stub and the entrypoint's job.json read, curl for the egress check of `doctor`.
+RUN microdnf -y install --setopt=install_weak_deps=0 --nodocs git-core python3 curl-minimal \
+ && microdnf clean all
+
+COPY --chmod=0755 docker/stub/bob /usr/local/bin/bob
+COPY --chmod=0755 scripts/ /opt/jchaos/scripts/
+COPY docker/prompts/ /opt/jchaos/prompts/
+COPY skills/ /opt/jchaos/skills/
+
+LABEL jchaos.bob-version="stub"
+
+# /home/agent is a tmpfs at run time; the entrypoint links ~/.bob/skills there.
+ENV HOME=/home/agent
+WORKDIR /workspace
+USER 1001:1001
+ENTRYPOINT ["/opt/jchaos/scripts/agent-entrypoint.sh"]

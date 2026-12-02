@@ -143,7 +143,7 @@ Conventions the schema relies on:
 ```json
 {
   "schema": "jchaos.job.v1",
-  "job_id": "01JABCDEF0123456789XYZ",
+  "job_id": "01JABCDEF0123456789XYZ0123",
   "kind": "review",
   "bug_id": "JDK-8212345",
   "attempt": 1,
@@ -174,7 +174,14 @@ Conventions the schema relies on:
 daemon's supervisor tick processes the files in name order, validates each against the schema below, applies it
 through the `StateStore` writer, writes an `events` row, and deletes the file. A file that fails validation is moved to
 `$JCHAOS_HOME/commands/rejected/` with a `command_rejected` event. Applying is idempotent: the `id` of an applied
-command is recorded in its `command_applied` event, and a file whose `id` is already recorded is simply deleted.
+command is recorded in its `command_applied` event, and a file whose `id` is already recorded is simply deleted. The
+daemon asks the state store `StateReader.commandApplied(id)`, which looks for a `command_applied` event whose `detail_json`
+`id` equals the given one (a JSON lookup over the events of that type, which are few: one per operator command, and no
+index or table is added). A crash after the `command_applied` event and before the file is deleted leaves the file, and
+the next tick deletes it as already applied. Only `command_applied` ids count: a rejected file is moved, not replayed, and a crash
+between its `command_rejected` event and the move may write a second `command_rejected` event for the same `id`, which is
+accepted. The `id` is a ULID: its first character is `0` to `7`, because the 48-bit timestamp never exceeds
+`7ZZZZZZZZZ` (the daemon's `Ulid.isValid` applies the same rule).
 
 ```json
 {
@@ -185,7 +192,7 @@ command is recorded in its `command_applied` event, and a file whose `id` is alr
   "additionalProperties": false,
   "properties": {
     "schema":  { "const": "jchaos.command.v1" },
-    "id":      { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$" },
+    "id":      { "type": "string", "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$" },
     "ts":      { "type": "string", "format": "date-time" },
     "command": { "enum": ["pause", "resume", "cancel", "scan-now", "release-verify", "gc"] },
     "args":    { "type": "object" }

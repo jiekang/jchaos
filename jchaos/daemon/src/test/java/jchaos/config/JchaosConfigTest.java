@@ -68,9 +68,11 @@ class JchaosConfigTest {
         assertThat(c.shutdown().grace()).isEqualTo(Duration.ofMinutes(10));
         assertThat(c.bob().outagePause()).isEqualTo(Duration.ofMinutes(15));
         assertThat(c.retention().failedWorktree()).isEqualTo(Duration.ofDays(3));
+        assertThat(c.retention().jobLogs()).isEqualTo(Duration.ofDays(14));
         assertThat(c.network().name()).isEqualTo("jchaos-agents");
         assertThat(c.proxy().url()).isEqualTo("http://jchaos-proxy:3128");
-        assertThat(c.proxy().allowedHosts()).containsExactly("api.us-east.bob.ibm.com", "bugs.openjdk.org");
+        assertThat(c.proxy().allowedHosts()).containsExactly(
+                "*.us-east.bob.ibm.com", "api.us-east.bob.ibm.com", "login.ibm.com", "myibm.ibm.com", "bugs.openjdk.org");
         assertThat(c.repo().slug()).isEqualTo("jiekang/jchaos");
         assertThat(c.repo().baseBranch()).isEqualTo("master");
         assertThat(c.repo().releaseBranchPrefix()).isEqualTo("release/");
@@ -127,6 +129,7 @@ class JchaosConfigTest {
                 Map.entry("jchaos.retry.backoff", "1m,2m"),
                 Map.entry("jchaos.timeout.triage", "20m"),
                 Map.entry("jchaos.retention.failed-worktree", "1d"),
+                Map.entry("jchaos.retention.job-logs", "2d"),
                 Map.entry("jchaos.bob.max-cost.triage", "2.5"),
                 Map.entry("jchaos.repo.tag-prefix", "x-")));
 
@@ -136,6 +139,7 @@ class JchaosConfigTest {
         assertThat(c.retry().backoff()).containsExactly(Duration.ofMinutes(1), Duration.ofMinutes(2));
         assertThat(c.timeout().triage()).isEqualTo(Duration.ofMinutes(20));
         assertThat(c.retention().failedWorktree()).isEqualTo(Duration.ofDays(1));
+        assertThat(c.retention().jobLogs()).isEqualTo(Duration.ofDays(2));
         assertThat(c.bob().maxCost().triage()).isEqualTo(2.5);
         assertThat(c.repo().tagPrefix()).contains("x-");
     }
@@ -162,6 +166,7 @@ class JchaosConfigTest {
                 Map.entry("jchaos.limits.max-containers", "0"),
                 Map.entry("jchaos.limits.max-triage-containers", "5"),
                 Map.entry("jchaos.timeout.triage", "0s"),
+                Map.entry("jchaos.retention.job-logs", "0s"),
                 Map.entry("jchaos.repo.base-branch", "jchaos"),
                 Map.entry("jchaos.repo.slug", "not a slug"),
                 Map.entry("jchaos.repo.release-branch-prefix", "release"),
@@ -174,6 +179,7 @@ class JchaosConfigTest {
         assertThat(problems).anyMatch(s -> s.contains("jchaos.limits.max-containers must be at least 1"));
         assertThat(problems).anyMatch(s -> s.contains("max-triage-containers must not exceed"));
         assertThat(problems).anyMatch(s -> s.contains("jchaos.timeout.triage must be positive"));
+        assertThat(problems).anyMatch(s -> s.contains("jchaos.retention.job-logs must be positive"));
         assertThat(problems).anyMatch(s -> s.contains("jchaos.repo.base-branch must not be 'jchaos'"));
         assertThat(problems).anyMatch(s -> s.contains("jchaos.repo.slug"));
         assertThat(problems).anyMatch(s -> s.contains("jchaos.repo.release-branch-prefix"));

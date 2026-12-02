@@ -10,6 +10,7 @@ import java.time.Clock;
 import jchaos.config.JchaosConfig;
 import jchaos.config.JchaosConfigValidator;
 import jchaos.config.Mode;
+import jchaos.supervisor.ContainerSupervisor;
 import org.junit.jupiter.api.Test;
 
 /** The packaged application boots with its fixed settings and the defaults of architecture 10.1. */
@@ -24,6 +25,9 @@ class ApplicationBootTest {
 
     @Inject
     Scheduler scheduler;
+
+    @Inject
+    ContainerSupervisor supervisor;
 
     @Test
     void bootsInStageModeWithAValidConfiguration() {
@@ -46,5 +50,11 @@ class ApplicationBootTest {
     @Test
     void theClockIsInjectable() {
         assertThat(clock.instant()).isNotNull();
+    }
+
+    @Test
+    void theContainerSupervisorIsWired() {
+        // Injecting it makes the container build check every dependency: store, mirror, Podman client, intake, secrets.
+        assertThat(supervisor).isNotNull();
     }
 }

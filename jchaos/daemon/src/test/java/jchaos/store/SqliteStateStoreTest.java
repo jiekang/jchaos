@@ -390,6 +390,26 @@ class SqliteStateStoreTest {
         assertThat(store.openIntents()).isEmpty();
     }
 
+    @Test
+    void commandAppliedIsTrueOnlyForAnAppliedCommandId() {
+        String id = "01JABCDEF0123456789XYZ0123";
+        assertThat(store.commandApplied(id)).isFalse();
+
+        store.appendEvent(NewEvent.of(EventTypes.COMMAND_REJECTED).with("id", "01JREJECTED000000000000000").with("command", "cancel"));
+        store.appendEvent(NewEvent.of(EventTypes.STATUS_CHANGED).with("id", id));
+        assertThat(store.commandApplied(id)).isFalse();
+        assertThat(store.commandApplied("01JREJECTED000000000000000")).isFalse();
+
+        store.appendEvent(NewEvent.of(EventTypes.COMMAND_APPLIED).with("id", id).with("command", "pause"));
+        assertThat(store.commandApplied(id)).isTrue();
+        assertThat(store.commandApplied("01JABCDEF0123456789XYZ0124")).isFalse();
+        boolean seenByWriter = store.write(Durability.NORMAL, w -> w.commandApplied(id));
+        assertThat(seenByWriter).isTrue();
+        try (ReadOnlyState readOnly = ReadOnlyState.open(dir.resolve("state.db"))) {
+            assertThat(readOnly.commandApplied(id)).isTrue();
+        }
+    }
+
     // ---- sync state, stats
 
     @Test

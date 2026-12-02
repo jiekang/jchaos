@@ -15,16 +15,16 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
 
-    <!-- Quarkus: latest stable platform release (4.0.0.CR1 is a candidate, not stable). -->
+    <!-- Quarkus: latest 3.x release. 4.0.1 (major, stable) is a pending migration decision (PROGRESS 5.8). -->
     <quarkus.platform.group-id>io.quarkus.platform</quarkus.platform.group-id>
     <quarkus.platform.artifact-id>quarkus-bom</quarkus.platform.artifact-id>
-    <quarkus.platform.version>3.40.1.2</quarkus.platform.version>
+    <quarkus.platform.version>3.40.2</quarkus.platform.version>
 
     <!-- Plugins -->
     <compiler-plugin.version>3.16.0</compiler-plugin.version>
     <surefire-plugin.version>3.6.1</surefire-plugin.version>
     <resources-plugin.version>3.5.0</resources-plugin.version>
-    <build-helper-plugin.version>3.8.0</build-helper-plugin.version>
+    <build-helper-plugin.version>3.9.0</build-helper-plugin.version>
     <enforcer-plugin.version>3.7.0</enforcer-plugin.version>
 
     <!-- Dependencies that are not (or not reliably) managed by the Quarkus platform BOM. -->
@@ -33,7 +33,7 @@
     <json-schema-validator.version>3.0.9</json-schema-validator.version>
     <assertj.version>3.27.7</assertj.version>
     <wiremock.version>3.13.2</wiremock.version>
-    <awaitility.version>4.3.0</awaitility.version>
+    <awaitility.version>4.4.0</awaitility.version>
 
     <skipITs>true</skipITs>
   </properties>

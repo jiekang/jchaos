@@ -5,7 +5,7 @@
 ## 3.1 Process model
 
 * A single **Quarkus application** (`jchaosd`) running in JVM mode on a current LTS JDK (25 or newer, for virtual
-  threads), packaged as a Quarkus `fast-jar`. It is run as a systemd user service (`Restart=on-failure`) by an
+  threads), packaged as a Quarkus `fast-jar`. It is run as a systemd user service (`Restart=on-failure`, `SuccessExitStatus=143`) by an
   unprivileged account that runs **rootless Podman** (see [section 10.2](configuration-and-operations.md#102-deployment) and
   [section 11](security-model.md#11-security-model)). The daemon's own JDK is unrelated to the JDK 11 being maintained.
 * The six components of [section 3.2](#32-components) are CDI beans (`@ApplicationScoped`). The three clocks of the
@@ -59,7 +59,7 @@
 
 ## 3.3 Lifecycle and recovery
 
-1. **Startup** (`StartupEvent`): check that the JVM time zone is UTC (refuse to start otherwise, [section 10.2](configuration-and-operations.md#102-deployment)), acquire lock, open the database, run migrations, then run a *recovery pass* while the
+1. **Startup** (`StartupEvent`): check that the JVM time zone is UTC (refuse to start otherwise, [section 10.2](configuration-and-operations.md#102-deployment)), check the credentials, run the startup checks (git version, rootless Podman, the image and its Bob version label, the egress proxy and network; any failure refuses the start, [section 10.2](configuration-and-operations.md#102-deployment)), acquire lock, open the database, run migrations, then run a *recovery pass* while the
    Quarkus scheduler is still halted.
 2. **Recovery pass**: repairs local state, harvests finished work, requeues lost work, and reconciles interrupted
    GitHub operations, in the fixed order given in [section 3.4](#34-crash-and-reboot-recovery).
@@ -103,11 +103,11 @@ The steps run in this order, before the dispatcher and watcher start.
 
 | # | Step | Action |
 |---|------|--------|
-| 1 | **Repair git** | Remove stale `*.lock` files in `mirror.git`, run `git worktree prune` (never `git worktree remove`, and never git inside an agent-writable directory, [section 9.1](workspaces-and-git.md#91-trust-boundary-the-job-repository-belongs-to-the-agent)), and run `git fsck --connectivity-only` on the mirror. If the mirror is corrupt, move it aside and re-clone it from `origin` (`jiekang/jchaos`, including `master`, its `release/*` branches, and its release tags) and `openjdk/jdk`. It holds no unique data, since all pushed work is on GitHub. A release tag created locally but not yet pushed is recreated from the `intent` event by step 6. |
+| 1 | **Repair git** | Remove stale `*.lock` files in `mirror.git`, run `git worktree prune` (never `git worktree remove`, and never git inside an agent-writable directory, [section 9.1](workspaces-and-git.md#91-trust-boundary-the-job-repository-belongs-to-the-agent)), and run `git fsck --connectivity-only` on the mirror. If the mirror is corrupt, move it aside and re-clone it from `origin` (`jiekang/jchaos`, including `master`, its `release/*` branches, and its release tags) and `openjdk/jdk`. Any unpushed intake ref (`refs/jchaos/intake/<job_id>`) for a `SUCCEEDED`/`READY` author or fix job is restored by re-fetching from its retained `jobs/<job_id>/result.bundle` (kept for 14 days under `retention.job-logs`); if the bundle is missing or corrupt, the job is requeued (no attempt consumed). A release tag created locally but not yet pushed is recreated from the `intent` event by step 6. |
 | 2 | **Check SQLite** | Run `PRAGMA integrity_check` after the WAL has been replayed. If the database is unusable, move it aside and rebuild `candidates` from the `jchaos:v1` markers on `backport` issues ([section 4.2](state-model.md#42-one-issue-per-candidate)), best effort: `bug_id` and `upstream_commit` come from the marker, `title`, `security` (the `cpu-security` label), and `issue_number` from the issue, `status` from its `status:*` label, and `branch` and `pr_number` from the PR marker. The triage rationale, the prerequisites, the jobs (and so the attempt counts), and the `events` for the lost period are lost, and the daemon raises an alert. An operator may restore a backup from `$JCHAOS_HOME/backups/` instead. |
 | 3 | **Harvest results** | For each `RUNNING` job, check `jobs/<job_id>/result.json`. If it exists and passes schema validation (and the container exit is unknown or 0), process it as a normal completion (the daemon-side checks of [section 8.2](pull-request-lifecycle.md#82-opening-a-pr) still apply). |
 | 4 | **Reattach or requeue** | For each remaining `RUNNING` job, list containers by the `jchaos.job_id` label. If the container is alive (daemon-only crash), reattach and keep the timeout measured from `started_at`. Otherwise mark the job `LOST` and requeue it. If the host rebooted or an infra fault occurred, the requeue does **not** increment `attempt`, behaving like `INTERRUPTED`. In a daemon-only crash with a dead container that died from workload faults (e.g. OOM, crash), the attempt is incremented as `FAILED` ([section 7.5](agent-containers.md#75-container-failure-modes-and-crash-recovery-policies)). A job requeued by recovery this way gets a fresh worktree, as in step 5. |
-| 5 | **Reset job workspaces** | For each requeued job, delete `worktrees/<job_id>/`, `jobs/<job_id>/` and `intake/<job_id>.git/` by recorded path (without following symlinks), delete any local branch it created, and recreate the worktree from the current `master` tip (or from the PR branch tip for `fix` jobs, or from the recorded release branch at `base_sha` for `release` jobs). Containers and worktrees with no matching non-terminal job are removed. Worktrees of `FAILED` jobs within their `retention.failed-worktree` window are kept. |
+| 5 | **Reset job workspaces** | For each requeued job, delete `worktrees/<job_id>/`, `jobs/<job_id>/` and `intake/<job_id>.git/` by recorded path (without following symlinks), delete its `refs/jchaos/intake/<job_id>` ref in the mirror, delete any local branch it created, and recreate the worktree from the current `master` tip (or from the PR branch tip for `fix` jobs, or from the recorded release branch at `base_sha` for `release` jobs). Containers and worktrees with no matching non-terminal job are removed. Worktrees of `FAILED` jobs within their `retention.failed-worktree` window are kept, and so are the job directories of `SUCCEEDED` jobs within their `retention.job-logs` window (with their intake refs). The pass also lists `refs/jchaos/intake/*` in the mirror and deletes every ref whose job row is missing or whose job is not `SUCCEEDED` ([section 9](workspaces-and-git.md), WP6.1). |
 | 6 | **Reconcile GitHub** | For each candidate in a transitional state, compare SQLite with GitHub and complete the interrupted step. The cases are in the table below. |
 | 7 | **Release the dispatcher** | Create any missing labels ([section 4.3](state-model.md#43-label-vocabulary)), run the stale-PR janitor once ([section 8.4](pull-request-lifecycle.md#84-terminal-outcomes), production mode only), and only now resume the Quarkus scheduler, which starts the supervisor, watcher, and dispatcher ticks. The watcher's first cycle ignores the stored watermark and ETags (a full read), because a crash may have occurred between processing a change and committing the watermark. In stage mode, steps 3 and 6 skip every action that would push, open a PR, review, merge, or tag ([section 3.5.4](#354-restrictions-in-stage-mode)), and those items wait until the daemon runs in production mode. |
 
@@ -115,7 +115,7 @@ The steps run in this order, before the dispatcher and watcher start.
 
 | SQLite shows | GitHub shows | Recovery action |
 |--------------|--------------|-----------------|
-| `AUTHORING` with a `READY` result, no `branch` | No `backport/*` branch | Run the pre-push checks of [section 8.2](pull-request-lifecycle.md#82-opening-a-pr) and push. |
+| `AUTHORING` with a `READY` result, no `branch` | No `backport/*` branch | Run the pre-push checks of [section 8.2](pull-request-lifecycle.md#82-opening-a-pr) and push. If the mirror was re-cloned and `refs/jchaos/intake/<job_id>` is missing, re-fetch it from `jobs/<job_id>/result.bundle`; if missing or corrupt, requeue the author job (no attempt consumed). |
 | `AUTHORING` with a `READY` result | Branch exists, no PR | Verify the branch head equals `head_sha`, then open the PR and record `pr_number`. |
 | `AUTHORING` with a `READY` result | Branch and PR exist | Record `branch` and `pr_number`, set `status:pr-open`, and skip creation. |
 | Branch exists but head differs from the recorded `head_sha` | Any | Treat the remote branch as stale. Do not force-push. Requeue the author job (no attempt consumed) and let it use a fresh branch suffix. |
@@ -154,8 +154,9 @@ The steps run in this order, before the dispatcher and watcher start.
   keeping 7 copies in `$JCHAOS_HOME/backups/`.
   A restored backup is reconciled by step 6 like any other stale state.
 * **Boot ordering.** The unit starts `After=network-online.target time-sync.target`, and the daemon's startup `doctor`
-  check ([section 10.2](configuration-and-operations.md#102-deployment)) blocks dispatching until rootless Podman is working and the clock is
-  synchronised.
+  checks ([section 10.2](configuration-and-operations.md#102-deployment)) refuse the start until rootless Podman is working,
+  the image is present and the egress proxy and network pass. `Restart=on-failure` then retries the start. The clock is
+  checked from WP3.1 on.
 
 ## 3.5 Operating modes
 

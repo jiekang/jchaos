@@ -73,6 +73,7 @@ public final class JchaosConfigValidator {
         positive(config.shutdown().grace(), "jchaos.shutdown.grace", p);
         bob(config.bob(), p);
         positive(config.retention().failedWorktree(), "jchaos.retention.failed-worktree", p);
+        positive(config.retention().jobLogs(), "jchaos.retention.job-logs", p);
         match(config.network().name(), NETWORK_NAME, "jchaos.network.name", p);
         proxy(config.proxy(), p);
         repo(config.repo(), p);

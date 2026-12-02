@@ -1,4 +1,6 @@
 /**
- * The container supervisor: failure classification, attempt accounting, result harvesting (architecture 7.5). Implemented in phase 3.
+ * The container supervisor: launching job containers, failure classification, attempt accounting and result
+ * harvesting (architecture 7.5). {@link jchaos.supervisor.ContainerSupervisor#tick} is not scheduled yet: the dispatcher
+ * of phase 3 owns the loop.
  */
 package jchaos.supervisor;

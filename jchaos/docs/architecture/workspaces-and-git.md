@@ -46,6 +46,8 @@ $JCHAOS_HOME/
   branch nor the tag is ever updated, moved, re-created, or deleted by the daemon. If the tag name already exists on
   `origin` pointing at a different commit, the daemon raises an alert and does nothing.
 * Worktrees are deleted after a job reaches a terminal state, except failed jobs which keep their worktree and logs for `retention.failed-worktree` (default 3 days) for diagnosis. The daemon deletes `worktrees/<job_id>/` itself, at the path it recorded when it created it, without following symbolic links, and then runs `git worktree prune` on the mirror.
+* **Job directories.** `jobs/<job_id>/` is kept for a `SUCCEEDED` job for `retention.job-logs` (default 14 days), counted from `finished_at`, and then deleted by the supervisor's retention sweep. The worktree and intake repository of a succeeded job are removed at once. A job that is retried (a failed attempt with attempts left, `LOST` or `INTERRUPTED`, or a Bob outage) loses its job directory: the next launch starts with an empty one, so only the last attempt's logs exist. The `events` keep the reasons of the earlier attempts (`failure_reason`, `exit_code`, up to 5 rejection errors). A job that ends `FAILED` keeps worktree, intake repository and job directory for `retention.failed-worktree`.
+* **Intake refs.** `refs/jchaos/intake/<job_id>` in `mirror.git` ([section 9.1](#91-trust-boundary-the-job-repository-belongs-to-the-agent) rule 2) exists only for a `SUCCEEDED` `author` or `fix` job, and it is the only anchor of the harvested commits between the harvest and the push (the push takes the commit from the mirror, and so does the re-push of the recovery pass); once the branch is pushed and fetched, `refs/remotes/origin/<branch>` is the source of truth. The ref is deleted **with the job directory**: the retention sweep deletes it before it deletes `jobs/<job_id>/` (after `retention.job-logs`), the disk guard deletes it whenever it prunes a job directory early, and a retry (`LOST` or `INTERRUPTED` requeue) or the failed-job sweep deletes the stale ref of an earlier, interrupted reap. So the ref and the `result.bundle` copy expire together. The push step (WP4.5) may delete the ref earlier, after a verified push, but does not have to. The recovery pass also deletes every intake ref whose job row is missing or whose job is not `SUCCEEDED` (WP6.1).
 * **Git identity.** Every commit made by an agent or by the daemon uses `jchaos <jchaos@users.noreply.github.com>`.
   The agent gets it through `git -c user.name=... -c user.email=...` on its commands when git has no identity, and the
   daemon sets it through `GIT_AUTHOR_*` and `GIT_COMMITTER_*` environment variables for its own commits and tags.
@@ -53,13 +55,22 @@ $JCHAOS_HOME/
   `mirror.git`. The mirror is mounted read-only apart from the worktree's own admin directory, which therefore belongs
   to the agent (see below). Reference clones, whose `.git` directory lies entirely inside the job's own directory and
   whose objects come from the read-only mirror through alternates, are the fallback if this mount layout does not work.
-  A reference clone needs a mirror that never prunes objects (the daemon runs no `git gc --prune`).
+  A reference clone needs a mirror that is never pruned while a workspace can still use it: the daemon runs no automatic `gc`
+  (`gc.auto=0` on every command) and prunes only as the last step of the disk guard (below).
 * The `jchaos` branch is fetched into the mirror like any other `origin` head, but no worktree is created from it. The
   daemon, image, skills, and release script are built and deployed from it by a human operator ([section 10.2](configuration-and-operations.md#102-deployment)).
 * After a crash or reboot the recovery pass repairs the mirror (stale locks, `git worktree prune`, `git fsck`, re-clone if corrupt)
   and recreates the worktrees of requeued jobs from scratch ([section 3.4.3](daemon-design.md#343-recovery-pass)).
 * Disk guard: if free space falls below `limits.min-free-gb` (default 40) the Dispatcher stops starting jobs and the daemon
-  garbage-collects the oldest finished worktrees and prunes ccache to its size cap.
+  garbage-collects the oldest finished worktrees and job directories of terminal jobs and prunes ccache to its size cap.
+  Job directories of `SUCCEEDED` jobs go first, then those of `FAILED` jobs. The guard acts regardless of
+  `retention.job-logs` and `retention.failed-worktree`. A worktree it removes takes the intake repository of the job with
+  it, and a job directory it removes takes the intake ref with it (see "Intake refs" above).
+  **Mirror gc.** Deleting an intake ref only unanchors its objects. The daemon never prunes the mirror on its own; the
+  last step of the disk guard and of `jchaosctl gc`, after the workspaces and job directories were pruned, runs
+  `git gc --prune=30.days.ago` on `mirror.git` under the mirror lock, and only while no job is `RUNNING`. The 30 days are
+  longer than `retention.job-logs` (14 days) and `retention.failed-worktree` (3 days), so no workspace, intake
+  repository or recovery re-push loses an object it still needs (WP6.3).
 
 ## 9.1 Trust boundary: the job repository belongs to the agent
 
@@ -93,7 +104,8 @@ that an agent cannot push or modify issues would not hold. The rules below close
    * only after these checks does the daemon fetch the commits from the intake repository into `mirror.git`, under the
      mirror lock, and the Gateway pushes them from there.
 
-   The intake repository is deleted with the job, and kept with a failed job for `retention.failed-worktree`.
+   The intake repository is deleted with the job, and kept with a failed job for `retention.failed-worktree`. The ref
+   that the fetch creates in the mirror is deleted later, with the job directory (see "Intake refs" in section 9).
    `triage`, `review`, and `release` jobs have no git harvest: the daemon reads only `result.json` (or `release.log`)
    and the exit code. The `release` container has no network and no secret, so there is nothing to harvest from it.
 3. **Hardened git for every daemon-side call.** All `git` processes of the daemon are built by one factory in the
@@ -112,3 +124,36 @@ that an agent cannot push or modify issues would not hold. The rules below close
 
 The worst a hostile agent can then do through git is deliver a bundle that fails these checks, which is a failed
 attempt that consumes one of the job's attempts, or spoil its own worktree.
+
+## 9.2 Implementation decisions and deviations (WP2.1)
+
+The text above describes the original design. The implementation (`jchaos.git.GitMirrorManager`) differs in the points
+below; where this section and the text above disagree, this section is current.
+
+1. **Workspaces are reference clones, not git worktrees** (decision of the project owner, after an experiment with rootless
+   Podman showed that a real worktree cannot write objects when `mirror.git` is read-only). `worktrees/<job_id>/` is a
+   repository of its own whose `objects/info/alternates` names `mirror.git/objects`, checked out detached at the base
+   commit. The container gets `worktrees/<job_id>/` read-write at `/workspace` and `mirror.git/objects` **read-only at the
+   same absolute path** (so the alternates entry resolves). No `mirror.git/worktrees/` directory exists, so no
+   agent-writable file lives in the mirror. The "fallback" paragraph above is therefore the primary design, and
+   `git worktree add/prune` is not used for workspaces (`repair` still runs `git worktree prune` to tidy a mirror of an older layout).
+2. **`GitCommand.forFreshWorkspace(home, jobId)` is a narrow exception to rule 1 of §9.1.** The daemon runs one
+   `git checkout --detach --force <sha>` inside the new workspace, and only at provisioning: after any leftover directory
+   was deleted and the repository was created by the daemon itself, and before the container starts. No agent has had
+   write access to it at that point.
+3. **Upstream fetch is limited to `master`:** `+refs/heads/master:refs/remotes/upstream-jdk/master`, without tags.
+   The thousands of `pr/*` branches of `openjdk/jdk` are never fetched.
+4. **`checkCleanMerge` uses `git merge-tree --write-tree`**, not a scratch worktree. A conflict exits 1 with nothing on
+   stderr (`--no-messages`); a bad object also exits 1 but with text on stderr, so exit 1 with non-blank stderr is an error.
+5. **Origin refs.** Heads go to `refs/remotes/origin/*` (pruned). Tags are fetched to `refs/tags/*` without `+` and without
+   prune. If origin moves a tag, `fetchOrigin` fails with `ProcessException` instead of overwriting a release tag.
+6. **Intake refs are deleted with the job directory** (WP2.1 left this open; decided in D8, 2026-12-02). The code is
+   `IntakeRepository.deleteMirrorRef(jobId)` (`git update-ref -d` under the mirror lock, idempotent), called by the
+   supervisor's sweeps and requeue (`MirrorManager` is unchanged). Removing a ref frees no disk until the `git gc` of the
+   disk guard (WP6.3) runs. Still to do: the push step (WP4.5) may delete the ref after a verified push, the disk guard and
+   `jchaosctl gc` (WP6.3) delete it with the job directory and run the mirror gc, and the recovery pass (WP6.1) deletes
+   orphan refs.
+7. **Intake checks** also reject symbolic links (mode `120000`), submodules (mode `160000`), any `.git` path component and
+   any `.github` path component. `IntakeRepository` requires a full 40-hex commit id. The bundle limit is the constant 64 MiB.
+8. **`DefaultProcessRunner`** ignores relative and empty `PATH` entries when it resolves an executable, and on a timeout it
+   kills the parent first and then a descendant set listed beforehand.

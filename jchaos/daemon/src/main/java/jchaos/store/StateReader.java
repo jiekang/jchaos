@@ -79,6 +79,12 @@ public interface StateReader {
      */
     List<Event> openIntents();
 
+    /**
+     * Whether a {@code command_applied} event carries {@code commandId} in its {@code id} detail field: the idempotency
+     * check of architecture 14.4. Only applied commands count, not rejected ones.
+     */
+    boolean commandApplied(String commandId);
+
     // ---- sync state and statistics
 
     Optional<String> syncState(String key);

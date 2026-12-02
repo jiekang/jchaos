@@ -246,6 +246,22 @@ class DefaultProcessRunnerTest {
     }
 
     @Test
+    void relativeAndEmptyPathEntriesAreIgnored() {
+        fakes.respond("git", 0, "ok", "");
+        Path relative = Path.of("").toAbsolutePath().relativize(fakes.bin());
+        ProcessSpec onlyRelative = ProcessSpec.of(TIMEOUT, "git", "--version").withEnv("PATH", relative.toString());
+        ProcessSpec emptyEntry = ProcessSpec.of(TIMEOUT, "git", "--version").withEnv("PATH", ":");
+
+        assertThatThrownBy(() -> runner.run(onlyRelative)).isInstanceOf(ProcessException.class);
+        assertThatThrownBy(() -> runner.run(emptyEntry)).isInstanceOf(ProcessException.class);
+        // An absolute entry after a relative one is still used.
+        assertThat(runner.run(ProcessSpec.of(TIMEOUT, "git", "--version")
+                        .withEnv("PATH", relative + ":" + fakes.bin()))
+                .stdout())
+                .isEqualTo("ok");
+    }
+
+    @Test
     void recordsEveryCallInOrder() {
         fakes.respond("podman", 0, "", "");
 

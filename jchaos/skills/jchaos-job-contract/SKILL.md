@@ -26,8 +26,9 @@ through files. Activate this skill first, then follow the skill named for your j
 | `~/.bob/skills` | read-only | These skills (a symlink to `/opt/jchaos/skills`). |
 
 Only `BOB_API_KEY` is in your environment. The network allows HTTPS to the Bob endpoint and to `bugs.openjdk.org`
-only. There is no GitHub access and no git credentials. The `/workspace/.git` file points into a shared mirror that is
-read-only except for this worktree's own admin directory.
+only. There is no GitHub access and no git credentials. `/workspace` is a complete git repository of its own (a
+reference clone): its object store borrows from a shared mirror that is mounted read-only, and everything you write
+goes into `/workspace/.git`.
 
 The job runs fully autonomously. There is no human to ask, and no outcome means "wait for a person". Decide, and
 report your decision honestly in `summary`.

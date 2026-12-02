@@ -89,8 +89,12 @@ timeout.
   * Agent image: first place the Bob Shell install in `jchaos/bobshell/`, then
     `podman build -f jchaos/docker/Dockerfile.agent -t jchaos-agent:<version> jchaos/`. The build fails clearly when
     `jchaos/bobshell/` is missing, and `<version>` includes the Bob Shell version ([section 7.1](architecture/agent-containers.md#71-image)).
-* **Dependency hygiene.** `mvn dependency:tree` and an OWASP-style vulnerability scan are part of the build checklist
-  before each deployment. A lockfile equivalent is the pinned BOM plus explicit versions.
+* **Dependency hygiene.** `mvn dependency:tree` is part of the build checklist. A lockfile equivalent is the pinned BOM
+  plus explicit versions plus the enforcer `dependencyConvergence` rule. The vulnerability scan is a gate step, not part
+  of the build (the build stays offline): after `verify`, run `jchaos/scripts/scan-deps.sh` (Trivy over
+  `target/quarkus-app`; it exits 1 on a HIGH or CRITICAL finding). Trivy is the accepted equivalent of the Mend scan that
+  the security rules name. Handling: CRITICAL fixed or mitigated within 24 hours, HIGH within 30 days, MEDIUM at the next
+  release cycle (90 days), each recorded in `PROGRESS.md` with a due date.
 
 ---
 
@@ -105,7 +109,7 @@ Runs inside the container as UID 1001, in `/workspace`. In order:
    `BOB_API_KEY` is empty.
 2. Create `~/.bob/skills` as a symlink to `/opt/jchaos/skills` (`HOME=/home/agent` is a tmpfs).
 3. Select `/opt/jchaos/prompts/${JOB_KIND}.md` and fail if it does not exist.
-4. Run `bob run --mode agent --trust --accept-license --format stream-json --max-turns "$BOB_MAX_TURNS" --max-cost "$BOB_MAX_COST" < /opt/jchaos/prompts/${JOB_KIND}.md > /job/bob.jsonl`, with stderr to `/job/agent.log`.
+4. Run `bob run --mode agent --trust --accept-license --format stream-json --max-turns "$BOB_MAX_TURNS" --max-cost "$BOB_MAX_COST" < /opt/jchaos/prompts/${JOB_KIND}.md > /job/bob.jsonl`, with stderr appended to `/job/agent.log` and also copied to the container's stderr (the supervisor classifies Bob's authentication and outage errors from it, which Bob prints only on stderr).
 5. Exit with Bob's exit code. The entrypoint writes no `result.json`. Only the agent does, and the daemon validates it.
 
 The entrypoint never prints the key and never passes it on a command line (the key is read by Bob from `BOB_API_KEY`).
@@ -130,11 +134,12 @@ CI run both pass ([section 5.4](architecture/jobs-and-scheduling.md#54-release-a
 ### 13.3.4 Daemon-side launch
 
 `jchaos.podman` assembles the `podman run` arguments exactly as listed in
-[section 7.2](architecture/agent-containers.md#72-container-contract): mounts, `--userns=keep-id`, `--read-only`,
+[section 7.2](architecture/agent-containers.md#72-container-contract): mounts (each with the `z` option), `--userns=keep-id:uid=1001,gid=1001`, `--read-only`,
 tmpfs, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, limits, labels, `--network <network.name>` (`--network none` for `release`, which also gets no `HTTPS_PROXY`), the non-secret `HTTPS_PROXY` / `https_proxy` (= `proxy.url`), and a single secret environment variable
 (`BOB_API_KEY`, passed with `--env BOB_API_KEY` so that the value comes from the daemon's environment and is not on the
-command line or in `podman inspect` output). `release` containers receive no secret. The supervisor writes `job.json`
-into `jobs/<job_id>/` before launch (validated against `job.schema.json`, with `upstream_commit` taken from the candidate row,
+command line). **It is visible in `podman inspect` output** (`Config.Env`), so the client removes it from the JSON it saves
+as `inspect.json` and masks it in saved logs (see [section 7.2.1](architecture/agent-containers.md#721-implementation-notes-and-deviations-wp22-jchaospodmanclipodmanclient)). `release` containers receive no secret. The supervisor writes `job.json`
+into `jobs/<job_id>/` before launch (validated against `job.schema.json`; `base_sha` is the commit the workspace was created at, see [section 7.5.4](architecture/agent-containers.md#754-implementation-notes-and-deviations-wp24-and-wp25-jchaossupervisor), with `upstream_commit` taken from the candidate row,
 `test_targets` taken from the latest `author` or `fix` result for a `review`, and `ci_retriggers_left` for a `fix`)
 and reads `result.json` from the same directory after exit. A `review` container runs a ccache build, so it uses the same
 CPU, memory, and `/ccache` limits as `author`.
@@ -347,7 +352,7 @@ flowchart LR
 | WP | Deliverable | Owns | Read | Needs | Size |
 |----|-------------|------|------|-------|------|
 | 2.1 | `MirrorManager`: bare mirror, ref namespaces, mirror lock, `--no-tags` for upstream, worktree provisioning (`master` tip, PR branch, detached release branch), worktree deletion by recorded path without following symlinks (**never** `git worktree remove`) and retention, repair functions (stale locks, prune, fsck, re-clone) for the recovery pass, disk guard primitive. **All git invocations go through `GitCommand` (WP2.7)**. Tested against local bare repositories | `git/` (except `ProcessRunner`, `GitCommand`, `Intake*`) | 9, 9.1, 5.1.1, 3.4.3 step 1 | 1.4, 2.7 | M |
-| 2.2 | `PodmanClient`: exact `podman run` argument assembly (golden tests of the argument list for every kind, the secret passed as `--env BOB_API_KEY`, `release` with no secret), inspect, kill, rm, list by label, network and proxy check used by `doctor`. Hardening of the `release` path: validate the `JOBS` value as `^[0-9]+$` before it reaches `release.sh`, and kill the parent process first (or the whole process group) on timeout so a child cannot outlive it, and ignore relative `PATH` entries when resolving executables | `podman/` | 7.2, 13.3.4 | 1.4 | M |
+| 2.2 | `PodmanClient`: exact `podman run` argument assembly (golden tests of the argument list for every kind, the secret passed as `--env BOB_API_KEY`, `release` with no secret), inspect, kill, rm, list by label, network and proxy check used by `doctor`, with the `DoctorCheck` beans for Podman, the image and its `jchaos.bob-version` label, and the egress proxy and network, which `jchaosctl doctor` lists and the daemon runs at startup (a failure refuses the start, [10.2](architecture/configuration-and-operations.md#102-deployment)). Hardening of the `release` path: validate the `JOBS` value as `^[0-9]+$` before it reaches `release.sh`, and kill the parent process first (or the whole process group) on timeout so a child cannot outlive it, and ignore relative `PATH` entries when resolving executables | `podman/` | 7.2, 13.3.4 | 1.4 | M |
 | 2.3 | **Stub agent image**: `Dockerfile.stub` (test only), stub `bob` that replays canned `bob.jsonl` and `result.json` per scenario, finished `agent-entrypoint.sh` (which also creates `/job/result.bundle` with `git bundle create <base_sha>..HEAD` for author and fix jobs), prompt templates `jchaos/docker/prompts/<kind>.md` | `jchaos/scripts/agent-entrypoint.sh`, `jchaos/docker/` | 13.3.1, 13.3.2, 7.1 | 0.3 | M |
 | 2.4 | `BobOutcomeClassifier` and failure classification: the 7.5.1 table as a pure function of exit code, `OOMKilled`, `result.json` state, and the last events of `bob.jsonl`, with fixture files per case | `supervisor/classify/` | 7.5.1, 7.5.2, 5.3 rule 5 | 1.2, 1.5 | S |
 | 2.5 | `ContainerSupervisor`: tick, `job.json` writer, launch, lease renewal, timeout kill, log and inspect capture, result harvest through the intake repository (`result.bundle` is fetched, verified and fetched into the mirror, a missing or invalid bundle is `INVALID_RESULT`), attempt accounting, `not_before` backoff, `bob.outage-pause`, teardown. Hardening of the untrusted `/job` files: result schema bounds (string lengths, array sizes), the `log` file-name pattern, a byte-based size check before reading, and opening files with `NOFOLLOW` | `supervisor/` | 7.5, 5.3, 9.1, 13.3.4, 3.4.5 | 1.3, 1.5, 2.1, 2.2, 2.4, 2.7 | L |
@@ -364,7 +369,7 @@ flowchart LR
 
 | WP | Deliverable | Owns | Read | Needs | Size |
 |----|-------------|------|------|-------|------|
-| 3.1 | `GitHubGateway` core: REST client (timeouts, ETag, rate limits, `Retry-After`), reads, **ledger writes** (issues, comments, labels, label bootstrap), 5 second pacing, ref allowlist (with strict validation of `repo.slug`, the base branch, and branch prefixes, and `git check-ref-format` on every ref), **stage-mode refusal** with `stage_blocked` events, token passing to git through `GIT_CONFIG_*`. Log hardening: redact exception messages and MDC values, and add the base64 and URL-encoded forms of each token to the masked values. WireMock tests | `github/` | 3.2, 4.3, 4.4, 11, 3.5.4 | 1.2, 1.3 | L |
+| 3.1 | `GitHubGateway` core: REST client (timeouts, ETag, rate limits, `Retry-After`), reads, **ledger writes** (issues, comments, labels, label bootstrap), 5 second pacing, ref allowlist (with strict validation of `repo.slug`, the base branch, and branch prefixes, and `git check-ref-format` on every ref), **stage-mode refusal** with `stage_blocked` events, token passing to git through `GIT_CONFIG_*`. The operations that read the token scopes (`X-OAuth-Scopes`) and the server time (`Date`), with the `token scopes` and `clock skew` `DoctorCheck` beans, run by `doctor` and at startup ([10.2](architecture/configuration-and-operations.md#102-deployment)), and the clock gate of [3.4](architecture/daemon-design.md#34-crash-and-reboot-recovery). Log hardening: redact exception messages and MDC values, and add the base64 and URL-encoded forms of each token to the masked values. WireMock tests | `github/` | 3.2, 4.3, 4.4, 11, 3.5.4 | 1.2, 1.3 | L |
 | 3.2 | `DailyScheduler` and ingest: fetch, enumerate (first-parent, `scan.since`, non-ancestor fallback), bug-id parse, candidate creation, T1 trigger input, catch-up after 24 h, `duplicate_bug_commit`. Tested against a fixture repository | `scan/` | 6, 5.1.1, 14.2 | 1.3, 2.1 | M |
 | 3.3 | `Dispatcher` rules 1 to 6 as pure functions plus the loop, priority order, triage slot limit, pause (`PAUSE`, label, command), command-file consumer and all `jchaosctl` write commands except `release-verify` | `dispatch/`, `cli/` write commands, `ops/Commands*` | 5.3, 3.3, 14.4, 10.2 | 1.3, 2.5 | M |
 | 3.4 | `LedgerWatcher`: watch cycle with watermark and ETags, T1 evaluation, revert of system label edits, control-issue pause, heartbeat, stage-only restrictions | `watch/` | 4.4, 5.2, 3.5, 4.3 | 1.3, 3.1 | M |
@@ -385,7 +390,7 @@ flowchart LR
 | 4.2 | Prerequisite graph: reporting, verification and `git log --grep` fallback, blocking, promotion, cascade, auto-discovery, depth, cycles, `prerequisite_epoch` | `watch/prereq/` | 5.3.1, 14.1 | 1.3, 2.1 | M |
 | 4.3 | Triggers T2, T4, T5, T7, T8, T11, T12, T14 as pure functions, the candidate state machine of 8.1 (every edge a test), stage-to-production promotion of `staged` candidates | `watch/triggers/`, `watch/StateMachine` | 5.2, 8.1, 3.5.3 | 3.4, 4.2 | M |
 | 4.4 | CI tracking and **Merge Gate**: `ci_runs`, run lookup by `head_sha` and `event=push`, G1 to G5, carry-over rules for sync commits, retrigger accounting (`CI_UNRELATED`, T14 timers `ci.start-timeout` and `ci.timeout`), failure-log capture | `gate/` | 8.3, 5.2, 14.1 | 4.1, 4.3 | L |
-| 4.5 | Result processing: author `READY` (path checks run on the intake repository, no `.github/`, push from the mirror, open PR, labels), review posting, fix handling, `CANNOT_BACKPORT` paths, fix and stale ceilings, terminal outcomes and issue closing, the janitor | `pr/` | 8.2, 8.4, 7.3, 14.3 | 4.1, 4.3 | L |
+| 4.5 | Result processing: author `READY` (path checks run on the intake repository, no `.github/`, push from the mirror, open PR, labels; after a verified push it **may** delete `refs/jchaos/intake/<job_id>` with `IntakeRepository.deleteMirrorRef`, otherwise the supervisor sweep does after `retention.job-logs`), review posting, fix handling, `CANNOT_BACKPORT` paths, fix and stale ceilings, terminal outcomes and issue closing, the janitor | `pr/` | 8.2, 8.4, 7.3, 14.3 | 4.1, 4.3 | L |
 | 4.6 | Merge train: one PR at a time, queue order (version-bump first, `cpu-security`, oldest), `update-branch`, conflict to `fix`, squash merge, `merge_commit`, prerequisite promotion after merge | `gate/train/` | 8.3 | 4.4, 4.5 | M |
 | 4.7 | Production integration: the e2e scenarios of the phase 4 acceptance text (merged, `REQUEST_CHANGES`, `CANNOT_BACKPORT`, prerequisites, flaky CI, CI never started, cycle and depth) | `src/e2e/prod/` | 13.5 phase 4 | 4.1 to 4.6 | M |
 
@@ -411,9 +416,9 @@ flowchart LR
 
 | WP | Deliverable | Owns | Read | Needs | Size |
 |----|-------------|------|------|-------|------|
-| 6.1 | Recovery pass steps 1 to 5 and 7, `boot_id` detection, SQLite integrity check and rebuild from markers, job lease rules | `recovery/` | 3.4.2, 3.4.3, 3.4.5 | phases 2 to 5 | L |
-| 6.2 | GitHub reconciliation: **one test per row** of the 3.4.4 table, each seeded in SQLite and in WireMock, stage-mode skipping of restricted rows | `recovery/reconcile/` | 3.4.4, 3.5.4 | 6.1 | L |
-| 6.3 | Graceful shutdown with `INTERRUPTED` requeue, daily backups (7 kept), disk guard collection, `jchaosctl gc` | `ops/`, `recovery/` | 3.3, 3.4.5, 9 | 6.1 | M |
+| 6.1 | Recovery pass steps 1 to 5 and 7, `boot_id` detection, SQLite integrity check and rebuild from markers, job lease rules, restoration of unpushed intake refs from `result.bundle` if the mirror was re-cloned, and the sweep of orphan intake refs (every `refs/jchaos/intake/*` whose job row is missing or whose job is not `SUCCEEDED` is deleted; needs a listing method on `IntakeRepository`, D8) | `recovery/` | 3.4.2, 3.4.3, 3.4.5 | phases 2 to 5 | L |
+| 6.2 | GitHub reconciliation: **one test per row** of the 3.4.4 table, each seeded in SQLite and in WireMock (including pushing from re-fetched `result.bundle` after mirror re-clone, and requeuing if bundle missing/corrupt), stage-mode skipping of restricted rows | `recovery/reconcile/` | 3.4.4, 3.5.4 | 6.1 | L |
+| 6.3 | Graceful shutdown with `INTERRUPTED` requeue, daily backups (7 kept), disk guard collection (finished worktrees, then job directories of `SUCCEEDED` and `FAILED` jobs regardless of `retention.*`, oldest first, then ccache; a job directory removed by the guard takes its intake ref with it, and the last step is `git gc --prune=30.days.ago` on the mirror under the mirror lock while no job is `RUNNING`), `jchaosctl gc` | `ops/`, `recovery/` | 3.3, 3.4.5, 9 | 6.1 | M |
 | 6.4 | Kill-and-restart test: random-point `SIGKILL` during an e2e run, assert no duplicate GitHub object and the same final state as an uninterrupted run | `src/e2e/jchaos/` | 13.5 phase 6 | 6.1 to 6.3, 4.7, 5.5 | M |
 
 ---
@@ -425,9 +430,9 @@ flowchart LR
 | WP | Deliverable | Needs |
 |----|-------------|-------|
 | 7.1 | `jchaos/docker/Dockerfile.agent` from a UBI minimal base on `registry.redhat.io`, non-root UID 1001, read-only root, Boot JDK 11, `jtreg`, `ccache`, Python, Git, Bob Shell from `jchaos/bobshell/`, clear failure when it is missing, version label and tag | `jchaos/bobshell/`, registry login |
-| 7.2 | Egress proxy: operator runbook and reference configuration, the answer to "how does an internal rootless network reach the proxy", and the `doctor` and startup checks verified against it. Closes the proxy items of [`plan.md`](plan.md) section 1 | 7.1, 2.2 |
-| 7.3 | Capture real Bob signatures (invalid key, outage, `--max-turns`, `--max-cost`) and replace the fixtures of WP2.4. Confirm `HTTPS_PROXY` handling and the cost unit | Bob key, 7.1 |
-| 7.4 | Skill validation: run each kind by hand in the image on prepared fixtures (varied recent `openjdk/jdk` commits) and fix the skills and prompts until each gives a schema-valid `result.json`. Measure cold and warm ccache review, the `limits.pids` value, and the triage worktree cost | 7.1, 7.3 |
+| 7.2 | Egress proxy and systemd deployment: operator runbook, reference proxy configuration, reference systemd user unit `jchaos/systemd/jchaosd.service` (`SuccessExitStatus=143`, `RestartSec=10s`, `StartLimitIntervalSec=300s`, `StartLimitBurst=5`, `UMask=0077`), the answer to "how does an internal rootless network reach the proxy", and the `doctor` and startup checks verified against it. Closes the proxy items of [`plan.md`](plan.md) section 1 | 7.1, 2.2 |
+| 7.3 | Capture real Bob signatures (invalid key, outage, `--max-turns`, `--max-cost`: the stream, the stderr and the exit code of each) and replace the fixtures of WP2.4, which follow the Bob Shell 2.1.0 source ([7.2.2](architecture/agent-containers.md#722-implementation-notes-and-deviations-wp23-stub-image-entrypoint-prompts)). Confirm `HTTPS_PROXY` handling (no connection around the proxy), the hosts that `bob run` needs with an API key (trim or confirm `proxy.allowed-hosts`), that a symlinked `~/.bob/skills` is followed, and the cost unit | Bob key, 7.1 |
+| 7.4 | Skill validation: run each kind by hand in the image on prepared fixtures (varied recent `openjdk/jdk` commits) and fix the skills and prompts until each gives a schema-valid `result.json`. Skills are baked into the image ([7.1](architecture/agent-containers.md#71-image)), so each fix is an image rebuild with a new tag. Measure cold and warm ccache review, the `limits.pids` value, and the triage worktree cost | 7.1, 7.3 |
 
 ---
 
@@ -459,7 +464,7 @@ A phase is done only when **all** of these hold, and the orchestrator records th
 | Acceptance | Every acceptance criterion of the phase in [13.6](#136-implementation-phases-and-work-package-catalogue) has a named test that passed. The handoff names it |
 | Tables | Each table the phase owns has one test per row (triggers, dispatch rules, failure classes, reconciliation cases, command schema, event types) |
 | Conformance review | An `explore` reviewer read the phase's architecture sections and the merged code, and its findings are fixed or accepted in writing |
-| Security review | An `explore` reviewer checked: no secret in logs, events, fixtures, or command lines; ref allowlist and stage refusal covered by tests; dependency versions and scan result recorded (a dependency vulnerability scan runs, a lock or enforcer check pins versions, and unused dependencies such as the REST client are dropped until used); the daemon runs no git in an agent-writable directory; no listener |
+| Security review | An `explore` reviewer checked: no secret in logs, events, fixtures, or command lines; ref allowlist and stage refusal covered by tests; dependency versions and scan result recorded (`jchaos/scripts/scan-deps.sh` ran and its result, tool version and database dates are recorded; the enforcer check pins versions; and unused dependencies such as the REST client are dropped until used); the daemon runs no git in an agent-writable directory; no listener |
 | Docs | Deviations are folded into the architecture documents (with operator approval) or reverted. [`plan.md`](plan.md) lists only what is still open |
 | Earlier phases | The tests of earlier phases still pass |
 
@@ -470,7 +475,7 @@ A phase is done only when **all** of these hold, and the orchestrator records th
 Run by the operator with a real `BOB_API_KEY` and a real `GITHUB_API_KEY` (fine-grained, scoped to
 `jiekang/jchaos` only), `jchaos.mode=stage`, and a small `scan.since` (for example 3 days) so the first scan is small.
 
-1. `jchaosctl doctor` passes: Podman, image, sizing, disk, token scopes, clock.
+1. `jchaosctl doctor` passes: Podman, image, sizing, disk, token scopes, clock. The systemd user unit `jchaosd.service` is configured with `SuccessExitStatus=143`, `UMask=0077`, user lingering enabled (`loginctl enable-linger jchaos`), and starts cleanly (`systemctl --user status jchaosd`).
 2. `jchaosctl scan-now`. Within the scan: the `[jchaos] Control` and `[jchaos] Daily scan` issues exist, one candidate issue
    exists per upstream commit in the window, and each has a `triage` job.
 3. Wait for all triage jobs to end. Every candidate has a verdict (`ACCEPT` as `staged`, or `EXCLUDE` as `excluded`),

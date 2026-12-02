@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * never leave the environment of the child (not in messages, and their values are masked in captured output).
  *
  * <p>The executable is looked up in the {@code PATH} that the child gets, not in the daemon's, so that a spec (or a
- * test harness) can pin the tools it runs.
+ * test harness) can pin the tools it runs. Relative and empty {@code PATH} entries are ignored.
  */
 public final class DefaultProcessRunner implements ProcessRunner {
 
@@ -136,7 +136,8 @@ public final class DefaultProcessRunner implements ProcessRunner {
         }
         if (path != null) {
             for (String dir : path.split(":", -1)) {
-                if (dir.isEmpty()) {
+                // An empty or relative entry means the working directory, which can be an agent-writable one.
+                if (!dir.startsWith("/")) {
                     continue;
                 }
                 Path candidate = Path.of(dir, name);
@@ -160,10 +161,14 @@ public final class DefaultProcessRunner implements ProcessRunner {
         }
     }
 
-    /** Kills the child and every descendant, then waits briefly for the exit. */
+    /**
+     * Kills the child and every descendant, then waits briefly for the exit. The descendants are listed first and the
+     * parent is killed before them, so that it cannot start another process while its children are being killed.
+     */
     private static void killTree(Process process) {
-        process.descendants().forEach(ProcessHandle::destroyForcibly);
+        List<ProcessHandle> descendants = process.descendants().toList();
         process.destroyForcibly();
+        descendants.forEach(ProcessHandle::destroyForcibly);
         try {
             process.waitFor(KILL_WAIT.toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {

@@ -10,7 +10,7 @@ package jchaos.podman;
  */
 public record EgressCheck(boolean networkInternal, boolean allowedReachable, boolean deniedRefused) {
 
-    /** The daemon does not dispatch unless this is true. */
+    /** The daemon refuses to start unless this is true (architecture 7.2). */
     public boolean ok() {
         return networkInternal && allowedReachable && deniedRefused;
     }

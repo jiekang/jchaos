@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import java.util.TimeZone;
 import jchaos.config.EnvSecrets;
@@ -25,7 +26,8 @@ import org.jboss.logging.Logger;
  * mode) does not take the lock or open the database for writing.
  *
  * <p>Startup order: the JVM time zone must be UTC (started with {@code -Duser.timezone=UTC}, architecture 10.2), then
- * credentials are checked (the configuration was validated when Quarkus started), then the
+ * credentials are checked (the configuration was validated when Quarkus started), then the startup checks run in
+ * order (git version, Podman, image, egress proxy; the first failure refuses the start), then the
  * single-instance lock is taken, then the database is opened and migrated, and the boot id is compared with the stored
  * one. The recovery pass (phase 6) and the resumption of the scheduler come after these steps. Until the recovery pass
  * exists the scheduler stays halted ({@code quarkus.scheduler.start-mode=halted}), so nothing is dispatched.
@@ -38,6 +40,7 @@ public class DaemonLifecycle {
     private final JchaosConfig config;
     private final EnvSecrets secrets;
     private final StateStore store;
+    private final List<DoctorCheck> startupChecks;
     private final Path bootIdFile;
     private final Duration lockWait;
 
@@ -45,14 +48,28 @@ public class DaemonLifecycle {
     private boolean started;
 
     @Inject
-    public DaemonLifecycle(JchaosConfig config, EnvSecrets secrets, StateStore store) {
-        this(config, secrets, store, BootId.PROC, InstanceLock.STARTUP_WAIT);
+    public DaemonLifecycle(
+            JchaosConfig config,
+            EnvSecrets secrets,
+            StateStore store,
+            GitVersionCheck gitVersion,
+            PodmanCheck podman,
+            ImageCheck image,
+            EgressProxyCheck egressProxy) {
+        this(config, secrets, store, List.of(gitVersion, podman, image, egressProxy), BootId.PROC, InstanceLock.STARTUP_WAIT);
     }
 
-    DaemonLifecycle(JchaosConfig config, EnvSecrets secrets, StateStore store, Path bootIdFile, Duration lockWait) {
+    DaemonLifecycle(
+            JchaosConfig config,
+            EnvSecrets secrets,
+            StateStore store,
+            List<DoctorCheck> startupChecks,
+            Path bootIdFile,
+            Duration lockWait) {
         this.config = config;
         this.secrets = secrets;
         this.store = store;
+        this.startupChecks = List.copyOf(startupChecks);
         this.bootIdFile = bootIdFile;
         this.lockWait = lockWait;
     }
@@ -60,7 +77,8 @@ public class DaemonLifecycle {
     /**
      * Takes the lock and opens the state. Does nothing if already started.
      *
-     * @throws StartupException if the boot must stop: a missing or malformed credential, or a running instance
+     * @throws StartupException if the boot must stop: a missing or malformed credential, a failed startup check, or a
+     *                          running instance
      */
     public synchronized void start() {
         if (started) {
@@ -75,6 +93,9 @@ public class DaemonLifecycle {
             secrets.requireValid();
         } catch (EnvSecrets.InvalidSecretsException e) {
             throw new StartupException("invalid credentials: " + e.getMessage(), e);
+        }
+        for (DoctorCheck check : startupChecks) {
+            runStartupCheck(check);
         }
         try {
             lock = InstanceLock.acquire(config.home().resolve(InstanceLock.FILE_NAME), lockWait);
@@ -91,6 +112,19 @@ public class DaemonLifecycle {
         }
         started = true;
         LOG.infof("jchaosd started in %s mode", config.mode().wire());
+    }
+
+    /** A failed or crashed check refuses the start; the message names the check and carries no secret. */
+    private static void runStartupCheck(DoctorCheck check) {
+        DoctorCheck.Result result;
+        try {
+            result = check.run();
+        } catch (RuntimeException e) {
+            throw new StartupException(check.name() + ": check crashed: " + e.getClass().getSimpleName(), e);
+        }
+        if (result.status() == DoctorCheck.Status.FAIL) {
+            throw new StartupException(check.name() + ": " + result.message());
+        }
     }
 
     private void recordStart() {

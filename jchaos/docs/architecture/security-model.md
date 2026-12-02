@@ -31,6 +31,9 @@
   candidate text. Because `bob run` pre-approves every tool, the container (rootless, no GitHub credentials,
   egress limited to the allowlist proxy, read-only root filesystem) is the sandbox, and a hijacked agent can at worst damage its own
   worktree and `/job` directory, and spend Bob budget up to its `--max-turns` and `--max-cost` caps.
+* **Skills and prompts are immutable image content**: they are baked into the image (`/opt/jchaos/skills`,
+  `/opt/jchaos/prompts`) and mounted from no host directory, so a job cannot change the instructions of a later job, and a
+  change to them is a new image tag ([section 7.1](agent-containers.md#71-image)).
 * **Network egress**: agent containers join an internal Podman network with no direct route out. Their only
   egress is the allowlist HTTPS proxy container run by the operator (attached to the internal network and to an external one,
   CONNECT only, `proxy.allowed-hosts`), reached through `HTTPS_PROXY` ([section 7.2](agent-containers.md#network-egress)).
@@ -58,4 +61,4 @@
 * **Stage mode**: with `jchaos.mode=stage` (the default) the GitHub Gateway refuses every push, PR, review, merge, branch,
   and tag operation, in addition to the watcher and dispatcher not requesting them ([section 3.5.4](daemon-design.md#354-restrictions-in-stage-mode)).
   Only `triage` containers run, and they have the same isolation as any other agent container.
-* **Dependency hygiene**: the daemon is built with Maven against the Quarkus platform BOM, which pins all managed dependency versions. The few extra dependencies (SQLite JDBC driver, Flyway, JSON Schema validator) are pinned explicitly, the resolved set is locked and scanned for vulnerabilities in CI, and the Quarkus platform is kept on the latest supported release. The daemon is run on Java 25 (LTS) or newer.
+* **Dependency hygiene**: the daemon is built with Maven against the Quarkus platform BOM, which pins all managed dependency versions. The few extra dependencies (SQLite JDBC driver, Flyway, JSON Schema validator) are pinned explicitly, the resolved set is locked and scanned for vulnerabilities with Trivy at each phase gate and before each deployment (`jchaos/scripts/scan-deps.sh`), and the Quarkus platform is kept on the latest supported release. The daemon is run on Java 25 (LTS) or newer.

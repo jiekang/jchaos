@@ -6,10 +6,8 @@ import java.util.List;
 /**
  * A provisioned workspace of one job.
  *
- * <p>{@code mounts} lists every bind mount the workspace needs: the worktree at {@code /workspace} and, while worktrees
- * share the mirror's object store, the mirror's admin directory. If that layout does not work under Podman, reference
- * clones replace worktrees inside {@link MirrorManager} and callers see only a different {@code mounts} list
- * (implementation guide, risk "worktree mount layout").
+ * <p>{@code mounts} lists every bind mount the workspace needs: the workspace at {@code /workspace} and the mirror's
+ * object store, read-only, at its host path (the workspace is a reference clone of the mirror, see architecture 9.2).
  *
  * @param jobId   the owning job
  * @param path    the worktree directory on the host, {@code $JCHAOS_HOME/worktrees/<job_id>}

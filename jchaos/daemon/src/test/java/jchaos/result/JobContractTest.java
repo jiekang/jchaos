@@ -36,7 +36,7 @@ class JobContractTest {
     // ---- job.json
 
     static final String REVIEW_JOB = """
-            {"schema":"jchaos.job.v1","job_id":"01JABCDEF0123456789XYZ","kind":"review","bug_id":"JDK-8212345",
+            {"schema":"jchaos.job.v1","job_id":"01JABCDEF0123456789XYZ0123","kind":"review","bug_id":"JDK-8212345",
              "attempt":1,"build_jobs":5,"timeout_min":60,"upstream_commit":"%s","branch":"backport/JDK-8212345-fix-npe",
              "base_sha":"%s","head_sha":"%s","pr_number":12,"test_targets":["test/jdk/java/util/HashMap/Foo.java"],
              "feedback":[{"source":"review","file":"review-1234567.md"}]}""".formatted(SHA, SHA2, SHA);
@@ -209,7 +209,41 @@ class JobContractTest {
                         list.addObject().put("bug_id", "JDK-820000" + (i % 10));
                     }
                 }),
-                Arguments.of("tests status", AUTHOR_READY, (Consumer<ObjectNode>) n -> n.putObject("tests").put("status", "maybe")));
+                Arguments.of("tests status", AUTHOR_READY, (Consumer<ObjectNode>) n -> n.putObject("tests").put("status", "maybe")),
+                Arguments.of("51 adaptations", AUTHOR_READY, (Consumer<ObjectNode>) n -> {
+                    var list = n.putArray("adaptations");
+                    for (int i = 0; i < 51; i++) {
+                        list.add("a");
+                    }
+                }),
+                Arguments.of("long adaptation", AUTHOR_READY, (Consumer<ObjectNode>) n -> n.putArray("adaptations").add("x".repeat(2001))),
+                Arguments.of("201 test targets", AUTHOR_READY, (Consumer<ObjectNode>) n -> {
+                    var tests = n.putObject("tests").put("status", "pass");
+                    var list = tests.putArray("targets");
+                    for (int i = 0; i < 201; i++) {
+                        list.add("t");
+                    }
+                }),
+                Arguments.of("long test target", AUTHOR_READY, (Consumer<ObjectNode>) n ->
+                        n.putObject("tests").put("status", "pass").putArray("targets").add("x".repeat(301))),
+                Arguments.of("build log with a path", AUTHOR_READY, (Consumer<ObjectNode>) n ->
+                        n.putObject("build").put("status", "pass").put("log", "../../etc/passwd")),
+                Arguments.of("build log with a space", AUTHOR_READY, (Consumer<ObjectNode>) n ->
+                        n.putObject("build").put("status", "pass").put("log", "build log")),
+                Arguments.of("tests log with a path", AUTHOR_READY, (Consumer<ObjectNode>) n ->
+                        n.putObject("tests").put("status", "pass").put("log", "/job/jtreg.log")),
+                Arguments.of("long log name", AUTHOR_READY, (Consumer<ObjectNode>) n ->
+                        n.putObject("build").put("status", "pass").put("log", "a".repeat(65))),
+                Arguments.of("101 findings", REVIEW_CHANGES, (Consumer<ObjectNode>) n -> {
+                    var list = n.putArray("findings");
+                    for (int i = 0; i < 101; i++) {
+                        list.addObject().put("severity", "minor").put("file", "a").put("note", "n");
+                    }
+                }),
+                Arguments.of("long finding note", REVIEW_CHANGES, (Consumer<ObjectNode>) n ->
+                        ((ObjectNode) n.get("findings").get(0)).put("note", "x".repeat(4001))),
+                Arguments.of("long finding file", REVIEW_CHANGES, (Consumer<ObjectNode>) n ->
+                        ((ObjectNode) n.get("findings").get(0)).put("file", "x".repeat(501))));
     }
 
     @ParameterizedTest(name = "{0}")

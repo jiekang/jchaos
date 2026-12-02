@@ -204,9 +204,13 @@ public interface JchaosConfig {
     }
 
     interface Retention {
-        /** How long the worktree and job directory of a {@code FAILED} job are kept. */
+        /** How long the worktree, intake repository and job directory of a {@code FAILED} job are kept. */
         @WithDefault("3d")
         Duration failedWorktree();
+
+        /** How long the job directory of a {@code SUCCEEDED} job is kept. */
+        @WithDefault("14d")
+        Duration jobLogs();
     }
 
     interface Network {
@@ -220,11 +224,12 @@ public interface JchaosConfig {
         String url();
 
         /**
-         * Hostnames the operator's proxy must allow: the Bob endpoint and JBS. The daemon does not run the proxy and
-         * uses the list only for the {@code doctor} check. The Bob hosts are the documented IBM Bob service domains
-         * and are to be confirmed in {@code plan.md} section 1.
+         * Hostnames the operator's proxy must allow: the Bob endpoint, the Bob login hosts and JBS. The daemon does not
+         * run the proxy and uses the list only for the {@code doctor} check, which probes the exact hosts and skips the
+         * wildcard entries. The Bob hosts are those of IBM's Bob firewall documentation; whether a real run needs more
+         * is an open item of {@code plan.md} section 1 (WP7.2, WP7.3).
          */
-        @WithDefault("api.us-east.bob.ibm.com,bugs.openjdk.org")
+        @WithDefault("*.us-east.bob.ibm.com,api.us-east.bob.ibm.com,login.ibm.com,myibm.ibm.com,bugs.openjdk.org")
         List<String> allowedHosts();
     }
 

@@ -31,13 +31,13 @@
     },
     "head_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "summary": { "type": "string", "minLength": 1, "maxLength": 4000 },
-    "adaptations": { "type": "array", "items": { "type": "string" } },
+    "adaptations": { "type": "array", "maxItems": 50, "items": { "type": "string", "maxLength": 2000 } },
     "build": {
       "type": "object",
       "required": ["status"],
       "properties": {
         "status": { "enum": ["pass", "fail"] },
-        "log": { "type": "string" }
+        "log": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" }
       }
     },
     "tests": {
@@ -45,19 +45,20 @@
       "required": ["status"],
       "properties": {
         "status": { "enum": ["pass", "fail", "skipped"] },
-        "targets": { "type": "array", "items": { "type": "string" } },
-        "log": { "type": "string" }
+        "targets": { "type": "array", "maxItems": 200, "items": { "type": "string", "maxLength": 300 } },
+        "log": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" }
       }
     },
     "findings": {
       "type": "array",
+      "maxItems": 100,
       "items": {
         "type": "object",
         "required": ["severity", "file", "note"],
         "properties": {
           "severity": { "enum": ["blocker", "major", "minor"] },
-          "file": { "type": "string" },
-          "note": { "type": "string" }
+          "file": { "type": "string", "maxLength": 500 },
+          "note": { "type": "string", "maxLength": 4000 }
         }
       }
     }

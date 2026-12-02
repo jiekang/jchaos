@@ -187,6 +187,16 @@ abstract class SqlReader implements StateReader {
                 EventTypes.INTENT_DONE);
     }
 
+    @Override
+    public boolean commandApplied(String commandId) {
+        return first(
+                        "SELECT 1 FROM events WHERE type = ? AND json_extract(detail_json, '$.id') = ? LIMIT 1",
+                        rs -> rs.getInt(1),
+                        EventTypes.COMMAND_APPLIED,
+                        commandId)
+                .isPresent();
+    }
+
     // ---- sync state and statistics
 
     @Override

@@ -24,6 +24,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Startup and shutdown of architecture 3.3: the phase 1 acceptance bullets about the daemon. */
 class DaemonLifecycleTest {
@@ -51,12 +53,32 @@ class DaemonLifecycleTest {
         store.close();
     }
 
+    private static DoctorCheck check(String name, DoctorCheck.Result result) {
+        return new DoctorCheck() {
+            @Override
+            public String name() {
+                return name;
+            }
+
+            @Override
+            public Result run() {
+                return result;
+            }
+        };
+    }
+
+    private List<DoctorCheck> startupChecks = List.of(
+            check("git version", DoctorCheck.Result.pass("git 2.56.1")),
+            check("podman", DoctorCheck.Result.pass("podman info succeeded")),
+            check("image", DoctorCheck.Result.pass("jchaos-agent:1, Bob stub")),
+            check("egress proxy", DoctorCheck.Result.pass("reachable")));
+
     private DaemonLifecycle lifecycle(Map<String, String> environment) {
         return lifecycle(environment, Duration.ofMillis(100));
     }
 
     private DaemonLifecycle lifecycle(Map<String, String> environment, Duration lockWait) {
-        return new DaemonLifecycle(config, new EnvSecrets(environment), store, bootIdFile, lockWait);
+        return new DaemonLifecycle(config, new EnvSecrets(environment), store, startupChecks, bootIdFile, lockWait);
     }
 
     private List<String> eventTypes() {
@@ -75,6 +97,57 @@ class DaemonLifecycleTest {
             TimeZone.setDefault(previous);
         }
         assertThat(InstanceLock.isHeld(home.resolve(InstanceLock.FILE_NAME))).isFalse();
+    }
+
+    @Test
+    void startRefusesAGitThatIsTooOld() {
+        startupChecks = List.of(check("git version", DoctorCheck.Result.fail("git 2.39.0 is older than 2.45.1")));
+
+        assertThatThrownBy(() -> lifecycle(KEYS).start())
+                .isInstanceOf(DaemonLifecycle.StartupException.class)
+                .hasMessageContaining("git version: git 2.39.0 is older than 2.45.1");
+        assertThat(InstanceLock.isHeld(home.resolve(InstanceLock.FILE_NAME))).isFalse();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"podman", "image", "egress proxy"})
+    void startRefusesWhenAPodmanImageOrEgressCheckFailsAndTakesNothing(String failing) {
+        startupChecks = List.of(
+                check("git version", DoctorCheck.Result.pass("git 2.56.1")),
+                check("podman", failing.equals("podman") ? DoctorCheck.Result.fail("podman info failed") : DoctorCheck.Result.pass("ok")),
+                check("image", failing.equals("image") ? DoctorCheck.Result.fail("not present") : DoctorCheck.Result.pass("ok")),
+                check("egress proxy", failing.equals("egress proxy") ? DoctorCheck.Result.fail("not reachable") : DoctorCheck.Result.pass("ok")));
+
+        assertThatThrownBy(() -> lifecycle(KEYS).start())
+                .isInstanceOf(DaemonLifecycle.StartupException.class)
+                .hasMessageStartingWith(failing + ": ");
+
+        assertThat(Files.exists(home.resolve(InstanceLock.FILE_NAME))).isFalse();
+        assertThat(eventTypes()).isEmpty();
+    }
+
+    @Test
+    void aSkippedCheckDoesNotRefuseTheStartAndACrashingCheckDoes() {
+        startupChecks = List.of(check("podman", DoctorCheck.Result.skipped("not applicable")));
+        DaemonLifecycle daemon = lifecycle(KEYS);
+        daemon.start();
+        daemon.stop();
+
+        startupChecks = List.of(new DoctorCheck() {
+            @Override
+            public String name() {
+                return "image";
+            }
+
+            @Override
+            public Result run() {
+                throw new IllegalStateException("secret-looking detail");
+            }
+        });
+
+        assertThatThrownBy(() -> lifecycle(KEYS).start())
+                .isInstanceOf(DaemonLifecycle.StartupException.class)
+                .hasMessage("image: check crashed: IllegalStateException");
     }
 
     @Test

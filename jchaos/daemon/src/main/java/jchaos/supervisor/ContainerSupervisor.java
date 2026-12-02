@@ -1,0 +1,739 @@
+package jchaos.supervisor;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.Set;
+import jchaos.config.JchaosConfig;
+import jchaos.config.PrivateFiles;
+import jchaos.config.Secrets;
+import jchaos.git.IntakeRepository;
+import jchaos.git.MirrorManager;
+import jchaos.git.Mount;
+import jchaos.git.SafeDelete;
+import jchaos.git.Worktree;
+import jchaos.model.JobKind;
+import jchaos.model.JobState;
+import jchaos.podman.ContainerSpec;
+import jchaos.podman.ContainerState;
+import jchaos.podman.PodmanClient;
+import jchaos.result.JobContract;
+import jchaos.result.JobInput;
+import jchaos.result.JobResult;
+import jchaos.result.Outcome;
+import jchaos.result.ResultChecker;
+import jchaos.result.ResultContext;
+import jchaos.result.UpstreamCommits;
+import jchaos.store.Durability;
+import jchaos.store.Event;
+import jchaos.store.EventTypes;
+import jchaos.store.Job;
+import jchaos.store.JobPatch;
+import jchaos.store.NewEvent;
+import jchaos.store.StateStore;
+import jchaos.store.SyncKeys;
+import jchaos.supervisor.classify.BobOutcomeClassifier;
+import jchaos.supervisor.classify.Classification;
+import jchaos.supervisor.classify.Facts;
+import jchaos.supervisor.classify.ResultState;
+import org.jboss.logging.Logger;
+
+/**
+ * Starts the job containers and reaps them (architecture 7.2, 7.5, 3.4.5). {@link #launch} turns a {@code QUEUED} job
+ * into a {@code RUNNING} one with a running container, and {@link #tick} is the supervisor loop: it renews leases,
+ * enforces the wall-clock timeout, reaps finished containers, requeues {@code LOST} and {@code INTERRUPTED} jobs and
+ * sweeps the workspaces of old {@code FAILED} jobs.
+ *
+ * <p><b>Trust.</b> Everything under {@code jobs/<job_id>/} and the workspace belongs to the agent. The daemon reads those
+ * files only through {@link UntrustedFiles}, takes the commit it checks a bundle against ({@code base_sha}) and
+ * {@code ci_retriggers_left} from its own {@code job_started} event and never from {@code job.json} or {@code
+ * result.json}, and writes its own evidence ({@code container-stderr.log}, {@code inspect.json}) by replacing the file.
+ *
+ * <p><b>Order of a launch.</b> The {@code QUEUED -> RUNNING} transition (with the lease and the {@code job_started}
+ * event) is committed with full durability <em>before</em> the container exists, so a crash in between leaves a
+ * {@code RUNNING} job without a container, which the first tick after its lease expired turns into {@code LOST}. A
+ * container that exists with no {@code RUNNING} job is the recovery pass's business.
+ *
+ * <p>Methods are {@code synchronized}: one launch or tick at a time. A tick runs every job under its own try-block, so
+ * one job's failure (a mirror or git error while harvesting, say) leaves that job {@code RUNNING} for the next tick and
+ * does not stop the others.
+ */
+@ApplicationScoped
+public class ContainerSupervisor {
+
+    private static final Logger LOG = Logger.getLogger(ContainerSupervisor.class);
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    /** The container name of a job. */
+    public static String containerName(String jobId) {
+        return "jchaos-" + jobId;
+    }
+
+    /** The lease of a running job is this many supervisor intervals long (a lease is renewed by every tick). */
+    static final int LEASE_TICKS = 6;
+
+    static final int MAX_RESULT_BYTES = 1 << 20;
+    static final int BOB_JSONL_WINDOW = 64 << 10;
+    static final int BOB_JSONL_LINES = 20;
+    static final int STDERR_WINDOW = 8 << 10;
+    /** How many events of a bug are searched for the events of one job. */
+    static final int EVENT_SCAN = 1000;
+    static final int MAX_PROBLEMS_IN_EVENT = 5;
+    /** The {@code job_started} detail keys: the inputs the daemon trusts when it reaps. */
+    static final String BASE_SHA = "base_sha";
+    static final String CI_RETRIGGERS_LEFT = "ci_retriggers_left";
+
+    private final StateStore store;
+    private final MirrorManager mirror;
+    private final PodmanClient podman;
+    private final IntakeRepository intake;
+    private final JchaosConfig config;
+    private final Secrets secrets;
+    private final Clock clock;
+
+    @Inject
+    public ContainerSupervisor(
+            StateStore store,
+            MirrorManager mirror,
+            PodmanClient podman,
+            IntakeRepository intake,
+            JchaosConfig config,
+            Secrets secrets,
+            Clock clock) {
+        this.store = store;
+        this.mirror = mirror;
+        this.podman = podman;
+        this.intake = intake;
+        this.config = config;
+        this.secrets = secrets;
+        this.clock = clock;
+    }
+
+    // ---- launching
+
+    /**
+     * Provisions the workspace and the job directory, moves the job to {@code RUNNING} and starts its container.
+     *
+     * @throws IllegalArgumentException if {@code request} does not match the job row, or the {@code job.json} it
+     *                                  describes is not valid (a dispatcher fault; the job stays {@code QUEUED})
+     * @throws RuntimeException         if the mirror or the file system fails before the transition: the job stays
+     *                                  {@code QUEUED} and the dispatcher tries again
+     */
+    public synchronized LaunchResult launch(LaunchRequest request) {
+        JobInput input = request.input();
+        Job job = store.job(input.jobId()).orElseThrow(() -> new IllegalArgumentException("unknown job"));
+        if (job.kind() != input.kind() || !job.bugId().equals(input.bugId())) {
+            throw new IllegalArgumentException("the request does not match the job");
+        }
+        Instant now = clock.instant();
+        if (job.state() != JobState.QUEUED
+                || job.attempt() != input.attempt()
+                || job.notBefore().filter(now::isBefore).isPresent()) {
+            return LaunchResult.NOT_QUEUED;
+        }
+        validateFeedback(request);
+
+        Worktree worktree = mirror.createWorktree(job.jobId(), request.base());
+        try {
+            intake.delete(job.jobId());
+            Path jobDirectory = freshJobDirectory(job.jobId());
+            JobInput written = withDaemonBase(input, worktree);
+            writeJobFiles(jobDirectory, written, request);
+            ContainerSpec spec = specOf(job, written, worktree, jobDirectory, request);
+
+            Instant lease = now.plus(leaseLength());
+            boolean moved = store.write(Durability.FULL, writer -> {
+                JobPatch patch = JobPatch.to(JobState.RUNNING)
+                        .setStartedAt(now)
+                        .setLeaseUntil(lease)
+                        .setWorktreePath(worktree.path().toString())
+                        .clearContainerId()
+                        .clearNotBefore();
+                if (!writer.transitionJob(job.jobId(), JobState.QUEUED, patch)) {
+                    return false;
+                }
+                NewEvent started = NewEvent.of(EventTypes.JOB_STARTED)
+                        .bug(job.bugId())
+                        .job(job.jobId())
+                        .with("kind", job.kind().wire())
+                        .with("attempt", job.attempt())
+                        .with(BASE_SHA, worktree.baseSha());
+                if (written.ciRetriggersLeft().isPresent()) {
+                    started = started.with(CI_RETRIGGERS_LEFT, written.ciRetriggersLeft().getAsInt());
+                }
+                writer.appendEvent(started);
+                writer.countJobStarted(LocalDate.ofInstant(now, ZoneOffset.UTC));
+                return true;
+            });
+            if (!moved) {
+                removeWorkspaces(job.jobId());
+                return LaunchResult.NOT_QUEUED;
+            }
+            return startContainer(job, spec);
+        } catch (IOException e) {
+            removeQuietly(job.jobId());
+            throw new UncheckedIOException("cannot prepare the job directory", e);
+        } catch (RuntimeException e) {
+            removeQuietly(job.jobId());
+            throw e;
+        }
+    }
+
+    private LaunchResult startContainer(Job job, ContainerSpec spec) {
+        String containerId;
+        try {
+            containerId = podman.run(spec);
+        } catch (RuntimeException e) {
+            LOG.warnf("podman could not start the container of job %s: %s", job.jobId(), e.getClass().getSimpleName());
+            removeContainerQuietly(spec.name());
+            markLost(job.jobId(), job.bugId(), "START_FAILED");
+            removeQuietly(job.jobId());
+            return LaunchResult.START_FAILED;
+        }
+        store.run(Durability.NORMAL, writer -> writer.transitionJob(
+                job.jobId(), JobState.RUNNING, JobPatch.to(JobState.RUNNING).setContainerId(containerId)));
+        return LaunchResult.STARTED;
+    }
+
+    private void validateFeedback(LaunchRequest request) {
+        request.input().feedback().ifPresent(items -> {
+            for (JobInput.Feedback item : items) {
+                if (!request.files().containsKey(item.file())) {
+                    throw new IllegalArgumentException("job.json names a feedback file that the request does not hold");
+                }
+            }
+        });
+    }
+
+    /**
+     * {@code base_sha} of {@code job.json} is the commit the workspace really starts at: the mirror was fetched just
+     * before, so the tip the dispatcher saw may have moved, and the bundle is checked against the start commit.
+     */
+    private static JobInput withDaemonBase(JobInput input, Worktree worktree) {
+        if (input.baseSha().isPresent() && input.branch().isPresent()) {
+            return input.withBranch(input.branch().get(), worktree.baseSha());
+        }
+        return input;
+    }
+
+    private Path freshJobDirectory(String jobId) throws IOException {
+        Path directory = jobDirectory(jobId);
+        SafeDelete.deleteTree(config.home(), directory);
+        PrivateFiles.createDirectories(directory);
+        return directory;
+    }
+
+    private void writeJobFiles(Path jobDirectory, JobInput input, LaunchRequest request) throws IOException {
+        if (input.kind().usesAgent()) {
+            String json = input.toJson();
+            List<String> problems = JobContract.validateJob(json);
+            if (!problems.isEmpty()) {
+                throw new IllegalArgumentException("job.json is not valid: " + problems);
+            }
+            UntrustedFiles.replace(jobDirectory.resolve("job.json"), json.getBytes(StandardCharsets.UTF_8));
+        }
+        for (Map.Entry<String, String> file : request.files().entrySet()) {
+            UntrustedFiles.replace(jobDirectory.resolve(file.getKey()), file.getValue().getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private ContainerSpec specOf(
+            Job job, JobInput input, Worktree worktree, Path jobDirectory, LaunchRequest request) throws IOException {
+        JobKind kind = job.kind();
+        List<Mount> mounts = new ArrayList<>(worktree.mounts());
+        mounts.add(new Mount(jobDirectory, "/job", false));
+        if (kind == JobKind.AUTHOR || kind == JobKind.REVIEW || kind == JobKind.FIX) {
+            Path ccache = config.home().resolve("ccache");
+            PrivateFiles.createDirectories(ccache);
+            mounts.add(new Mount(ccache, "/ccache", false));
+        }
+        Map<String, String> env = new LinkedHashMap<>();
+        env.put("JOB_KIND", kind.wire());
+        env.put("JOBS", Integer.toString(input.buildJobs()));
+        if (kind.usesAgent()) {
+            env.put("BOB_MAX_TURNS", Integer.toString(JchaosConfig.maxTurnsOf(config.bob().maxTurns(), kind)));
+            env.put("BOB_MAX_COST", BigDecimal.valueOf(JchaosConfig.maxCostOf(config.bob().maxCost(), kind)).toPlainString());
+            env.put("HTTPS_PROXY", config.proxy().url());
+            env.put("https_proxy", config.proxy().url());
+        }
+        request.release().ifPresent(release -> {
+            env.put("RELEASE_VERSION", release.version());
+            env.put("RELEASE_DATE", release.date());
+        });
+        return new ContainerSpec(
+                containerName(job.jobId()),
+                PodmanClient.agentImage(config.image().tag()),
+                job.jobId(),
+                job.bugId(),
+                kind,
+                mounts,
+                env,
+                kind.usesAgent() ? Optional.of(config.network().name()) : Optional.empty(),
+                kind.usesAgent(),
+                input.buildJobs(),
+                config.limits().memoryGb(),
+                config.limits().pids());
+    }
+
+    // ---- the supervisor loop
+
+    /** One pass of the supervisor loop (architecture 7.5.2). Never throws for a single job's failure. */
+    public synchronized void tick() {
+        Instant now = clock.instant();
+        for (Job job : store.jobsByState(Set.of(JobState.RUNNING))) {
+            guarded(job, () -> superviseRunning(job, now));
+        }
+        for (Job job : store.jobsByState(Set.of(JobState.LOST, JobState.INTERRUPTED))) {
+            guarded(job, () -> requeue(job));
+        }
+        for (Job job : store.jobsByState(Set.of(JobState.FAILED))) {
+            guarded(job, () -> sweepFailed(job, now));
+        }
+        for (Job job : store.jobsByState(Set.of(JobState.SUCCEEDED))) {
+            guarded(job, () -> sweepSucceeded(job, now));
+        }
+    }
+
+    private void guarded(Job job, Runnable work) {
+        try {
+            work.run();
+        } catch (RuntimeException e) {
+            // The exception can carry a path or a git message, never a secret (the runner redacts), but the log line
+            // names only the class: the job stays as it was and the next tick tries again.
+            LOG.warnf("supervisor: job %s (%s): %s", job.jobId(), job.state(), e.getClass().getSimpleName());
+        }
+    }
+
+    private void superviseRunning(Job job, Instant now) {
+        Optional<ContainerState> found = podman.inspect(containerName(job.jobId()));
+        if (found.isEmpty()) {
+            boolean leaseExpired = job.leaseUntil().map(until -> !until.isAfter(now)).orElse(true);
+            if (job.containerId().isPresent() || leaseExpired) {
+                markLost(job.jobId(), job.bugId(), job.containerId().isPresent() ? "CONTAINER_MISSING" : "NO_CONTAINER");
+            }
+            return;
+        }
+        ContainerState state = found.get();
+        if (job.containerId().isEmpty()) {
+            store.run(Durability.NORMAL, writer -> writer.transitionJob(
+                    job.jobId(), JobState.RUNNING, JobPatch.to(JobState.RUNNING).setContainerId(state.containerId())));
+        }
+        Instant deadline = job.startedAt().orElse(now).plus(JchaosConfig.timeoutOf(config.timeout(), job.kind()));
+        if (state.running()) {
+            if (now.isAfter(deadline)) {
+                podman.kill(containerName(job.jobId()));
+                reap(job, state, true);
+            } else {
+                store.run(Durability.NORMAL, writer -> writer.renewLease(job.jobId(), now.plus(leaseLength())));
+            }
+            return;
+        }
+        if (state.exitCode().isEmpty()) {
+            return; // created but not started, or still stopping: look again on the next tick
+        }
+        // A container that ended after its deadline with a failure was ended by our kill (a retry of a reap that threw).
+        boolean timedOut = state.exitCode().getAsInt() != 0
+                && state.finishedAt().filter(deadline::isBefore).isPresent();
+        reap(job, state, timedOut);
+    }
+
+    private void markLost(String jobId, String bugId, String reason) {
+        store.run(Durability.FULL, writer -> {
+            if (writer.transitionJob(
+                    jobId,
+                    JobState.RUNNING,
+                    JobPatch.to(JobState.LOST).setFailureReason(reason).clearContainerId().clearLeaseUntil())) {
+                writer.appendEvent(NewEvent.of(EventTypes.JOB_LOST).bug(bugId).job(jobId).with("failure_reason", reason));
+            }
+        });
+    }
+
+    /** A {@code LOST} or {@code INTERRUPTED} job runs again with the same attempt number and a fresh workspace. */
+    private void requeue(Job job) {
+        removeContainerQuietly(containerName(job.jobId()));
+        removeIntakeRef(job);
+        removeWorkspaces(job.jobId());
+        removeJobDirectory(job.jobId());
+        store.run(Durability.FULL, writer -> {
+            if (writer.transitionJob(
+                    job.jobId(),
+                    job.state(),
+                    JobPatch.to(JobState.QUEUED).clearContainerId().clearLeaseUntil().clearWorktreePath())) {
+                writer.appendEvent(NewEvent.of(EventTypes.JOB_QUEUED)
+                        .bug(job.bugId())
+                        .job(job.jobId())
+                        .with("kind", job.kind().wire())
+                        .with("attempt", job.attempt())
+                        .with("reason", "requeued after " + job.state().wire()));
+            }
+        });
+    }
+
+    /** The worktree and job directory of a {@code FAILED} job are kept for {@code retention.failed-worktree}. */
+    private void sweepFailed(Job job, Instant now) {
+        if (job.worktreePath().isEmpty()) {
+            return;
+        }
+        Instant finished = job.finishedAt().orElse(now);
+        if (finished.plus(config.retention().failedWorktree()).isAfter(now)) {
+            return;
+        }
+        removeIntakeRef(job);
+        removeWorkspaces(job.jobId());
+        removeJobDirectory(job.jobId());
+        store.run(Durability.NORMAL, writer -> writer.transitionJob(
+                job.jobId(), JobState.FAILED, JobPatch.to(JobState.FAILED).clearWorktreePath()));
+    }
+
+    /**
+     * The job directory of a {@code SUCCEEDED} job, and with it the job's intake ref in the mirror, is kept for
+     * {@code retention.job-logs}. The ref goes first: once the directory is gone the sweep does nothing (no git run per
+     * old job and tick), so a failure to delete the ref must leave the directory in place for the next tick.
+     */
+    private void sweepSucceeded(Job job, Instant now) {
+        Instant finished = job.finishedAt().orElse(now);
+        if (finished.plus(config.retention().jobLogs()).isAfter(now)) {
+            return;
+        }
+        if (Files.exists(jobDirectory(job.jobId()), LinkOption.NOFOLLOW_LINKS)) {
+            removeIntakeRef(job);
+        }
+        removeJobDirectory(job.jobId());
+    }
+
+    // ---- reaping
+
+    private void reap(Job job, ContainerState state, boolean timedOut) {
+        String name = containerName(job.jobId());
+        Path jobDirectory = jobDirectory(job.jobId());
+        saveEvidence(name, jobDirectory);
+
+        Trusted trusted = trustedInputsOf(job);
+        List<String> rejections = new ArrayList<>();
+        Optional<String> acceptedJson = Optional.empty();
+        Optional<JobResult> accepted = Optional.empty();
+        ResultState resultState = ResultState.MISSING;
+        boolean exitedCleanly = !timedOut && !state.oomKilled() && state.exitCode().isPresent() && state.exitCode().getAsInt() == 0;
+        if (job.kind().usesAgent() && exitedCleanly) {
+            Optional<String> text = readResult(jobDirectory);
+            if (text.isPresent()) {
+                ResultChecker.Checked checked = ResultChecker.check(
+                        text.get(),
+                        new ResultContext(
+                                job.kind(), job.bugId(), Optional.empty(), trusted.ciRetriggersLeft(), UpstreamCommits.of(mirror)));
+                if (checked.valid()) {
+                    JobResult result = checked.result().get();
+                    Optional<String> bundleProblem = harvest(job, result, jobDirectory, trusted);
+                    if (bundleProblem.isEmpty()) {
+                        resultState = ResultState.VALID;
+                        accepted = Optional.of(result);
+                        acceptedJson = text;
+                    } else {
+                        resultState = ResultState.INVALID;
+                        rejections.add(bundleProblem.get());
+                    }
+                } else {
+                    resultState = ResultState.INVALID;
+                    rejections.addAll(checked.problems());
+                }
+            }
+        }
+
+        Facts facts = new Facts(
+                job.kind(),
+                timedOut,
+                state.oomKilled(),
+                state.exitCode(),
+                resultState,
+                readBobTail(jobDirectory),
+                readStderrTail(jobDirectory));
+        Classification verdict = BobOutcomeClassifier.classify(facts);
+        apply(job, state, verdict, accepted, acceptedJson, rejections);
+        removeContainerQuietly(name);
+    }
+
+    /** Verifies the bundle of a {@code READY} author or fix result and fetches it into the mirror. Empty means fine. */
+    private Optional<String> harvest(Job job, JobResult result, Path jobDirectory, Trusted trusted) {
+        boolean commits = result.outcome() == Outcome.READY && (job.kind() == JobKind.AUTHOR || job.kind() == JobKind.FIX);
+        if (!commits) {
+            return Optional.empty();
+        }
+        if (result.headSha().isEmpty() || trusted.baseSha().isEmpty()) {
+            return Optional.of("no head_sha, or no recorded base_sha, to check the bundle against");
+        }
+        String jobId = job.jobId();
+        intake.create(jobId);
+        IntakeRepository.Harvest harvest = intake.harvest(
+                jobId,
+                jobDirectory.resolve("result.bundle"),
+                trusted.baseSha().get(),
+                result.headSha().get(),
+                List.of(secrets.githubApiKey(), secrets.bobApiKey()));
+        return switch (harvest) {
+            case IntakeRepository.Harvest.Accepted accepted -> {
+                intake.fetchIntoMirror(jobId, accepted.headSha());
+                yield Optional.empty();
+            }
+            case IntakeRepository.Harvest.Rejected rejected ->
+                Optional.of("bundle " + rejected.reason() + ": " + rejected.detail());
+        };
+    }
+
+    private void apply(
+            Job job,
+            ContainerState state,
+            Classification verdict,
+            Optional<JobResult> result,
+            Optional<String> resultJson,
+            List<String> rejections) {
+        Instant now = clock.instant();
+        OptionalInt exit = state.exitCode();
+        switch (verdict.verdict()) {
+            case SUCCEEDED -> {
+                store.run(Durability.FULL, writer -> {
+                    JobPatch patch = JobPatch.to(JobState.SUCCEEDED)
+                            .setFinishedAt(now)
+                            .clearFailureReason()
+                            .clearContainerId()
+                            .clearLeaseUntil()
+                            .clearWorktreePath();
+                    exit.ifPresent(patch::setExitCode);
+                    resultJson.ifPresent(patch::setResultJson);
+                    if (!writer.transitionJob(job.jobId(), JobState.RUNNING, patch)) {
+                        return;
+                    }
+                    NewEvent succeeded = NewEvent.of(EventTypes.JOB_SUCCEEDED)
+                            .bug(job.bugId())
+                            .job(job.jobId())
+                            .with("kind", job.kind().wire())
+                            .with("attempt", job.attempt());
+                    if (exit.isPresent()) {
+                        succeeded = succeeded.with("exit_code", exit.getAsInt());
+                    }
+                    writer.appendEvent(succeeded);
+                    result.ifPresent(r -> writer.appendEvent(NewEvent.of(EventTypes.RESULT_ACCEPTED)
+                            .bug(job.bugId())
+                            .job(job.jobId())
+                            .with("outcome", r.outcome().name())));
+                    writer.removeSyncState(SyncKeys.BOB_UNAVAILABLE_STREAK);
+                });
+                removeWorkspaces(job.jobId());
+            }
+            case BOB_UNAVAILABLE -> {
+                int streak = store.syncState(SyncKeys.BOB_UNAVAILABLE_STREAK).map(ContainerSupervisor::parseInt).orElse(0) + 1;
+                Instant pausedUntil = now.plus(config.bob().outagePause());
+                store.run(Durability.FULL, writer -> {
+                    JobPatch patch = JobPatch.to(JobState.QUEUED)
+                            .setFailureReason(Classification.BOB_UNAVAILABLE)
+                            .clearContainerId()
+                            .clearLeaseUntil()
+                            .clearWorktreePath();
+                    exit.ifPresent(patch::setExitCode);
+                    if (!writer.transitionJob(job.jobId(), JobState.RUNNING, patch)) {
+                        return;
+                    }
+                    writer.appendEvent(NewEvent.of(EventTypes.BOB_UNAVAILABLE)
+                            .bug(job.bugId())
+                            .job(job.jobId())
+                            .with("kind", job.kind().wire())
+                            .with("attempt", job.attempt())
+                            .with("streak", streak));
+                    writer.putSyncState(SyncKeys.BOB_UNAVAILABLE_STREAK, Integer.toString(streak));
+                    writer.putSyncState(SyncKeys.DISPATCH_PAUSED_UNTIL, pausedUntil.toString());
+                });
+                removeWorkspaces(job.jobId());
+            }
+            case FAILED -> {
+                String reason = verdict.failureReason().orElseThrow();
+                boolean retry = job.attempt() < config.limits().maxAttempts();
+                Instant notBefore = now.plus(backoffAfter(job.attempt()));
+                store.run(Durability.FULL, writer -> {
+                    JobPatch patch = retry
+                            ? JobPatch.to(JobState.QUEUED)
+                                    .setAttempt(job.attempt() + 1)
+                                    .setNotBefore(notBefore)
+                                    .clearWorktreePath()
+                            : JobPatch.to(JobState.FAILED).setFinishedAt(now);
+                    patch.setFailureReason(reason).clearContainerId().clearLeaseUntil();
+                    exit.ifPresent(patch::setExitCode);
+                    if (!writer.transitionJob(job.jobId(), JobState.RUNNING, patch)) {
+                        return;
+                    }
+                    if (!rejections.isEmpty()) {
+                        writer.appendEvent(NewEvent.of(EventTypes.RESULT_REJECTED)
+                                .bug(job.bugId())
+                                .job(job.jobId())
+                                .with("errors", rejections.subList(0, Math.min(rejections.size(), MAX_PROBLEMS_IN_EVENT))));
+                    }
+                    NewEvent failed = NewEvent.of(EventTypes.JOB_FAILED)
+                            .bug(job.bugId())
+                            .job(job.jobId())
+                            .with("kind", job.kind().wire())
+                            .with("attempt", job.attempt())
+                            .with("failure_reason", reason)
+                            .with("will_retry", retry);
+                    if (exit.isPresent()) {
+                        failed = failed.with("exit_code", exit.getAsInt());
+                    }
+                    if (retry) {
+                        failed = failed.with("not_before", notBefore.toString());
+                    }
+                    writer.appendEvent(failed);
+                });
+                if (retry) {
+                    removeWorkspaces(job.jobId());
+                } else {
+                    intake.delete(job.jobId()); // the worktree and job directory stay for diagnosis, the intake need not
+                }
+            }
+        }
+    }
+
+    private Duration backoffAfter(int failedAttempt) {
+        List<Duration> backoff = config.retry().backoff();
+        return backoff.isEmpty() ? Duration.ZERO : backoff.get(Math.min(failedAttempt - 1, backoff.size() - 1));
+    }
+
+    // ---- evidence and inputs
+
+    private void saveEvidence(String name, Path jobDirectory) {
+        try {
+            podman.saveLogs(name, jobDirectory.resolve("container-stderr.log"));
+        } catch (RuntimeException e) {
+            LOG.warnf("supervisor: no logs of %s: %s", name, e.getClass().getSimpleName());
+        }
+        try {
+            Optional<String> inspect = podman.inspectJson(name);
+            if (inspect.isPresent()) {
+                UntrustedFiles.replace(jobDirectory.resolve("inspect.json"), inspect.get().getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (IOException | RuntimeException e) {
+            LOG.warnf("supervisor: no inspect output of %s: %s", name, e.getClass().getSimpleName());
+        }
+    }
+
+    private Optional<String> readResult(Path jobDirectory) {
+        try {
+            return UntrustedFiles.readText(jobDirectory.resolve("result.json"), MAX_RESULT_BYTES);
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot read result.json", e);
+        }
+    }
+
+    private List<String> readBobTail(Path jobDirectory) {
+        try {
+            return UntrustedFiles.tailLines(jobDirectory.resolve("bob.jsonl"), BOB_JSONL_WINDOW, BOB_JSONL_LINES);
+        } catch (IOException e) {
+            return List.of();
+        }
+    }
+
+    private String readStderrTail(Path jobDirectory) {
+        try {
+            return UntrustedFiles.tailText(jobDirectory.resolve("container-stderr.log"), STDERR_WINDOW);
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    /** The inputs recorded by the daemon itself in the {@code job_started} event of the latest attempt. */
+    private record Trusted(Optional<String> baseSha, OptionalInt ciRetriggersLeft) {}
+
+    private Trusted trustedInputsOf(Job job) {
+        for (Event event : eventsOfJob(job)) {
+            if (event.type().equals(EventTypes.JOB_STARTED) && event.detailJson().isPresent()) {
+                try {
+                    JsonNode detail = JSON.readTree(event.detailJson().get());
+                    Optional<String> base = detail.hasNonNull(BASE_SHA) ? Optional.of(detail.get(BASE_SHA).asText()) : Optional.empty();
+                    OptionalInt left = detail.hasNonNull(CI_RETRIGGERS_LEFT)
+                            ? OptionalInt.of(detail.get(CI_RETRIGGERS_LEFT).asInt())
+                            : OptionalInt.empty();
+                    return new Trusted(base, left);
+                } catch (IOException e) {
+                    break;
+                }
+            }
+        }
+        return new Trusted(Optional.empty(), OptionalInt.empty());
+    }
+
+    /** The events of one job, newest first. */
+    private List<Event> eventsOfJob(Job job) {
+        return store.eventsOf(job.bugId(), EVENT_SCAN).stream()
+                .filter(event -> event.jobId().filter(job.jobId()::equals).isPresent())
+                .toList();
+    }
+
+    // ---- paths and cleanup
+
+    private Path jobDirectory(String jobId) {
+        return config.home().resolve("jobs").resolve(jobId);
+    }
+
+    private Duration leaseLength() {
+        return config.supervisor().interval().multipliedBy(LEASE_TICKS);
+    }
+
+    /** Deletes the mirror ref that the harvest of an {@code author} or {@code fix} job created (the other kinds have none). */
+    private void removeIntakeRef(Job job) {
+        if (job.kind() == JobKind.AUTHOR || job.kind() == JobKind.FIX) {
+            intake.deleteMirrorRef(job.jobId());
+        }
+    }
+
+    private void removeWorkspaces(String jobId) {
+        mirror.removeWorktree(jobId);
+        intake.delete(jobId);
+    }
+
+    private void removeJobDirectory(String jobId) {
+        try {
+            SafeDelete.deleteTree(config.home(), jobDirectory(jobId));
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot delete the job directory", e);
+        }
+    }
+
+    private void removeQuietly(String jobId) {
+        try {
+            removeWorkspaces(jobId);
+        } catch (RuntimeException e) {
+            LOG.warnf("supervisor: cleanup of job %s failed: %s", jobId, e.getClass().getSimpleName());
+        }
+    }
+
+    private void removeContainerQuietly(String name) {
+        try {
+            podman.remove(name);
+        } catch (RuntimeException e) {
+            LOG.warnf("supervisor: cannot remove container %s: %s", name, e.getClass().getSimpleName());
+        }
+    }
+
+    private static int parseInt(String text) {
+        try {
+            return Integer.parseInt(text.strip());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+}

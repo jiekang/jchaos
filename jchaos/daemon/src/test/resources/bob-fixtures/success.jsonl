@@ -1,0 +1,5 @@
+{"type":"message","timestamp":"2026-12-02T10:00:00.000Z","role":"user","content":"Follow the skill jchaos-job-contract."}
+{"type":"message","timestamp":"2026-12-02T10:00:00.000Z","isReasoning":false,"role":"assistant","content":"working"}
+{"type":"tool_use","timestamp":"2026-12-02T10:00:00.000Z","tool_name":"execute_command","tool_id":"tool-1","parameters":{"command":"git status"}}
+{"type":"tool_result","timestamp":"2026-12-02T10:00:00.000Z","tool_id":"tool-1","status":"success","output":"clean"}
+{"type":"result","timestamp":"2026-12-02T10:00:00.000Z","status":"success","stats":{"task_id":"t1","duration_ms":1200,"session_costs":0.05,"max_cost":50,"tool_calls":1}}

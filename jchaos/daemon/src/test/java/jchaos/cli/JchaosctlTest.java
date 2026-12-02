@@ -28,8 +28,12 @@ class JchaosctlTest {
                 .contains("] credentials: ")
                 .contains("] database integrity: ")
                 .contains("] disk space: ")
+                .contains("] egress proxy: ")
                 .contains("] file permissions: ")
-                .contains("] master seed: ");
+                .contains("] git version: ")
+                .contains("] image: ")
+                .contains("] master seed: ")
+                .contains("] podman: ");
         String github = System.getenv("GITHUB_API_KEY");
         String bob = System.getenv("BOB_API_KEY");
         if (github != null && github.length() >= 4) {
