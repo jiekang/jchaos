@@ -20,7 +20,7 @@ guide is accepted.
 ## 2. Bob behaviour *(stage smoke, phase 8)*
 
 * **Error signatures**: Capture the exact `stream-json` events, the stderr and the exit codes that `bob run` produces for an invalid `BOB_API_KEY`, an API or network outage, and reaching `--max-turns` or `--max-cost`. The supervisor's classification ([`architecture/agent-containers.md`](architecture/agent-containers.md#752-supervisor-reaping-protocol)) depends on them. **Status (D9, 2026-12-02): read from the Bob Shell 2.1.0 source in `bob-2.1.0/`, not run** ([7.2.2](architecture/agent-containers.md#722-implementation-notes-and-deviations-wp23-stub-image-entrypoint-prompts)): the `stream-json` events are `message`, `tool_use`, `tool_result`, `error{severity,message}` and `result{status,stats}` (no `init`, no error `code`); a limit is an `error` event followed by a `result` (probably exit 0); authentication and outage failures are `Error: <title>. <description>` on stderr with exit 1 and no event. The classifier, the fixtures and the stub follow this. The IBM documentation lists `last_message` on the `result` event, which the 2.1.0 renderer does not write, and gives no error codes or exit codes. If the real output differs, only `BobOutcomeClassifier` and its fixtures change; an unknown final event is a workload failure that consumes an attempt ([`implementation.md`](implementation.md#139-risks-and-pre-decided-fallbacks)).
-* **Version label**: `bob --version` prints `2.1.0`, then `commit: 8afc0007b` on a second line (2.1.0 run, without a key). The image label `jchaos.bob-version` should hold the first line; `ImageCheck` requires only a non-blank label, so nothing parses it. The Dockerfile sets it in phase 7 (the stub image sets `stub`).
+* **Version label**: `bob --version` prints `2.1.0`, then `commit: 8afc0007b` on a second line (2.1.0 run, without a key). **Decided (owner, 2026-12-03):** the image label `jchaos.bob-version` holds the first line (written into `agent-containers.md` 7.1); `ImageCheck` requires only a non-blank label, so nothing parses it. **Open:** the Dockerfile must set it in phase 7 (the stub image sets `stub`).
 * **Caps and cost units**: Tune `bob.max-turns.<kind>` and `bob.max-cost.<kind>` ([`architecture/configuration-and-operations.md`](architecture/configuration-and-operations.md#101-jchaosproperties-defaults)) from real runs. The initial values are guesses. `--max-cost <number>` is documented in Bobcoins (the 2.1.0 source also says "Bobcoins" in its stored task error, though `bob run --help` says only "Maximum total cost limit" and the `stream-json` limit message prints the number without a unit), so only a real run can confirm that `stats.session_costs` is in the same unit. There is deliberately no global spend cap, so the cost per job and per day reported in `bob.jsonl` (`stats.session_costs`) is the only control and must be watched in stage mode.
 * **Reviewer build and test budget**: A `review` job now builds the JDK with ccache and re-runs `test_targets` inside its 60-minute timeout ([`skills/backport-reviewer/SKILL.md`](../skills/backport-reviewer/SKILL.md)). Measure a cold and a warm-ccache review in phase 7, then adjust the `review` timeout, `bob.max-turns.review`, and `bob.max-cost.review`.
 
@@ -33,5 +33,39 @@ guide is accepted.
 
 ## 4. Repository content and release *(before promotion)*
 
-* **Version Check Format**: Confirm what `java -version` prints for the seeded tree (for example `11.0.34`, or with an `-internal` or `+<build>` suffix, given `DEFAULT_VERSION_PATCH=0` and the `EXTRA` components) and fix the exact comparison that `release.sh` makes ([`implementation.md`](implementation.md#1333-releasesh)). Also confirm that `DEFAULT_VERSION_UPDATE` and `DEFAULT_VERSION_DATE` are the only fields that change between releases in this tree, which the version-bump PR depends on ([`architecture/jobs-and-scheduling.md`](architecture/jobs-and-scheduling.md#542-version-bump)).
+* **Version Check Format**: **Decided (owner, 2026-12-03):** `release.sh` compares the quoted version on the first line of `java -version`, with any suffix from the first `-` or `+` dropped, exactly with the scheduled version; date and vendor are not compared ([`implementation.md`](implementation.md#1333-releasesh)). **Open (phase 7/8):** confirm against the real seeded tree what `java -version` prints (for example `11.0.34`, or with an `-internal` or `+<build>` suffix, given `DEFAULT_VERSION_PATCH=0` and the `EXTRA` components). Also confirm that `DEFAULT_VERSION_UPDATE` and `DEFAULT_VERSION_DATE` are the only fields that change between releases in this tree, which the version-bump PR depends on ([`architecture/jobs-and-scheduling.md`](architecture/jobs-and-scheduling.md#542-version-bump)).
 * **Human Repair of `master`**: A `verification_failed` release is resolved by a human who pushes the fix to `master` and creates a replacement `release/<tag>-*` branch, both with the owner's bypass of the branch protection and rulesets and with the operator's own credential (not the daemon's token), then runs `jchaosctl release-verify <tag> <branch>` ([`architecture/jobs-and-scheduling.md`](architecture/jobs-and-scheduling.md#54-release-and-tagging)). Verify once during the stage smoke that the rulesets leave this possible, then drop this item.
+
+## 5. Tracked follow-ups from phase 3 *(owner decision, 2026-12-03; work packages in [`implementation.md`](implementation.md#136-implementation-phases-and-work-package-catalogue))*
+
+* **Stale-PR janitor has no loop**: nothing calls the janitor yet. WP4.5 must start it from a loop and test that the loop runs it.
+* ~~**`StageE2eTest` uses the system clock**: a run that crosses 00:00 UTC splits the day's events. WP3.6 and WP4.7 take a fixed clock.~~ **Done (2026-12-03):** `StageE2eTest` takes a fixed clock (WP3.6). WP4.7 does the same for its own e2e tests.
+* ~~**Skipped publication ticks are silent**: a pass longer than `jchaos.watch.interval` drops ticks (`concurrentExecution = SKIP`) without a trace.~~ **Done (2026-12-03, WP3.7 follow-up):** `PublicationLoop` logs a WARN for each skipped tick, with the pass duration.
+* **Accepted, no work package:** the Quarkus 4 build WARN "Artifact jchaos-daemon does not have a defined module name" (no `module-info.java`; revisit only if a Quarkus release makes it an error or offers a switch).
+
+## 6. WP7.3 real-run checklist *(owner decision, 2026-12-03; phase 7 and 8)*
+
+These are the open points that only a real run can close. They are collected from [`PROGRESS.md`](../PROGRESS.md) section 7
+(items 3, 8 and 10) and section 5.12 (follow-up (c)), and belong to WP7.2 (egress proxy, systemd) and WP7.3 (real Bob
+signatures) of [`implementation.md`](implementation.md#phase-7-real-agent-assets-parallel-track-after-phase-2). Tick an
+item here (and in the sections above that it repeats) only after a real run has shown the answer.
+
+**Bob egress and proxy** (PROGRESS.md section 7, item 3; WP7.2 and WP7.3; see also section 1 above)
+
+- [ ] The real Bob endpoint hostnames: which hosts `bob run` with an API key really reaches. Trim or confirm the default `proxy.allowed-hosts` (IBM firewall page list plus `bugs.openjdk.org`).
+- [ ] Whether the Bob proxy documentation page (empty in retrieval) adds hosts or a CA setting beyond the default `proxy.allowed-hosts`.
+- [ ] Whether Bob's telemetry (gRPC), MCP and update-check traffic honour `HTTPS_PROXY`, or only fail quietly (no connection may go around the proxy).
+- [ ] Remember that the `doctor` egress check probes only exact hosts and does not probe wildcard entries, so a wildcard host is confirmed only by the real run.
+
+**Bob output signatures** (PROGRESS.md section 7, item 10; WP7.3; see also section 2 above)
+
+- [ ] The real `bob.jsonl` event shapes and the error signatures (invalid key, outage, `--max-turns`, `--max-cost`: stream, stderr, exit code). They are known only from the Bob Shell 2.1.0 source. Until confirmed, an unknown final event is a workload failure that consumes an attempt; if the output differs, only `BobOutcomeClassifier` and its fixtures change.
+
+**Version format** (PROGRESS.md section 7, item 8; WP7.1 and phase 8; see also sections 2 and 4 above)
+
+- [ ] The real seeded tree: what `java -version` prints on its first line (for example `11.0.34`, or with an `-internal` or `+<build>` suffix), checked against the comparison rule of `release.sh`.
+- [ ] The real Dockerfile sets the image label `jchaos.bob-version` to the first line of `bob --version` (for example `2.1.0`, not the `commit:` line).
+
+**Daily summary** (PROGRESS.md section 5.12, follow-up (c))
+
+- [ ] The next release tag and date in the daily summary stay empty (`Optional.empty()`) until phase 5; nothing to run before then, check them once phase 5 lands.

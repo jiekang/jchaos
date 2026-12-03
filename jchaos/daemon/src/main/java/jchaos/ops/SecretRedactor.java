@@ -1,13 +1,18 @@
 package jchaos.ops;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
  * Masks credentials in text before it reaches a log (architecture 11, 12): the exact values of the configured secrets,
- * and anything that has the shape of a GitHub token or an {@code Authorization} header.
+ * their URL-encoded and Base64-encoded forms, and anything that has the shape of a GitHub token or an {@code Authorization} header.
  */
 public final class SecretRedactor {
 
@@ -29,15 +34,41 @@ public final class SecretRedactor {
 
     /** @param values the exact secret values to mask; short values are ignored, they would mask ordinary words */
     public SecretRedactor(List<String> values) {
-        List<String> kept = new ArrayList<>();
+        Set<String> kept = new LinkedHashSet<>();
         for (String value : values) {
             if (value != null && value.length() >= MIN_SECRET_LENGTH) {
                 kept.add(value);
+                try {
+                    String urlEncoded = URLEncoder.encode(value, StandardCharsets.UTF_8);
+                    if (urlEncoded.length() >= MIN_SECRET_LENGTH) {
+                        kept.add(urlEncoded);
+                    }
+                } catch (Exception ignored) {
+                }
+                byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+                String b64 = Base64.getEncoder().encodeToString(bytes);
+                if (b64.length() >= MIN_SECRET_LENGTH) {
+                    kept.add(b64);
+                }
+                String b64NoPad = Base64.getEncoder().withoutPadding().encodeToString(bytes);
+                if (b64NoPad.length() >= MIN_SECRET_LENGTH) {
+                    kept.add(b64NoPad);
+                }
+                String b64Url = Base64.getUrlEncoder().encodeToString(bytes);
+                if (b64Url.length() >= MIN_SECRET_LENGTH) {
+                    kept.add(b64Url);
+                }
+                byte[] headerBytes = ("x-access-token:" + value).getBytes(StandardCharsets.UTF_8);
+                String b64Header = Base64.getEncoder().encodeToString(headerBytes);
+                if (b64Header.length() >= MIN_SECRET_LENGTH) {
+                    kept.add(b64Header);
+                }
             }
         }
+        List<String> sorted = new ArrayList<>(kept);
         // longest first, so that a secret that contains another one is masked as a whole
-        kept.sort((a, b) -> Integer.compare(b.length(), a.length()));
-        this.secrets = List.copyOf(kept);
+        sorted.sort((a, b) -> Integer.compare(b.length(), a.length()));
+        this.secrets = List.copyOf(sorted);
     }
 
     /** A redactor for the secrets in {@code environment}. */

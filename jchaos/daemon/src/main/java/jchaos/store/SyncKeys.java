@@ -34,6 +34,24 @@ public final class SyncKeys {
     /** Issue number of the current daily summary. */
     public static final String DAILY_ISSUE = "daily_issue";
 
+    /** Issue number of the {@code [jchaos] ALERT} issue. */
+    public static final String ALERT_ISSUE = "alert_issue";
+
+    /** Key prefix of the per-candidate published signatures (architecture 4.4.1). */
+    public static final String PUBLISHED_PREFIX = "published:";
+
+    /** Id of the last {@code scan_completed} event whose daily summary was posted. */
+    public static final String SUMMARISED_SCAN = "summarised_scan";
+
+    /** UTC date of the last daily report posted. */
+    public static final String LAST_REPORT_DATE = "last_report_date";
+
+    /** Start of the current GitHub outage; absent when GitHub is reachable. */
+    public static final String GITHUB_UNREACHABLE_SINCE = "github_unreachable_since";
+
+    /** {@code true} after the operator command {@code pause}, {@code false} after {@code resume}. */
+    public static final String DISPATCH_PAUSED = "dispatch_paused";
+
     /** End of a Bob-outage pause, or empty. */
     public static final String DISPATCH_PAUSED_UNTIL = "dispatch_paused_until";
 
@@ -49,6 +67,11 @@ public final class SyncKeys {
     /** The key of the release record of {@code tag}. */
     public static String release(String tag) {
         return RELEASE_PREFIX + tag;
+    }
+
+    /** The key of the published signature of the issue of {@code bugId}. */
+    public static String published(String bugId) {
+        return PUBLISHED_PREFIX + bugId;
     }
 
     /** The key of the version-bump record of {@code tag}. */

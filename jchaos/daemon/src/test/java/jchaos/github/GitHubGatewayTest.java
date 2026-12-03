@@ -1,0 +1,862 @@
+package jchaos.github;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
+import java.net.URI;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import jchaos.config.EnvSecrets;
+import jchaos.config.JchaosConfig;
+import jchaos.config.Mode;
+import jchaos.fakes.TestConfig;
+import jchaos.ops.ClockSkewCheck;
+import jchaos.ops.DoctorCheck;
+import jchaos.ops.TokenScopesCheck;
+import jchaos.store.Event;
+import jchaos.store.EventTypes;
+import jchaos.store.SqliteStateStore;
+import jchaos.store.StoreBeans;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class GitHubGatewayTest {
+
+    private static final Instant NOW = Instant.parse("2026-12-02T12:00:00Z");
+    private static final Clock CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
+    private static final String API_KEY = "ghp_0123456789abcdefABCDEF";
+
+    private WireMockServer wireMock;
+    private SqliteStateStore store;
+    private JchaosConfig config;
+    private EnvSecrets secrets;
+    private List<Duration> sleptDurations;
+    private DefaultGitHubGateway.Sleeper recordingSleeper;
+
+    @TempDir
+    Path home;
+
+    @BeforeEach
+    void setUp() {
+        wireMock = new WireMockServer(WireMockConfiguration.options().dynamicPort());
+        wireMock.start();
+
+        store = SqliteStateStore.open(home.resolve(StoreBeans.DATABASE_FILE), CLOCK);
+        config = TestConfig.of(home, Map.of(
+                "jchaos.repo.slug", "jiekang/jchaos",
+                "jchaos.repo.base-branch", "master",
+                "jchaos.mode", "stage"));
+        secrets = new EnvSecrets(Map.of("GITHUB_API_KEY", API_KEY, "BOB_API_KEY", "bob-secret"));
+
+        sleptDurations = new ArrayList<>();
+        recordingSleeper = sleptDurations::add;
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (wireMock != null) {
+            wireMock.stop();
+        }
+        if (store != null) {
+            store.close();
+        }
+    }
+
+    private DefaultGitHubGateway gateway(Mode mode, Duration pacing) {
+        JchaosConfig customConfig = TestConfig.of(home, Map.of(
+                "jchaos.repo.slug", "jiekang/jchaos",
+                "jchaos.repo.base-branch", "master",
+                "jchaos.mode", mode.wire()));
+        return new DefaultGitHubGateway(
+                customConfig,
+                secrets,
+                store,
+                CLOCK,
+                URI.create(wireMock.baseUrl()),
+                java.net.http.HttpClient.newHttpClient(),
+                Duration.ofSeconds(5),
+                pacing,
+                recordingSleeper);
+    }
+
+    private DefaultGitHubGateway gateway() {
+        return gateway(Mode.STAGE, Duration.ZERO);
+    }
+
+    // ---- Reads
+
+    @Test
+    void backportIssuesReturnsIssuesAndHandlesEtagAndPagination() {
+        DefaultGitHubGateway gw = gateway();
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/issues?labels=backport&state=all&per_page=100"))
+                .withHeader("If-None-Match", equalTo("\"etag1\""))
+                .willReturn(aResponse().withStatus(304)));
+
+        Conditional<List<IssueSnapshot>> notModified = gw.backportIssues(Optional.empty(), Optional.of("\"etag1\""));
+        assertThat(notModified.modified()).isFalse();
+        assertThat(notModified.etag()).contains("\"etag1\"");
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/issues?labels=backport&state=all&per_page=100"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("ETag", "\"etag2\"")
+                        .withHeader("Link", "<" + wireMock.baseUrl() + "/repos/jiekang/jchaos/issues?page=2>; rel=\"next\"")
+                        .withBody("""
+                                [
+                                  {
+                                    "number": 1,
+                                    "title": "[backport] JDK-8212345: foo",
+                                    "body": "body1 <!-- jchaos:v1 {\\"bug_id\\":\\"JDK-8212345\\",\\"commit\\":\\"0123456789abcdef0123456789abcdef01234567\\"} -->",
+                                    "state": "open",
+                                    "labels": [{"name": "backport"}, {"name": "status:discovered"}],
+                                    "updated_at": "2026-12-02T10:00:00Z"
+                                  },
+                                  {
+                                    "number": 2,
+                                    "title": "A pull request",
+                                    "body": "pr body",
+                                    "state": "open",
+                                    "pull_request": {},
+                                    "labels": [{"name": "backport"}],
+                                    "updated_at": "2026-12-02T10:00:00Z"
+                                  }
+                                ]
+                                """)));
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/issues?page=2"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("""
+                                [
+                                  {
+                                    "number": 3,
+                                    "title": "[backport] JDK-8212346: bar",
+                                    "body": "body2",
+                                    "state": "closed",
+                                    "labels": [{"name": "backport"}, {"name": "status:merged"}],
+                                    "updated_at": "2026-12-02T11:00:00Z"
+                                  }
+                                ]
+                                """)));
+
+        Conditional<List<IssueSnapshot>> res = gw.backportIssues(Optional.empty(), Optional.empty());
+        assertThat(res.modified()).isTrue();
+        assertThat(res.etag()).contains("\"etag2\"");
+        List<IssueSnapshot> list = res.value().orElseThrow();
+        assertThat(list).hasSize(2);
+        assertThat(list.get(0).number()).isEqualTo(1);
+        assertThat(list.get(0).open()).isTrue();
+        assertThat(list.get(0).marker()).isPresent();
+        assertThat(list.get(1).number()).isEqualTo(3);
+        assertThat(list.get(1).open()).isFalse();
+    }
+
+    @Test
+    void issueReturnsIssueOrEmptyOn404() {
+        DefaultGitHubGateway gw = gateway();
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/issues/10"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("""
+                                {
+                                  "number": 10,
+                                  "title": "Issue 10",
+                                  "body": "Body 10",
+                                  "state": "open",
+                                  "labels": [{"name": "backport"}],
+                                  "updated_at": "2026-12-02T10:00:00Z"
+                                }
+                                """)));
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/issues/999"))
+                .willReturn(aResponse().withStatus(404)));
+
+        Optional<IssueSnapshot> found = gw.issue(10);
+        assertThat(found).isPresent();
+        assertThat(found.get().number()).isEqualTo(10);
+        assertThat(found.get().title()).isEqualTo("Issue 10");
+
+        Optional<IssueSnapshot> notFound = gw.issue(999);
+        assertThat(notFound).isEmpty();
+    }
+
+    @Test
+    void findIssueByMarkerFindsMatchingIssue() {
+        DefaultGitHubGateway gw = gateway();
+        Markers.BackportMarker marker = new Markers.BackportMarker("JDK-8212345", "0123456789abcdef0123456789abcdef01234567");
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/issues?labels=backport&state=all&sort=created&direction=asc&per_page=100"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("""
+                                [
+                                  {
+                                    "number": 15,
+                                    "title": "[backport] JDK-8212345",
+                                    "body": "some text <!-- jchaos:v1 {\\"bug_id\\":\\"JDK-8212345\\",\\"commit\\":\\"0123456789abcdef0123456789abcdef01234567\\"} -->",
+                                    "state": "open",
+                                    "labels": [{"name": "backport"}],
+                                    "updated_at": "2026-12-02T10:00:00Z"
+                                  }
+                                ]
+                                """)));
+
+        Optional<IssueSnapshot> found = gw.findIssueByMarker(marker);
+        assertThat(found).isPresent();
+        assertThat(found.get().number()).isEqualTo(15);
+    }
+
+    @Test
+    void findIssueByTitleFindsMatchingIssue() {
+        DefaultGitHubGateway gw = gateway();
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/issues?state=all&sort=created&direction=desc&per_page=100"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("""
+                                [
+                                  {
+                                    "number": 20,
+                                    "title": "[jchaos] Control",
+                                    "body": "control issue",
+                                    "state": "open",
+                                    "labels": [],
+                                    "updated_at": "2026-12-02T10:00:00Z"
+                                  }
+                                ]
+                                """)));
+
+        Optional<IssueSnapshot> found = gw.findIssueByTitle("[jchaos] Control");
+        assertThat(found).isPresent();
+        assertThat(found.get().number()).isEqualTo(20);
+    }
+
+    @Test
+    void openBackportPullsReturnsOnlyBackportPulls() {
+        DefaultGitHubGateway gw = gateway();
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/pulls?state=open&per_page=100"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("""
+                                [
+                                  {
+                                    "number": 101,
+                                    "title": "Backport PR",
+                                    "body": "pr body",
+                                    "state": "open",
+                                    "head": {"ref": "backport/JDK-8212345-fix", "sha": "1111111111111111111111111111111111111111"},
+                                    "base": {"ref": "master"},
+                                    "merged": false,
+                                    "labels": [],
+                                    "updated_at": "2026-12-02T10:00:00Z"
+                                  },
+                                  {
+                                    "number": 102,
+                                    "title": "Other PR",
+                                    "body": "other body",
+                                    "state": "open",
+                                    "head": {"ref": "feature/foo", "sha": "2222222222222222222222222222222222222222"},
+                                    "base": {"ref": "master"},
+                                    "merged": false,
+                                    "labels": [],
+                                    "updated_at": "2026-12-02T10:00:00Z"
+                                  }
+                                ]
+                                """)));
+
+        Conditional<List<PullSnapshot>> pulls = gw.openBackportPulls(Optional.empty());
+        assertThat(pulls.modified()).isTrue();
+        List<PullSnapshot> list = pulls.value().orElseThrow();
+        assertThat(list).hasSize(1);
+        assertThat(list.get(0).number()).isEqualTo(101);
+        assertThat(list.get(0).headRef()).isEqualTo("backport/JDK-8212345-fix");
+    }
+
+    @Test
+    void pullReturnsPullSnapshotOrEmptyOn404() {
+        DefaultGitHubGateway gw = gateway();
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/pulls/101"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("""
+                                {
+                                  "number": 101,
+                                  "title": "Backport PR",
+                                  "body": "pr body",
+                                  "state": "open",
+                                  "head": {"ref": "backport/JDK-8212345-fix", "sha": "1111111111111111111111111111111111111111"},
+                                  "base": {"ref": "master"},
+                                  "merged": false,
+                                  "labels": [],
+                                  "updated_at": "2026-12-02T10:00:00Z"
+                                }
+                                """)));
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/pulls/999"))
+                .willReturn(aResponse().withStatus(404)));
+
+        assertThat(gw.pull(101)).isPresent();
+        assertThat(gw.pull(999)).isEmpty();
+    }
+
+    @Test
+    void reviewsReturnsListOfReviews() {
+        DefaultGitHubGateway gw = gateway();
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/pulls/101/reviews?per_page=100"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("""
+                                [
+                                  {
+                                    "id": 501,
+                                    "user": {"login": "jiekang"},
+                                    "commit_id": "1111111111111111111111111111111111111111",
+                                    "body": "looks good"
+                                  }
+                                ]
+                                """)));
+
+        List<ReviewSnapshot> reviews = gw.reviews(101);
+        assertThat(reviews).hasSize(1);
+        assertThat(reviews.get(0).id()).isEqualTo(501L);
+        assertThat(reviews.get(0).authorLogin()).isEqualTo("jiekang");
+    }
+
+    @Test
+    void workflowRunsAndJobsAreRetrieved() {
+        DefaultGitHubGateway gw = gateway();
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/actions/runs?head_sha=1111111111111111111111111111111111111111&event=push"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("""
+                                {
+                                  "workflow_runs": [
+                                    {
+                                      "id": 801,
+                                      "name": "OpenJDK GHA Sanity Checks",
+                                      "head_sha": "1111111111111111111111111111111111111111",
+                                      "head_branch": "backport/x",
+                                      "status": "completed",
+                                      "conclusion": "success",
+                                      "created_at": "2026-12-02T10:00:00Z"
+                                    }
+                                  ]
+                                }
+                                """)));
+
+        Conditional<List<WorkflowRun>> runs = gw.workflowRuns("1111111111111111111111111111111111111111", Optional.empty());
+        assertThat(runs.modified()).isTrue();
+        assertThat(runs.value().orElseThrow()).hasSize(1);
+        assertThat(runs.value().get().get(0).runId()).isEqualTo(801L);
+        assertThat(runs.value().get().get(0).completed()).isTrue();
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/actions/runs/801/jobs?per_page=100"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("""
+                                {
+                                  "jobs": [
+                                    {
+                                      "id": 901,
+                                      "name": "build-linux-x64",
+                                      "status": "completed",
+                                      "conclusion": "success"
+                                    }
+                                  ]
+                                }
+                                """)));
+
+        List<WorkflowJob> jobs = gw.workflowJobs(801L);
+        assertThat(jobs).hasSize(1);
+        assertThat(jobs.get(0).jobId()).isEqualTo(901L);
+        assertThat(jobs.get(0).succeeded()).isTrue();
+    }
+
+    @Test
+    void jobLogTruncatesToMaxBytes() {
+        DefaultGitHubGateway gw = gateway();
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/actions/jobs/901/logs"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("1234567890abcdef")));
+
+        String log = gw.jobLog(901L, 5);
+        assertThat(log).isEqualTo("12345");
+    }
+
+    @Test
+    void remoteBranchAndBranches() {
+        DefaultGitHubGateway gw = gateway();
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/git/ref/heads/master"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("{\"object\": {\"sha\": \"abcdef1234567890abcdef1234567890abcdef12\"}}")));
+
+        Optional<String> masterSha = gw.remoteBranch("master");
+        assertThat(masterSha).contains("abcdef1234567890abcdef1234567890abcdef12");
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/git/matching-refs/heads/backport/"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("""
+                                [
+                                  {
+                                    "ref": "refs/heads/backport/JDK-8212345-fix",
+                                    "object": {"sha": "1111111111111111111111111111111111111111"}
+                                  }
+                                ]
+                                """)));
+
+        Map<String, String> branches = gw.remoteBranches("backport/");
+        assertThat(branches).containsEntry("backport/JDK-8212345-fix", "1111111111111111111111111111111111111111");
+    }
+
+    @Test
+    void remoteTagHandlesAnnotatedAndLightweightTags() {
+        DefaultGitHubGateway gw = gateway();
+
+        // Lightweight tag
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/git/ref/tags/v1.0"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("{\"object\": {\"type\": \"commit\", \"sha\": \"commit1111\"}}")));
+
+        assertThat(gw.remoteTag("v1.0")).contains("commit1111");
+
+        // Annotated tag
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/git/ref/tags/jdk-11.0.34-ga"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("{\"object\": {\"type\": \"tag\", \"sha\": \"tagobject2222\"}}")));
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/git/tags/tagobject2222"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("{\"object\": {\"sha\": \"peeledcommit3333\"}}")));
+
+        assertThat(gw.remoteTag("jdk-11.0.34-ga")).contains("peeledcommit3333");
+    }
+
+    @Test
+    void authenticatedLoginAndRateLimitAndLabels() {
+        DefaultGitHubGateway gw = gateway();
+
+        wireMock.stubFor(get(urlEqualTo("/user"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("X-OAuth-Scopes", "repo, read:org")
+                        .withBody("{\"login\": \"jiekang\"}")));
+
+        assertThat(gw.authenticatedLogin()).isEqualTo("jiekang");
+        assertThat(gw.tokenScopes()).contains("repo, read:org");
+
+        wireMock.stubFor(get(urlEqualTo("/rate_limit"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Date", "Wed, 02 Dec 2026 12:00:00 GMT")
+                        .withBody("{\"rate\": {\"limit\": 5000, \"remaining\": 4990, \"reset\": 1764676800}}")));
+
+        RateLimit rl = gw.rateLimit();
+        assertThat(rl.limit()).isEqualTo(5000);
+        assertThat(rl.remaining()).isEqualTo(4990);
+        assertThat(gw.serverTime()).isEqualTo(Instant.parse("2026-12-02T12:00:00Z"));
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/labels?per_page=100"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("[{\"name\": \"backport\"}, {\"name\": \"status:discovered\"}]")));
+
+        assertThat(gw.labels()).containsExactlyInAnyOrder("backport", "status:discovered");
+    }
+
+    // ---- Ledger Writes
+
+    @Test
+    void ensureIssueCreatesWithIntentWhenMissingAndAdoptsWhenPresent() {
+        DefaultGitHubGateway gw = gateway();
+        Markers.BackportMarker marker = new Markers.BackportMarker("JDK-8212345", "0123456789abcdef0123456789abcdef01234567");
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/issues?labels=backport&state=all&sort=created&direction=asc&per_page=100"))
+                .willReturn(aResponse().withStatus(200).withBody("[]")));
+
+        wireMock.stubFor(post(urlEqualTo("/repos/jiekang/jchaos/issues"))
+                .willReturn(aResponse()
+                        .withStatus(201)
+                        .withBody("""
+                                {
+                                  "number": 42,
+                                  "title": "[backport] JDK-8212345: foo",
+                                  "body": "desc\\n\\n<!-- jchaos:v1 {\\"bug_id\\":\\"JDK-8212345\\",\\"commit\\":\\"0123456789abcdef0123456789abcdef01234567\\"} -->",
+                                  "state": "open",
+                                  "labels": [{"name": "backport"}],
+                                  "updated_at": "2026-12-02T10:00:00Z"
+                                }
+                                """)));
+
+        Created<IssueSnapshot> created = gw.ensureIssue(
+                OpContext.bug("JDK-8212345"),
+                marker,
+                "[backport] JDK-8212345: foo",
+                "desc",
+                Set.of("backport"));
+
+        assertThat(created.created()).isTrue();
+        assertThat(created.value().number()).isEqualTo(42);
+
+        // Verify events in store: intent and intent_done
+        List<Event> events = store.eventsByType(EventTypes.INTENT, 0, 10);
+        assertThat(events).hasSize(1);
+        assertThat(events.get(0).detailJson().orElseThrow()).contains("ensure_issue");
+
+        List<Event> doneEvents = store.eventsByType(EventTypes.INTENT_DONE, 0, 10);
+        assertThat(doneEvents).hasSize(1);
+        assertThat(doneEvents.get(0).detailJson().orElseThrow()).contains("created");
+    }
+
+    @Test
+    void ensureIssueByTitleCreatesAndAdopts() {
+        DefaultGitHubGateway gw = gateway();
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/issues?state=all&sort=created&direction=desc&per_page=100"))
+                .willReturn(aResponse().withStatus(200).withBody("[]")));
+
+        wireMock.stubFor(post(urlEqualTo("/repos/jiekang/jchaos/issues"))
+                .willReturn(aResponse()
+                        .withStatus(201)
+                        .withBody("""
+                                {
+                                  "number": 55,
+                                  "title": "[jchaos] Daily scan",
+                                  "body": "summary body",
+                                  "state": "open",
+                                  "labels": [],
+                                  "updated_at": "2026-12-02T10:00:00Z"
+                                }
+                                """)));
+
+        Created<IssueSnapshot> created = gw.ensureIssueByTitle(
+                OpContext.none(),
+                "[jchaos] Daily scan",
+                "summary body",
+                Set.of());
+
+        assertThat(created.created()).isTrue();
+        assertThat(created.value().number()).isEqualTo(55);
+    }
+
+    @Test
+    void updateIssueUpdatesFieldsAndPreservesMarker() {
+        DefaultGitHubGateway gw = gateway();
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/issues/42"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("""
+                                {
+                                  "number": 42,
+                                  "title": "Title",
+                                  "body": "old body <!-- jchaos:v1 {\\"bug_id\\":\\"JDK-8212345\\",\\"commit\\":\\"0123456789abcdef0123456789abcdef01234567\\"} -->",
+                                  "state": "open",
+                                  "labels": [],
+                                  "updated_at": "2026-12-02T10:00:00Z"
+                                }
+                                """)));
+
+        wireMock.stubFor(patch(urlEqualTo("/repos/jiekang/jchaos/issues/42"))
+                .withRequestBody(matchingJsonPath("$.body", containing("<!-- jchaos:v1")))
+                .withRequestBody(matchingJsonPath("$.state", equalTo("closed")))
+                .withRequestBody(matchingJsonPath("$.state_reason", equalTo("completed")))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("""
+                                {
+                                  "number": 42,
+                                  "title": "Title",
+                                  "body": "new body\\n\\n<!-- jchaos:v1 {\\"bug_id\\":\\"JDK-8212345\\",\\"commit\\":\\"0123456789abcdef0123456789abcdef01234567\\"} -->",
+                                  "state": "closed",
+                                  "labels": [],
+                                  "updated_at": "2026-12-02T11:00:00Z"
+                                }
+                                """)));
+
+        IssueSnapshot updated = gw.updateIssue(
+                OpContext.bug("JDK-8212345"),
+                42,
+                new IssueUpdate(
+                        Optional.empty(),
+                        Optional.of("new body"),
+                        Optional.of(IssueUpdate.State.CLOSED),
+                        Optional.of(IssueUpdate.Reason.COMPLETED)));
+
+        assertThat(updated.open()).isFalse();
+    }
+
+    @Test
+    void ensureCommentPostsWithMarkerAndAdoptsIfAlreadyPresent() {
+        DefaultGitHubGateway gw = gateway();
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/issues/42/comments?per_page=100"))
+                .willReturn(aResponse().withStatus(200).withBody("[]")));
+
+        wireMock.stubFor(post(urlEqualTo("/repos/jiekang/jchaos/issues/42/comments"))
+                .withRequestBody(matchingJsonPath("$.body", containing("<!-- jchaos:comment review-1 -->")))
+                .willReturn(aResponse()
+                        .withStatus(201)
+                        .withBody("{\"id\": 701}")));
+
+        Created<Long> comment = gw.ensureComment(OpContext.bug("JDK-8212345"), 42, "review-1", "review verdict");
+        assertThat(comment.created()).isTrue();
+        assertThat(comment.value()).isEqualTo(701L);
+
+        // When already present
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/issues/42/comments?per_page=100"))
+                .willReturn(aResponse().withStatus(200).withBody("""
+                        [
+                          {"id": 701, "body": "review verdict\\n\\n<!-- jchaos:comment review-1 -->"}
+                        ]
+                        """)));
+
+        Created<Long> adopted = gw.ensureComment(OpContext.bug("JDK-8212345"), 42, "review-1", "review verdict");
+        assertThat(adopted.created()).isFalse();
+        assertThat(adopted.value()).isEqualTo(701L);
+    }
+
+    @Test
+    void setIssueLabelsPreservesHumanLabelsAndRejectsInvalidLabels() {
+        DefaultGitHubGateway gw = gateway();
+
+        assertThatThrownBy(() -> gw.setIssueLabels(OpContext.none(), 42, Set.of("human-custom-label")))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/issues/42"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("""
+                                {
+                                  "number": 42,
+                                  "title": "Title",
+                                  "body": "Body",
+                                  "state": "open",
+                                  "labels": [{"name": "human-label"}, {"name": "status:discovered"}],
+                                  "updated_at": "2026-12-02T10:00:00Z"
+                                }
+                                """)));
+
+        wireMock.stubFor(put(urlEqualTo("/repos/jiekang/jchaos/issues/42/labels"))
+                .withRequestBody(matchingJsonPath("$.labels", containing("human-label")))
+                .withRequestBody(matchingJsonPath("$.labels", containing("status:queued")))
+                .willReturn(aResponse().withStatus(200).withBody("[]")));
+
+        gw.setIssueLabels(OpContext.none(), 42, Set.of("status:queued"));
+
+        wireMock.verify(putRequestedFor(urlEqualTo("/repos/jiekang/jchaos/issues/42/labels")));
+    }
+
+    @Test
+    void ensureLabelCreatesAndHandles422() {
+        DefaultGitHubGateway gw = gateway();
+
+        wireMock.stubFor(post(urlEqualTo("/repos/jiekang/jchaos/labels"))
+                .withRequestBody(matchingJsonPath("$.name", equalTo("status:queued")))
+                .willReturn(aResponse().withStatus(201).withBody("{\"name\": \"status:queued\"}")));
+
+        Created<String> created = gw.ensureLabel(OpContext.none(), "status:queued");
+        assertThat(created.created()).isTrue();
+
+        wireMock.stubFor(post(urlEqualTo("/repos/jiekang/jchaos/labels"))
+                .withRequestBody(matchingJsonPath("$.name", equalTo("status:queued")))
+                .willReturn(aResponse().withStatus(422).withBody("{\"message\": \"already exists\"}")));
+
+        Created<String> existing = gw.ensureLabel(OpContext.none(), "status:queued");
+        assertThat(existing.created()).isFalse();
+    }
+
+    // ---- Pacing
+
+    @Test
+    void pacingDelaysConsecutiveContentWrites() {
+        DefaultGitHubGateway gw = gateway(Mode.STAGE, Duration.ofSeconds(5));
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/issues?state=all&sort=created&direction=desc&per_page=100"))
+                .willReturn(aResponse().withStatus(200).withBody("[]")));
+        wireMock.stubFor(post(urlEqualTo("/repos/jiekang/jchaos/issues"))
+                .willReturn(aResponse()
+                        .withStatus(201)
+                        .withBody("{\"number\": 1, \"title\": \"T1\", \"body\": \"B1\", \"state\": \"open\", \"labels\": [], \"updated_at\": \"2026-12-02T10:00:00Z\"}")));
+
+        gw.ensureIssueByTitle(OpContext.none(), "T1", "B1", Set.of());
+        assertThat(sleptDurations).isEmpty();
+
+        // Second content write immediately after should trigger sleep
+        gw.ensureIssueByTitle(OpContext.none(), "T2", "B2", Set.of());
+        assertThat(sleptDurations).hasSize(1);
+        assertThat(sleptDurations.get(0)).isLessThanOrEqualTo(Duration.ofSeconds(5));
+    }
+
+    // ---- Error cases and rate limits
+
+    @Test
+    void rateLimitWithRetryAfterThrowsRateLimitedException() {
+        DefaultGitHubGateway gw = gateway();
+
+        wireMock.stubFor(get(urlEqualTo("/user"))
+                .willReturn(aResponse()
+                        .withStatus(403)
+                        .withHeader("Retry-After", "120")));
+
+        assertThatThrownBy(gw::authenticatedLogin)
+                .isInstanceOf(RateLimitedException.class)
+                .satisfies(e -> {
+                    RateLimitedException rle = (RateLimitedException) e;
+                    assertThat(rle.resetAt()).isEqualTo(NOW.plusSeconds(120));
+                });
+    }
+
+    @Test
+    void rateLimitWithResetHeaderThrowsRateLimitedException() {
+        DefaultGitHubGateway gw = gateway();
+
+        wireMock.stubFor(get(urlEqualTo("/user"))
+                .willReturn(aResponse()
+                        .withStatus(403)
+                        .withHeader("X-RateLimit-Remaining", "0")
+                        .withHeader("X-RateLimit-Reset", "1764677000")));
+
+        assertThatThrownBy(gw::authenticatedLogin)
+                .isInstanceOf(RateLimitedException.class)
+                .satisfies(e -> {
+                    RateLimitedException rle = (RateLimitedException) e;
+                    assertThat(rle.resetAt()).isEqualTo(Instant.ofEpochSecond(1764677000L));
+                });
+    }
+
+    @Test
+    void serverErrorsThrowGitHubUnavailableException() {
+        DefaultGitHubGateway gw = gateway();
+
+        wireMock.stubFor(get(urlEqualTo("/user"))
+                .willReturn(aResponse().withStatus(500)));
+
+        assertThatThrownBy(gw::authenticatedLogin)
+                .isInstanceOf(GitHubUnavailableException.class);
+    }
+
+    // ---- Stage Mode Refusal
+
+    @Test
+    void stageModeRefusesCodeWritesAndRecordsStageBlockedEvent() {
+        DefaultGitHubGateway gw = gateway(Mode.STAGE, Duration.ZERO);
+        OpContext ctx = OpContext.bug("JDK-8212345");
+
+        assertThatThrownBy(() -> gw.pushBranch(ctx, "backport/JDK-8212345-fix", "1111", false))
+                .isInstanceOf(StageModeException.class)
+                .satisfies(e -> assertThat(((StageModeException) e).operation()).isEqualTo(GatewayOperation.PUSH_BRANCH));
+
+        assertThatThrownBy(() -> gw.pushTag(ctx, "jdk-11.0.34-ga"))
+                .isInstanceOf(StageModeException.class);
+
+        assertThatThrownBy(() -> gw.deleteBranch(ctx, "backport/JDK-8212345-fix"))
+                .isInstanceOf(StageModeException.class);
+
+        assertThatThrownBy(() -> gw.ensurePull(ctx, new Markers.BackportMarker("JDK-8212345", "0123456789abcdef0123456789abcdef01234567"), "backport/x", "T", "B"))
+                .isInstanceOf(StageModeException.class);
+
+        assertThatThrownBy(() -> gw.updatePull(ctx, 10, Optional.of("New Title"), Optional.empty()))
+                .isInstanceOf(StageModeException.class);
+
+        assertThatThrownBy(() -> gw.closePull(ctx, 10, "reject"))
+                .isInstanceOf(StageModeException.class);
+
+        assertThatThrownBy(() -> gw.setPullLabels(ctx, 10, Set.of("review:approved")))
+                .isInstanceOf(StageModeException.class);
+
+        assertThatThrownBy(() -> gw.postReview(ctx, 10, "1111", ReviewEvent.COMMENT, "verdict"))
+                .isInstanceOf(StageModeException.class);
+
+        assertThatThrownBy(() -> gw.mergePull(ctx, 10, "1111", "T", "M"))
+                .isInstanceOf(StageModeException.class);
+
+        assertThatThrownBy(() -> gw.updateBranch(ctx, 10, "1111"))
+                .isInstanceOf(StageModeException.class);
+
+        List<Event> blockedEvents = store.eventsByType(EventTypes.STAGE_BLOCKED, 0, 50);
+        assertThat(blockedEvents).hasSize(10);
+        assertThat(blockedEvents.get(0).detailJson().orElseThrow()).contains("PUSH_BRANCH").contains("backport/JDK-8212345-fix");
+    }
+
+    // ---- Doctor checks: Token scopes & Clock skew
+
+    @Test
+    void tokenScopesCheckScenarios() {
+        DefaultGitHubGateway gw = gateway();
+        TokenScopesCheck check = new TokenScopesCheck(gw, secrets);
+
+        // Valid classic token
+        wireMock.stubFor(get(urlEqualTo("/user"))
+                .willReturn(aResponse().withStatus(200).withHeader("X-OAuth-Scopes", "repo, read:org").withBody("{}")));
+        DoctorCheck.Result r1 = check.run();
+        assertThat(r1.status()).isEqualTo(DoctorCheck.Status.PASS);
+        assertThat(r1.message()).contains("repo, read:org");
+
+        // Fine-grained token (no header)
+        wireMock.stubFor(get(urlEqualTo("/user"))
+                .willReturn(aResponse().withStatus(200).withBody("{}")));
+        DoctorCheck.Result r2 = check.run();
+        assertThat(r2.status()).isEqualTo(DoctorCheck.Status.PASS);
+        assertThat(r2.message()).contains("fine-grained");
+
+        // Missing repo scope
+        wireMock.stubFor(get(urlEqualTo("/user"))
+                .willReturn(aResponse().withStatus(200).withHeader("X-OAuth-Scopes", "read:org").withBody("{}")));
+        DoctorCheck.Result r3 = check.run();
+        assertThat(r3.status()).isEqualTo(DoctorCheck.Status.FAIL);
+        assertThat(r3.message()).contains("missing required scope");
+
+        // Prohibited scope
+        wireMock.stubFor(get(urlEqualTo("/user"))
+                .willReturn(aResponse().withStatus(200).withHeader("X-OAuth-Scopes", "repo, workflow").withBody("{}")));
+        DoctorCheck.Result r4 = check.run();
+        assertThat(r4.status()).isEqualTo(DoctorCheck.Status.FAIL);
+        assertThat(r4.message()).contains("prohibited scope");
+    }
+
+    @Test
+    void clockSkewCheckScenarios() {
+        DefaultGitHubGateway gw = gateway();
+        ClockSkewCheck check = new ClockSkewCheck(gw, secrets, CLOCK);
+
+        // Within tolerance (10 seconds skew)
+        wireMock.stubFor(get(urlEqualTo("/rate_limit"))
+                .willReturn(aResponse().withStatus(200).withHeader("Date", "Wed, 02 Dec 2026 12:00:10 GMT").withBody("{}")));
+        DoctorCheck.Result r1 = check.run();
+        assertThat(r1.status()).isEqualTo(DoctorCheck.Status.PASS);
+        assertThat(r1.message()).contains("tolerance 300s");
+
+        // Exceeds tolerance (400 seconds skew)
+        wireMock.stubFor(get(urlEqualTo("/rate_limit"))
+                .willReturn(aResponse().withStatus(200).withHeader("Date", "Wed, 02 Dec 2026 12:06:40 GMT").withBody("{}")));
+        DoctorCheck.Result r2 = check.run();
+        assertThat(r2.status()).isEqualTo(DoctorCheck.Status.FAIL);
+        assertThat(r2.message()).contains("exceeds tolerance 300s");
+    }
+}

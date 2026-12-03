@@ -172,6 +172,20 @@ class StubBobTest {
     }
 
     @Test
+    void theTriageVerdictScenariosAreSelectedByBugIdAndPassTheSchema() throws Exception {
+        job("triage", "JDK-9000013");
+        assertThat(run().exit()).isZero();
+        assertThat(JobContract.validateResult(result())).isEmpty();
+        assertThat(result()).contains("\"outcome\": \"EXCLUDE\"").contains("\"security\": false");
+
+        Files.delete(jobDir.resolve("result.json"));
+        job("triage", "JDK-9000014");
+        assertThat(run().exit()).isZero();
+        assertThat(JobContract.validateResult(result())).isEmpty();
+        assertThat(result()).contains("\"outcome\": \"ACCEPT\"").contains("\"security\": true");
+    }
+
+    @Test
     void theOomScenarioRefusesToRunWithoutAMemoryLimit() throws Exception {
         job("author", "JDK-9000004");
         Path memoryMax = Path.of("/sys/fs/cgroup/memory.max");

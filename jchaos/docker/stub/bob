@@ -16,7 +16,9 @@ confirms them with a real run): no `init` event and no error `code`. A limit is 
 
 Scenario selection, first match wins: the file /job/stub-scenario, the variable STUB_SCENARIO, the bug id of job.json
 (table BY_BUG below), else `success`. Scenarios: success, limit_turns, limit_cost, auth_error, outage, oom, timeout,
-invalid_result, missing_result, nonzero_exit, hostile, hostile_commondir.
+invalid_result, missing_result, nonzero_exit, hostile, hostile_commondir, triage_exclude, triage_security. The last two
+are triage verdicts for the phase 3 stage tests (WP3.6): `triage_exclude` ends with EXCLUDE, `triage_security` with
+ACCEPT and `security: true`. Any other kind of job treats them as `success`.
 """
 
 import json
@@ -42,6 +44,8 @@ BY_BUG = {
     "JDK-9000010": "auth_error",
     "JDK-9000011": "limit_cost",
     "JDK-9000012": "hostile_commondir",
+    "JDK-9000013": "triage_exclude",
+    "JDK-9000014": "triage_security",
 }
 
 EXPECTED = [
@@ -126,10 +130,14 @@ def commit_change(job):
     return git("rev-parse", "HEAD")
 
 
-def success_result(job):
+def success_result(job, scenario="success"):
     base = {"schema": "jchaos.result.v1", "kind": job["kind"], "bug_id": job["bug_id"]}
     kind = job["kind"]
     if kind == "triage":
+        if scenario == "triage_exclude":
+            return {**base, "outcome": "EXCLUDE", "security": False, "summary": "Stub triage: excluded."}
+        if scenario == "triage_security":
+            return {**base, "outcome": "ACCEPT", "security": True, "summary": "Stub triage: accepted, security fix."}
         return {**base, "outcome": "ACCEPT", "security": False, "summary": "Stub triage: accepted."}
     if kind == "review":
         return {
@@ -208,8 +216,8 @@ def main():
     scenario = scenario_of(job)
     emit({"type": "message", "isReasoning": False, "role": "assistant", "content": "stub working on " + job["bug_id"]})
 
-    if scenario == "success":
-        write_result(success_result(job))
+    if scenario in ("success", "triage_exclude", "triage_security"):
+        write_result(success_result(job, scenario))
         emit_result()
         return 0
     if scenario == "hostile":

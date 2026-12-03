@@ -20,7 +20,15 @@ import picocli.CommandLine.Spec;
         name = "jchaos",
         mixinStandardHelpOptions = true,
         description = "Run the jchaos daemon (no subcommand) or the operator CLI",
-        subcommands = {StatusCommand.class, DoctorCommand.class})
+        subcommands = {
+            StatusCommand.class,
+            DoctorCommand.class,
+            PauseCommand.class,
+            ResumeCommand.class,
+            ScanNowCommand.class,
+            CancelCommand.class,
+            GcCommand.class
+        })
 public class JchaosCommand implements Callable<Integer> {
 
     @Inject

@@ -41,4 +41,20 @@ class RedactingLogFilterTest {
         assertThat(new RedactingLogFilter().isLoggable(record)).isTrue();
         assertThat(record.getMessage()).isEqualTo("plain message");
     }
+
+    @Test
+    void redactsMdcAndThrownExceptionMessages() {
+        ExtLogRecord record = new ExtLogRecord(Level.SEVERE, "failed operation", ExtLogRecord.FormatStyle.NO_FORMAT, "test");
+        record.putMdc("token", "ghp_0123456789abcdefABCDEF");
+        record.putMdc("safe_key", "safe_val");
+        record.setThrown(new RuntimeException("failed with token ghp_0123456789abcdefABCDEF in url"));
+
+        boolean loggable = new RedactingLogFilter().isLoggable(record);
+
+        assertThat(loggable).isTrue();
+        assertThat(record.getMdc("token")).isEqualTo("***");
+        assertThat(record.getMdc("safe_key")).isEqualTo("safe_val");
+        assertThat(record.getThrown().getMessage()).isEqualTo("failed with token *** in url");
+        assertThat(record.getThrown().toString()).contains("RuntimeException: failed with token *** in url");
+    }
 }

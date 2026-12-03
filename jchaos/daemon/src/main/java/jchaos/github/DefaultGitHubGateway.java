@@ -1,0 +1,1079 @@
+package jchaos.github;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import java.io.IOException;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import jchaos.config.EnvSecrets;
+import jchaos.config.JchaosConfig;
+import jchaos.config.Mode;
+import jchaos.ops.SecretRedactor;
+import jchaos.store.Durability;
+import jchaos.store.EventTypes;
+import jchaos.store.Intent;
+import jchaos.store.NewEvent;
+import jchaos.store.StateStore;
+
+/**
+ * Standard REST implementation of {@link GitHubGateway} (architecture 3.2, 4.3, 4.4, 11).
+ */
+@ApplicationScoped
+public class DefaultGitHubGateway implements GitHubGateway {
+
+    public static final Duration DEFAULT_CONNECT_TIMEOUT = Duration.ofSeconds(10);
+    public static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(30);
+    public static final Duration DEFAULT_PACING = Duration.ofSeconds(5);
+    public static final int DEFAULT_MAX_RETRIES = 2;
+
+    private static final String API_VERSION = "2022-11-28";
+    private static final String USER_AGENT = "jchaos-daemon";
+    private static final Pattern NEXT_LINK_PATTERN = Pattern.compile("<([^>]+)>;\\s*rel=\"next\"");
+    private static final Pattern COMMENT_DEDUPE_PATTERN = Pattern.compile("<!-- jchaos:comment ([^\\r\\n]+?) -->");
+
+    @FunctionalInterface
+    public interface Sleeper {
+        void sleep(Duration duration) throws InterruptedException;
+    }
+
+    private final HttpClient httpClient;
+    private final ObjectMapper json;
+    private final JchaosConfig config;
+    private final EnvSecrets secrets;
+    private final StateStore store;
+    private final Clock clock;
+    private final URI apiBaseUri;
+    private final RefAllowlist refAllowlist;
+    private final Duration requestTimeout;
+    private final Duration pacing;
+    private final Sleeper sleeper;
+    private final AtomicReference<Instant> lastContentWriteTime;
+    private final SecretRedactor redactor;
+
+    @Inject
+    public DefaultGitHubGateway(
+            JchaosConfig config,
+            EnvSecrets secrets,
+            StateStore store,
+            Clock clock) {
+        this(config, secrets, store, clock, URI.create("https://api.github.com"));
+    }
+
+    public DefaultGitHubGateway(
+            JchaosConfig config,
+            EnvSecrets secrets,
+            StateStore store,
+            Clock clock,
+            URI apiBaseUri) {
+        this(
+                config,
+                secrets,
+                store,
+                clock,
+                apiBaseUri,
+                HttpClient.newBuilder()
+                        .connectTimeout(DEFAULT_CONNECT_TIMEOUT)
+                        .followRedirects(HttpClient.Redirect.NORMAL)
+                        .build(),
+                DEFAULT_REQUEST_TIMEOUT,
+                DEFAULT_PACING,
+                d -> Thread.sleep(d.toMillis()));
+    }
+
+    public DefaultGitHubGateway(
+            JchaosConfig config,
+            EnvSecrets secrets,
+            StateStore store,
+            Clock clock,
+            URI apiBaseUri,
+            HttpClient httpClient,
+            Duration requestTimeout,
+            Duration pacing,
+            Sleeper sleeper) {
+        this.config = config;
+        this.secrets = secrets;
+        this.store = store;
+        this.clock = clock;
+        this.apiBaseUri = normalizeBaseUri(apiBaseUri);
+        this.httpClient = httpClient;
+        this.requestTimeout = requestTimeout;
+        this.pacing = pacing;
+        this.sleeper = sleeper;
+        this.json = new ObjectMapper();
+        this.refAllowlist = new RefAllowlist(config);
+        this.lastContentWriteTime = new AtomicReference<>();
+        this.redactor = SecretRedactor.forEnvironment(System.getenv());
+    }
+
+    private static URI normalizeBaseUri(URI uri) {
+        String s = uri.toString();
+        if (s.endsWith("/")) {
+            return URI.create(s.substring(0, s.length() - 1));
+        }
+        return uri;
+    }
+
+    private String repoSlug() {
+        return RefAllowlist.requireValidSlug(config.repo().slug());
+    }
+
+    private String token() {
+        return secrets.githubApiKey();
+    }
+
+    // ---- Pacing
+
+    private void pace() {
+        if (pacing.isZero() || pacing.isNegative()) {
+            return;
+        }
+        synchronized (lastContentWriteTime) {
+            Instant last = lastContentWriteTime.get();
+            if (last != null) {
+                Instant now = clock.instant();
+                Duration elapsed = Duration.between(last, now);
+                if (elapsed.compareTo(pacing) < 0) {
+                    Duration toSleep = pacing.minus(elapsed);
+                    try {
+                        sleeper.sleep(toSleep);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new RuntimeException("interrupted during write pacing", e);
+                    }
+                }
+            }
+            lastContentWriteTime.set(clock.instant());
+        }
+    }
+
+    // ---- Stage Mode Check
+
+    private void refuseIfStageMode(GatewayOperation operation, OpContext ctx, String target) {
+        if (config.mode() == Mode.STAGE) {
+            if (store != null) {
+                store.run(Durability.FULL, writer -> {
+                    writer.appendEvent(new NewEvent(EventTypes.STAGE_BLOCKED, ctx.bugId(), ctx.jobId(), Map.of())
+                            .with("operation", operation.name())
+                            .with("target", target));
+                });
+            }
+            throw new StageModeException(operation);
+        }
+    }
+
+    // ---- HTTP Execution and Error Handling
+
+    private record ApiResponse(int statusCode, HttpHeaders headers, String body) {}
+
+    private ApiResponse send(HttpRequest.Builder requestBuilder) {
+        return send(requestBuilder, 0);
+    }
+
+    private ApiResponse send(HttpRequest.Builder requestBuilder, int retryCount) {
+        requestBuilder.timeout(requestTimeout);
+        requestBuilder.header("Authorization", "Bearer " + token());
+        requestBuilder.header("Accept", "application/vnd.github+json");
+        requestBuilder.header("X-GitHub-Api-Version", API_VERSION);
+        requestBuilder.header("User-Agent", USER_AGENT);
+
+        HttpRequest request = requestBuilder.build();
+        HttpResponse<String> response;
+        try {
+            response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            if (retryCount < DEFAULT_MAX_RETRIES) {
+                try {
+                    Thread.sleep(200L * (retryCount + 1));
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new GitHubUnavailableException("interrupted during retry", ie);
+                }
+                return send(requestBuilder, retryCount + 1);
+            }
+            throw new GitHubUnavailableException("failed to communicate with GitHub: " + redactor.redact(e.getMessage()), e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new GitHubUnavailableException("HTTP request interrupted", e);
+        }
+
+        int status = response.statusCode();
+        if (status >= 500 && status <= 599) {
+            if (retryCount < DEFAULT_MAX_RETRIES) {
+                try {
+                    Thread.sleep(200L * (retryCount + 1));
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new GitHubUnavailableException("interrupted during retry", ie);
+                }
+                return send(requestBuilder, retryCount + 1);
+            }
+            throw new GitHubUnavailableException("GitHub server error: HTTP " + status, null);
+        }
+
+        if (status == 403 || status == 429) {
+            checkRateLimit(response);
+        }
+
+        return new ApiResponse(status, response.headers(), response.body());
+    }
+
+    private void checkRateLimit(HttpResponse<?> response) {
+        HttpHeaders headers = response.headers();
+        Optional<String> retryAfter = headers.firstValue("Retry-After");
+        Optional<String> remaining = headers.firstValue("X-RateLimit-Remaining");
+        Optional<String> reset = headers.firstValue("X-RateLimit-Reset");
+
+        if (retryAfter.isPresent()) {
+            try {
+                long seconds = Long.parseLong(retryAfter.get().trim());
+                Instant resetAt = clock.instant().plusSeconds(seconds);
+                throw new RateLimitedException(resetAt);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        if (remaining.isPresent() && "0".equals(remaining.get().trim()) && reset.isPresent()) {
+            try {
+                long epoch = Long.parseLong(reset.get().trim());
+                throw new RateLimitedException(Instant.ofEpochSecond(epoch));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+    }
+
+    private JsonNode parseJson(String text) {
+        if (text == null || text.isBlank()) {
+            return json.nullNode();
+        }
+        try {
+            return json.readTree(text);
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException("failed to parse GitHub JSON response", e);
+        }
+    }
+
+    private URI uri(String path) {
+        return URI.create(apiBaseUri + (path.startsWith("/") ? path : "/" + path));
+    }
+
+    private Optional<String> extractNextLink(HttpHeaders headers) {
+        List<String> linkHeaders = headers.allValues("Link");
+        for (String linkHeader : linkHeaders) {
+            for (String part : linkHeader.split(",")) {
+                Matcher matcher = NEXT_LINK_PATTERN.matcher(part.trim());
+                if (matcher.find()) {
+                    return Optional.of(matcher.group(1));
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    // ---- Reads
+
+    @Override
+    public Conditional<List<IssueSnapshot>> backportIssues(Optional<Instant> since, Optional<String> etag) {
+        StringBuilder path = new StringBuilder("/repos/")
+                .append(repoSlug())
+                .append("/issues?labels=backport&state=all&per_page=100");
+        since.ifPresent(inst -> path.append("&since=").append(URLEncoder.encode(inst.toString(), StandardCharsets.UTF_8)));
+
+        HttpRequest.Builder builder = HttpRequest.newBuilder(uri(path.toString())).GET();
+        etag.ifPresent(tag -> builder.header("If-None-Match", tag));
+
+        ApiResponse first = send(builder);
+        if (first.statusCode() == 304) {
+            return new Conditional<>(Optional.empty(), etag);
+        }
+        if (first.statusCode() != 200) {
+            throw new RuntimeException("unexpected status listing backport issues: " + first.statusCode());
+        }
+
+        Optional<String> newEtag = first.headers().firstValue("ETag");
+        List<IssueSnapshot> result = new ArrayList<>();
+        collectIssues(first.body(), result);
+
+        Optional<String> nextUri = extractNextLink(first.headers());
+        while (nextUri.isPresent()) {
+            ApiResponse page = send(HttpRequest.newBuilder(URI.create(nextUri.get())).GET());
+            if (page.statusCode() == 200) {
+                collectIssues(page.body(), result);
+                nextUri = extractNextLink(page.headers());
+            } else {
+                break;
+            }
+        }
+
+        return new Conditional<>(Optional.of(result), newEtag);
+    }
+
+    private void collectIssues(String body, List<IssueSnapshot> target) {
+        JsonNode node = parseJson(body);
+        if (node.isArray()) {
+            for (JsonNode item : node) {
+                // Ignore pull requests returned by /issues endpoint
+                if (item.has("pull_request")) {
+                    continue;
+                }
+                target.add(mapIssue(item));
+            }
+        }
+    }
+
+    private IssueSnapshot mapIssue(JsonNode node) {
+        int number = node.get("number").asInt();
+        String title = node.path("title").asText("");
+        String body = node.path("body").asText("");
+        boolean open = "open".equalsIgnoreCase(node.path("state").asText(""));
+        Set<String> labels = parseLabels(node.path("labels"));
+        Instant updatedAt = Instant.parse(node.path("updated_at").asText());
+        return new IssueSnapshot(number, title, body, open, labels, updatedAt);
+    }
+
+    private Set<String> parseLabels(JsonNode labelsNode) {
+        Set<String> labels = new LinkedHashSet<>();
+        if (labelsNode.isArray()) {
+            for (JsonNode l : labelsNode) {
+                String name = l.isTextual() ? l.asText() : l.path("name").asText("");
+                if (!name.isBlank()) {
+                    labels.add(name);
+                }
+            }
+        }
+        return labels;
+    }
+
+    @Override
+    public Optional<IssueSnapshot> issue(int number) {
+        ApiResponse resp = send(HttpRequest.newBuilder(uri("/repos/" + repoSlug() + "/issues/" + number)).GET());
+        if (resp.statusCode() == 404) {
+            return Optional.empty();
+        }
+        if (resp.statusCode() != 200) {
+            throw new RuntimeException("unexpected status getting issue #" + number + ": " + resp.statusCode());
+        }
+        return Optional.of(mapIssue(parseJson(resp.body())));
+    }
+
+    @Override
+    public Optional<IssueSnapshot> findIssueByMarker(Markers.Marker marker) {
+        // Search issues with label=backport, oldest first
+        String path = "/repos/" + repoSlug() + "/issues?labels=backport&state=all&sort=created&direction=asc&per_page=100";
+        ApiResponse resp = send(HttpRequest.newBuilder(uri(path)).GET());
+        if (resp.statusCode() != 200) {
+            return Optional.empty();
+        }
+        List<IssueSnapshot> list = new ArrayList<>();
+        collectIssues(resp.body(), list);
+        for (IssueSnapshot snap : list) {
+            if (snap.marker().filter(marker::equals).isPresent()) {
+                return Optional.of(snap);
+            }
+        }
+        Optional<String> nextUri = extractNextLink(resp.headers());
+        while (nextUri.isPresent()) {
+            ApiResponse page = send(HttpRequest.newBuilder(URI.create(nextUri.get())).GET());
+            if (page.statusCode() == 200) {
+                List<IssueSnapshot> pageList = new ArrayList<>();
+                collectIssues(page.body(), pageList);
+                for (IssueSnapshot snap : pageList) {
+                    if (snap.marker().filter(marker::equals).isPresent()) {
+                        return Optional.of(snap);
+                    }
+                }
+                nextUri = extractNextLink(page.headers());
+            } else {
+                break;
+            }
+        }
+        return Optional.empty();
+    }
+
+    @Override
+    public Optional<IssueSnapshot> findIssueByTitle(String title) {
+        String path = "/repos/" + repoSlug() + "/issues?state=all&sort=created&direction=desc&per_page=100";
+        ApiResponse resp = send(HttpRequest.newBuilder(uri(path)).GET());
+        if (resp.statusCode() != 200) {
+            return Optional.empty();
+        }
+        List<IssueSnapshot> list = new ArrayList<>();
+        collectIssues(resp.body(), list);
+        for (IssueSnapshot snap : list) {
+            if (title.equals(snap.title())) {
+                return Optional.of(snap);
+            }
+        }
+        Optional<String> nextUri = extractNextLink(resp.headers());
+        while (nextUri.isPresent()) {
+            ApiResponse page = send(HttpRequest.newBuilder(URI.create(nextUri.get())).GET());
+            if (page.statusCode() == 200) {
+                List<IssueSnapshot> pageList = new ArrayList<>();
+                collectIssues(page.body(), pageList);
+                for (IssueSnapshot snap : pageList) {
+                    if (title.equals(snap.title())) {
+                        return Optional.of(snap);
+                    }
+                }
+                nextUri = extractNextLink(page.headers());
+            } else {
+                break;
+            }
+        }
+        return Optional.empty();
+    }
+
+    @Override
+    public Conditional<List<PullSnapshot>> openBackportPulls(Optional<String> etag) {
+        String path = "/repos/" + repoSlug() + "/pulls?state=open&per_page=100";
+        HttpRequest.Builder builder = HttpRequest.newBuilder(uri(path)).GET();
+        etag.ifPresent(tag -> builder.header("If-None-Match", tag));
+
+        ApiResponse first = send(builder);
+        if (first.statusCode() == 304) {
+            return new Conditional<>(Optional.empty(), etag);
+        }
+        if (first.statusCode() != 200) {
+            throw new RuntimeException("unexpected status listing pulls: " + first.statusCode());
+        }
+
+        Optional<String> newEtag = first.headers().firstValue("ETag");
+        List<PullSnapshot> result = new ArrayList<>();
+        collectPulls(first.body(), result, true);
+
+        Optional<String> nextUri = extractNextLink(first.headers());
+        while (nextUri.isPresent()) {
+            ApiResponse page = send(HttpRequest.newBuilder(URI.create(nextUri.get())).GET());
+            if (page.statusCode() == 200) {
+                collectPulls(page.body(), result, true);
+                nextUri = extractNextLink(page.headers());
+            } else {
+                break;
+            }
+        }
+
+        return new Conditional<>(Optional.of(result), newEtag);
+    }
+
+    private void collectPulls(String body, List<PullSnapshot> target, boolean backportOnly) {
+        JsonNode node = parseJson(body);
+        if (node.isArray()) {
+            for (JsonNode item : node) {
+                PullSnapshot snap = mapPull(item);
+                if (!backportOnly || snap.headRef().startsWith(RefAllowlist.BACKPORT_PREFIX)) {
+                    target.add(snap);
+                }
+            }
+        }
+    }
+
+    private PullSnapshot mapPull(JsonNode node) {
+        int number = node.get("number").asInt();
+        String title = node.path("title").asText("");
+        String body = node.path("body").asText("");
+        String headRef = node.path("head").path("ref").asText("");
+        String headSha = node.path("head").path("sha").asText("");
+        String baseRef = node.path("base").path("ref").asText("");
+        boolean open = "open".equalsIgnoreCase(node.path("state").asText(""));
+        boolean merged = node.hasNonNull("merged_at") || node.path("merged").asBoolean(false);
+        Optional<String> mergeCommitSha = node.hasNonNull("merge_commit_sha")
+                ? Optional.of(node.path("merge_commit_sha").asText())
+                : Optional.empty();
+        Set<String> labels = parseLabels(node.path("labels"));
+        Instant updatedAt = Instant.parse(node.path("updated_at").asText());
+        return new PullSnapshot(number, title, body, headRef, headSha, baseRef, open, merged, mergeCommitSha, labels, updatedAt);
+    }
+
+    @Override
+    public Optional<PullSnapshot> pull(int number) {
+        ApiResponse resp = send(HttpRequest.newBuilder(uri("/repos/" + repoSlug() + "/pulls/" + number)).GET());
+        if (resp.statusCode() == 404) {
+            return Optional.empty();
+        }
+        if (resp.statusCode() != 200) {
+            throw new RuntimeException("unexpected status getting pull #" + number + ": " + resp.statusCode());
+        }
+        return Optional.of(mapPull(parseJson(resp.body())));
+    }
+
+    @Override
+    public Optional<PullSnapshot> findPullByHead(String branch) {
+        String owner = repoSlug().split("/")[0];
+        String path = "/repos/" + repoSlug() + "/pulls?state=all&head="
+                + URLEncoder.encode(owner + ":" + branch, StandardCharsets.UTF_8)
+                + "&sort=created&direction=desc&per_page=10";
+        ApiResponse resp = send(HttpRequest.newBuilder(uri(path)).GET());
+        if (resp.statusCode() != 200) {
+            return Optional.empty();
+        }
+        List<PullSnapshot> list = new ArrayList<>();
+        collectPulls(resp.body(), list, false);
+        for (PullSnapshot pr : list) {
+            if (branch.equals(pr.headRef())) {
+                return Optional.of(pr);
+            }
+        }
+        return Optional.empty();
+    }
+
+    @Override
+    public List<ReviewSnapshot> reviews(int prNumber) {
+        String path = "/repos/" + repoSlug() + "/pulls/" + prNumber + "/reviews?per_page=100";
+        ApiResponse resp = send(HttpRequest.newBuilder(uri(path)).GET());
+        if (resp.statusCode() != 200) {
+            return List.of();
+        }
+        List<ReviewSnapshot> list = new ArrayList<>();
+        collectReviews(resp.body(), list);
+
+        Optional<String> nextUri = extractNextLink(resp.headers());
+        while (nextUri.isPresent()) {
+            ApiResponse page = send(HttpRequest.newBuilder(URI.create(nextUri.get())).GET());
+            if (page.statusCode() == 200) {
+                collectReviews(page.body(), list);
+                nextUri = extractNextLink(page.headers());
+            } else {
+                break;
+            }
+        }
+        return List.copyOf(list);
+    }
+
+    private void collectReviews(String body, List<ReviewSnapshot> target) {
+        JsonNode node = parseJson(body);
+        if (node.isArray()) {
+            for (JsonNode item : node) {
+                long id = item.get("id").asLong();
+                String authorLogin = item.path("user").path("login").asText("");
+                String commitSha = item.path("commit_id").asText("");
+                String bodyText = item.path("body").asText("");
+                target.add(new ReviewSnapshot(id, authorLogin, commitSha, bodyText));
+            }
+        }
+    }
+
+    @Override
+    public Conditional<List<WorkflowRun>> workflowRuns(String headSha, Optional<String> etag) {
+        String path = "/repos/" + repoSlug() + "/actions/runs?head_sha=" + headSha + "&event=push";
+        HttpRequest.Builder builder = HttpRequest.newBuilder(uri(path)).GET();
+        etag.ifPresent(tag -> builder.header("If-None-Match", tag));
+
+        ApiResponse resp = send(builder);
+        if (resp.statusCode() == 304) {
+            return new Conditional<>(Optional.empty(), etag);
+        }
+        if (resp.statusCode() != 200) {
+            throw new RuntimeException("unexpected status getting workflow runs: " + resp.statusCode());
+        }
+
+        Optional<String> newEtag = resp.headers().firstValue("ETag");
+        JsonNode root = parseJson(resp.body());
+        JsonNode runsNode = root.path("workflow_runs");
+        List<WorkflowRun> list = new ArrayList<>();
+        if (runsNode.isArray()) {
+            for (JsonNode item : runsNode) {
+                long runId = item.get("id").asLong();
+                String name = item.path("name").asText("");
+                String sha = item.path("head_sha").asText("");
+                String headBranch = item.path("head_branch").asText("");
+                String status = item.path("status").asText("");
+                Optional<String> conclusion = item.hasNonNull("conclusion")
+                        ? Optional.of(item.path("conclusion").asText())
+                        : Optional.empty();
+                Instant createdAt = Instant.parse(item.path("created_at").asText());
+                list.add(new WorkflowRun(runId, name, sha, headBranch, status, conclusion, createdAt));
+            }
+        }
+        return new Conditional<>(Optional.of(list), newEtag);
+    }
+
+    @Override
+    public List<WorkflowJob> workflowJobs(long runId) {
+        String path = "/repos/" + repoSlug() + "/actions/runs/" + runId + "/jobs?per_page=100";
+        ApiResponse resp = send(HttpRequest.newBuilder(uri(path)).GET());
+        if (resp.statusCode() != 200) {
+            return List.of();
+        }
+        JsonNode root = parseJson(resp.body());
+        JsonNode jobsNode = root.path("jobs");
+        List<WorkflowJob> list = new ArrayList<>();
+        if (jobsNode.isArray()) {
+            for (JsonNode item : jobsNode) {
+                long jobId = item.get("id").asLong();
+                String name = item.path("name").asText("");
+                String status = item.path("status").asText("");
+                Optional<String> conclusion = item.hasNonNull("conclusion")
+                        ? Optional.of(item.path("conclusion").asText())
+                        : Optional.empty();
+                list.add(new WorkflowJob(jobId, name, status, conclusion));
+            }
+        }
+        return List.copyOf(list);
+    }
+
+    @Override
+    public String jobLog(long jobId, int maxBytes) {
+        String path = "/repos/" + repoSlug() + "/actions/jobs/" + jobId + "/logs";
+        ApiResponse resp = send(HttpRequest.newBuilder(uri(path)).GET());
+        if (resp.statusCode() != 200) {
+            return "";
+        }
+        String body = resp.body();
+        if (body == null) {
+            return "";
+        }
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length <= maxBytes) {
+            return body;
+        }
+        return new String(bytes, 0, maxBytes, StandardCharsets.UTF_8);
+    }
+
+    @Override
+    public Optional<String> remoteBranch(String name) {
+        String path = "/repos/" + repoSlug() + "/git/ref/heads/" + name;
+        ApiResponse resp = send(HttpRequest.newBuilder(uri(path)).GET());
+        if (resp.statusCode() == 404) {
+            return Optional.empty();
+        }
+        if (resp.statusCode() != 200) {
+            return Optional.empty();
+        }
+        JsonNode node = parseJson(resp.body());
+        String sha = node.path("object").path("sha").asText();
+        return sha.isBlank() ? Optional.empty() : Optional.of(sha);
+    }
+
+    @Override
+    public Map<String, String> remoteBranches(String prefix) {
+        String path = "/repos/" + repoSlug() + "/git/matching-refs/heads/" + prefix;
+        ApiResponse resp = send(HttpRequest.newBuilder(uri(path)).GET());
+        if (resp.statusCode() != 200) {
+            return Map.of();
+        }
+        JsonNode node = parseJson(resp.body());
+        Map<String, String> result = new LinkedHashMap<>();
+        if (node.isArray()) {
+            for (JsonNode item : node) {
+                String ref = item.path("ref").asText();
+                String sha = item.path("object").path("sha").asText();
+                if (ref.startsWith("refs/heads/")) {
+                    String branch = ref.substring("refs/heads/".length());
+                    result.put(branch, sha);
+                }
+            }
+        }
+        return Collections.unmodifiableMap(result);
+    }
+
+    @Override
+    public Optional<String> remoteTag(String name) {
+        String path = "/repos/" + repoSlug() + "/git/ref/tags/" + name;
+        ApiResponse resp = send(HttpRequest.newBuilder(uri(path)).GET());
+        if (resp.statusCode() == 404) {
+            return Optional.empty();
+        }
+        if (resp.statusCode() != 200) {
+            return Optional.empty();
+        }
+        JsonNode node = parseJson(resp.body());
+        String type = node.path("object").path("type").asText();
+        String sha = node.path("object").path("sha").asText();
+        if ("tag".equals(type)) {
+            // Annotated tag: peel to get the commit SHA
+            ApiResponse tagResp = send(HttpRequest.newBuilder(uri("/repos/" + repoSlug() + "/git/tags/" + sha)).GET());
+            if (tagResp.statusCode() == 200) {
+                JsonNode tagNode = parseJson(tagResp.body());
+                String commitSha = tagNode.path("object").path("sha").asText();
+                return commitSha.isBlank() ? Optional.empty() : Optional.of(commitSha);
+            }
+        }
+        return sha.isBlank() ? Optional.empty() : Optional.of(sha);
+    }
+
+    @Override
+    public String authenticatedLogin() {
+        ApiResponse resp = send(HttpRequest.newBuilder(uri("/user")).GET());
+        if (resp.statusCode() != 200) {
+            throw new RuntimeException("failed to get authenticated user: " + resp.statusCode());
+        }
+        return parseJson(resp.body()).path("login").asText();
+    }
+
+    @Override
+    public RateLimit rateLimit() {
+        ApiResponse resp = send(HttpRequest.newBuilder(uri("/rate_limit")).GET());
+        if (resp.statusCode() != 200) {
+            throw new RuntimeException("failed to get rate limit: " + resp.statusCode());
+        }
+        JsonNode node = parseJson(resp.body()).path("rate");
+        int limit = node.path("limit").asInt(5000);
+        int remaining = node.path("remaining").asInt(5000);
+        long reset = node.path("reset").asLong(clock.instant().getEpochSecond() + 3600);
+        return new RateLimit(limit, remaining, Instant.ofEpochSecond(reset));
+    }
+
+    @Override
+    public Set<String> labels() {
+        String path = "/repos/" + repoSlug() + "/labels?per_page=100";
+        ApiResponse resp = send(HttpRequest.newBuilder(uri(path)).GET());
+        if (resp.statusCode() != 200) {
+            return Set.of();
+        }
+        Set<String> set = new LinkedHashSet<>();
+        collectLabelNames(resp.body(), set);
+
+        Optional<String> nextUri = extractNextLink(resp.headers());
+        while (nextUri.isPresent()) {
+            ApiResponse page = send(HttpRequest.newBuilder(URI.create(nextUri.get())).GET());
+            if (page.statusCode() == 200) {
+                collectLabelNames(page.body(), set);
+                nextUri = extractNextLink(page.headers());
+            } else {
+                break;
+            }
+        }
+        return Collections.unmodifiableSet(set);
+    }
+
+    private void collectLabelNames(String body, Set<String> target) {
+        JsonNode node = parseJson(body);
+        if (node.isArray()) {
+            for (JsonNode item : node) {
+                String name = item.path("name").asText("");
+                if (!name.isBlank()) {
+                    target.add(name);
+                }
+            }
+        }
+    }
+
+    @Override
+    public Optional<String> tokenScopes() {
+        ApiResponse resp = send(HttpRequest.newBuilder(uri("/user")).GET());
+        return resp.headers().firstValue("X-OAuth-Scopes").filter(s -> !s.isBlank());
+    }
+
+    @Override
+    public Instant serverTime() {
+        ApiResponse resp = send(HttpRequest.newBuilder(uri("/rate_limit")).GET());
+        Optional<String> dateHeader = resp.headers().firstValue("Date");
+        if (dateHeader.isPresent()) {
+            try {
+                return DateTimeFormatter.RFC_1123_DATE_TIME.parse(dateHeader.get(), Instant::from);
+            } catch (DateTimeParseException e) {
+                throw new RuntimeException("invalid Date header: " + dateHeader.get(), e);
+            }
+        }
+        throw new RuntimeException("missing Date header in GitHub response");
+    }
+
+    // ---- Ledger Writes (Allowed in Stage Mode)
+
+    @Override
+    public Created<IssueSnapshot> ensureIssue(
+            OpContext ctx, Markers.Marker marker, String title, String body, Set<String> labels) {
+        Optional<IssueSnapshot> existing = findIssueByMarker(marker);
+        if (existing.isPresent()) {
+            return new Created<>(existing.get(), false);
+        }
+
+        String renderedMarker = Markers.render(marker);
+        String fullBody = (body == null || body.isBlank())
+                ? renderedMarker
+                : (body.contains(renderedMarker) ? body : (body + "\n\n" + renderedMarker));
+
+        Intent intent = Intent.begin(store, "ensure_issue", renderedMarker, ctx.bugId(), ctx.jobId());
+        pace();
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("title", title);
+        payload.put("body", fullBody);
+        payload.put("labels", List.copyOf(labels));
+
+        ApiResponse resp;
+        try {
+            resp = send(HttpRequest.newBuilder(uri("/repos/" + repoSlug() + "/issues"))
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload), StandardCharsets.UTF_8)));
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+
+        if (resp.statusCode() != 201) {
+            throw new RuntimeException("failed to create issue: HTTP " + resp.statusCode() + " - " + resp.body());
+        }
+
+        IssueSnapshot created = mapIssue(parseJson(resp.body()));
+        intent.done("created");
+        return new Created<>(created, true);
+    }
+
+    @Override
+    public Created<IssueSnapshot> ensureIssueByTitle(OpContext ctx, String title, String body, Set<String> labels) {
+        Optional<IssueSnapshot> existing = findIssueByTitle(title);
+        if (existing.isPresent()) {
+            return new Created<>(existing.get(), false);
+        }
+
+        Intent intent = Intent.begin(store, "ensure_issue", title, ctx.bugId(), ctx.jobId());
+        pace();
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("title", title);
+        payload.put("body", body != null ? body : "");
+        payload.put("labels", List.copyOf(labels));
+
+        ApiResponse resp;
+        try {
+            resp = send(HttpRequest.newBuilder(uri("/repos/" + repoSlug() + "/issues"))
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload), StandardCharsets.UTF_8)));
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+
+        if (resp.statusCode() != 201) {
+            throw new RuntimeException("failed to create issue by title: HTTP " + resp.statusCode() + " - " + resp.body());
+        }
+
+        IssueSnapshot created = mapIssue(parseJson(resp.body()));
+        intent.done("created");
+        return new Created<>(created, true);
+    }
+
+    @Override
+    public IssueSnapshot updateIssue(OpContext ctx, int number, IssueUpdate update) {
+        Intent intent = Intent.begin(store, "update_issue", String.valueOf(number), ctx.bugId(), ctx.jobId());
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        update.title().ifPresent(t -> payload.put("title", t));
+
+        if (update.body().isPresent()) {
+            String newBody = update.body().get();
+            // If new body has no marker, preserve existing issue marker
+            if (Markers.find(newBody).isEmpty()) {
+                Optional<IssueSnapshot> current = issue(number);
+                if (current.isPresent() && current.get().marker().isPresent()) {
+                    newBody = newBody + "\n\n" + Markers.render(current.get().marker().get());
+                }
+            }
+            payload.put("body", newBody);
+        }
+
+        update.state().ifPresent(s -> payload.put("state", s.name().toLowerCase()));
+        update.reason().ifPresent(r -> payload.put("state_reason", r.name().toLowerCase()));
+
+        ApiResponse resp;
+        try {
+            resp = send(HttpRequest.newBuilder(uri("/repos/" + repoSlug() + "/issues/" + number))
+                    .method("PATCH", HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload), StandardCharsets.UTF_8)));
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+
+        if (resp.statusCode() != 200) {
+            throw new RuntimeException("failed to update issue #" + number + ": HTTP " + resp.statusCode() + " - " + resp.body());
+        }
+
+        IssueSnapshot updated = mapIssue(parseJson(resp.body()));
+        intent.done("updated");
+        return updated;
+    }
+
+    @Override
+    public Created<Long> ensureComment(OpContext ctx, int number, String dedupeKey, String body) {
+        String dedupeMarker = "<!-- jchaos:comment " + dedupeKey + " -->";
+
+        // Check if comment with dedupeKey already exists
+        String path = "/repos/" + repoSlug() + "/issues/" + number + "/comments?per_page=100";
+        ApiResponse listResp = send(HttpRequest.newBuilder(uri(path)).GET());
+        if (listResp.statusCode() == 200) {
+            JsonNode comments = parseJson(listResp.body());
+            if (comments.isArray()) {
+                for (JsonNode c : comments) {
+                    String commentBody = c.path("body").asText("");
+                    if (commentBody.contains(dedupeMarker)) {
+                        return new Created<>(c.get("id").asLong(), false);
+                    }
+                }
+            }
+        }
+
+        Intent intent = Intent.begin(store, "ensure_comment", number + ":" + dedupeKey, ctx.bugId(), ctx.jobId());
+        String fullBody = (body == null || body.isBlank())
+                ? dedupeMarker
+                : (body.contains(dedupeMarker) ? body : (body + "\n\n" + dedupeMarker));
+
+        pace();
+
+        Map<String, Object> payload = Map.of("body", fullBody);
+        ApiResponse resp;
+        try {
+            resp = send(HttpRequest.newBuilder(uri("/repos/" + repoSlug() + "/issues/" + number + "/comments"))
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload), StandardCharsets.UTF_8)));
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+
+        if (resp.statusCode() != 201) {
+            throw new RuntimeException("failed to post comment on #" + number + ": HTTP " + resp.statusCode() + " - " + resp.body());
+        }
+
+        long commentId = parseJson(resp.body()).get("id").asLong();
+        intent.done("created");
+        return new Created<>(commentId, true);
+    }
+
+    @Override
+    public void setIssueLabels(OpContext ctx, int number, Set<String> labels) {
+        Labels.requireSystemOwned(labels);
+
+        Optional<IssueSnapshot> existing = issue(number);
+        Set<String> currentLabels = existing.map(IssueSnapshot::labels).orElse(Set.of());
+
+        Set<String> target = new LinkedHashSet<>();
+        for (String label : currentLabels) {
+            if (!Labels.isSystemOwned(label)) {
+                target.add(label);
+            }
+        }
+        target.addAll(labels);
+
+        if (currentLabels.equals(target)) {
+            return;
+        }
+
+        Intent intent = Intent.begin(store, "set_issue_labels", String.valueOf(number), ctx.bugId(), ctx.jobId());
+
+        Map<String, Object> payload = Map.of("labels", List.copyOf(target));
+        ApiResponse resp;
+        try {
+            resp = send(HttpRequest.newBuilder(uri("/repos/" + repoSlug() + "/issues/" + number + "/labels"))
+                    .PUT(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload), StandardCharsets.UTF_8)));
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+
+        if (resp.statusCode() != 200) {
+            throw new RuntimeException("failed to set labels on issue #" + number + ": HTTP " + resp.statusCode());
+        }
+        intent.done("updated");
+    }
+
+    @Override
+    public Created<String> ensureLabel(OpContext ctx, String name) {
+        Intent intent = Intent.begin(store, "ensure_label", name, ctx.bugId(), ctx.jobId());
+
+        Map<String, Object> payload = Map.of("name", name, "color", "ededed");
+        ApiResponse resp;
+        try {
+            resp = send(HttpRequest.newBuilder(uri("/repos/" + repoSlug() + "/labels"))
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload), StandardCharsets.UTF_8)));
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+
+        if (resp.statusCode() == 201) {
+            intent.done("created");
+            return new Created<>(name, true);
+        }
+        if (resp.statusCode() == 422) {
+            // Already exists
+            intent.done("already_present");
+            return new Created<>(name, false);
+        }
+
+        throw new RuntimeException("failed to ensure label " + name + ": HTTP " + resp.statusCode());
+    }
+
+    // ---- Code Writes (Refused in Stage Mode)
+
+    @Override
+    public PushResult pushBranch(OpContext ctx, String branch, String sha, boolean allowFastForward) {
+        refAllowlist.requirePushBranchAllowed(branch, allowFastForward);
+        refuseIfStageMode(GatewayOperation.PUSH_BRANCH, ctx, branch);
+        throw new UnsupportedOperationException("pushBranch will be implemented in WP4.1");
+    }
+
+    @Override
+    public PushResult pushTag(OpContext ctx, String name) {
+        refAllowlist.requirePushTagAllowed(name);
+        refuseIfStageMode(GatewayOperation.PUSH_TAG, ctx, name);
+        throw new UnsupportedOperationException("pushTag will be implemented in WP4.1");
+    }
+
+    @Override
+    public void deleteBranch(OpContext ctx, String branch) {
+        refAllowlist.requireDeleteBranchAllowed(branch);
+        refuseIfStageMode(GatewayOperation.DELETE_BRANCH, ctx, branch);
+        throw new UnsupportedOperationException("deleteBranch will be implemented in WP4.1");
+    }
+
+    @Override
+    public Created<PullSnapshot> ensurePull(
+            OpContext ctx, Markers.Marker marker, String head, String title, String body) {
+        refuseIfStageMode(GatewayOperation.ENSURE_PULL, ctx, head);
+        throw new UnsupportedOperationException("ensurePull will be implemented in WP4.1");
+    }
+
+    @Override
+    public PullSnapshot updatePull(OpContext ctx, int number, Optional<String> title, Optional<String> body) {
+        refuseIfStageMode(GatewayOperation.UPDATE_PULL, ctx, String.valueOf(number));
+        throw new UnsupportedOperationException("updatePull will be implemented in WP4.1");
+    }
+
+    @Override
+    public void closePull(OpContext ctx, int number, String reason) {
+        refuseIfStageMode(GatewayOperation.CLOSE_PULL, ctx, String.valueOf(number));
+        throw new UnsupportedOperationException("closePull will be implemented in WP4.1");
+    }
+
+    @Override
+    public void setPullLabels(OpContext ctx, int number, Set<String> labels) {
+        Labels.requireSystemOwned(labels);
+        refuseIfStageMode(GatewayOperation.SET_PULL_LABELS, ctx, String.valueOf(number));
+        throw new UnsupportedOperationException("setPullLabels will be implemented in WP4.1");
+    }
+
+    @Override
+    public Created<ReviewSnapshot> postReview(
+            OpContext ctx, int prNumber, String headSha, ReviewEvent event, String body) {
+        refuseIfStageMode(GatewayOperation.POST_REVIEW, ctx, String.valueOf(prNumber));
+        throw new UnsupportedOperationException("postReview will be implemented in WP4.1");
+    }
+
+    @Override
+    public MergeResult mergePull(
+            OpContext ctx, int number, String expectedHeadSha, String commitTitle, String commitMessage) {
+        refuseIfStageMode(GatewayOperation.MERGE_PULL, ctx, String.valueOf(number));
+        throw new UnsupportedOperationException("mergePull will be implemented in WP4.1");
+    }
+
+    @Override
+    public UpdateBranchResult updateBranch(OpContext ctx, int number, String expectedHeadSha) {
+        refuseIfStageMode(GatewayOperation.UPDATE_BRANCH, ctx, String.valueOf(number));
+        throw new UnsupportedOperationException("updateBranch will be implemented in WP4.1");
+    }
+}

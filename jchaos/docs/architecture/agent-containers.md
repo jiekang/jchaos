@@ -15,7 +15,7 @@
 * **Bob Shell comes from a local install**, not from a registry. The operator places the Bob Shell install in
   `jchaos/bobshell/` (untracked and listed in `.gitignore`, never committed) before building, and the Dockerfile `COPY`s it
   into the image and puts `bob` on the `PATH`. The build **fails with a clear message** if `jchaos/bobshell/` is missing or does
-  not contain a runnable `bob`. The Bob Shell version (as reported by the installed `bob`) is recorded as the image label `jchaos.bob-version` and in the image tag.
+  not contain a runnable `bob`. The Bob Shell version (the **first line** of `bob --version`, for example `2.1.0`; the second line, `commit: <hash>`, is not part of it) is recorded as the image label `jchaos.bob-version` and in the image tag. The daemon only requires the label to be non-blank and parses nothing.
 * Base image is a minimal Red Hat UBI image from `registry.redhat.io`. The image runs as non-root UID 1001, is rebuilt
   on a schedule for security patches, and is scanned before use.
 * The image tag is pinned in `jchaos.properties` (`image.tag`). The daemon never pulls `latest` implicitly.

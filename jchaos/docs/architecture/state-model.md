@@ -23,8 +23,8 @@ them. A GitHub outage degrades the system to "continue running already-queued jo
 
 ## 4.2 One issue per candidate
 
-Each candidate gets one GitHub issue, created by the daily scan as soon as the candidate is discovered (before its
-triage verdict exists):
+Each candidate gets one GitHub issue, created by the publication pass ([section 4.4.1](#441-publication-pass)) within
+one `watch.interval` of the scan that discovered the candidate (before its triage verdict exists):
 
 * Title: `[backport] JDK-<id>: <summary>` (the summary is the upstream commit subject, since the daemon does not read JBS)
 * Body: upstream commit link, JBS link, triage verdict, `security` flag and rationale once triage finishes, and a machine-readable block
@@ -72,7 +72,10 @@ work. Releases do not depend on candidate states ([section 5.4](jobs-and-schedul
 
 **Label bootstrap.** At startup (after the recovery pass, before the scheduler resumes) the Gateway creates every label of
 the table above that is missing, with idempotent calls (`POST /repos/{r}/labels`, ignoring "already
-exists"). In stage mode this counts as a ledger write. `jchaosctl doctor` checks that all labels exist.
+exists"), and the `[jchaos] Control` issue is created if it does not exist. In stage mode this counts as a ledger write.
+`jchaosctl doctor` checks that all labels exist. If GitHub is unreachable at that moment the start is **not** refused:
+the daemon logs a warning, and the publication pass ([section 4.4.1](#441-publication-pass)) repeats the same idempotent
+bootstrap on every pass until it succeeds.
 
 ## 4.4 Watch cycle (every 60 s)
 
@@ -88,12 +91,43 @@ The watcher only considers issues labelled `backport` and PRs from `backport/*` 
 3. **Local**: scan SQLite for jobs that completed since the last cycle and for candidates that became eligible.
 4. **Decide**: the watcher applies the trigger table ([section 5.2](jobs-and-scheduling.md#52-trigger-table)) and inserts `jobs` rows. Insertion is
    idempotent through a unique key `(bug_id, kind, trigger_fingerprint)`, so a repeated cycle never double-spawns.
-5. **Publish**: the GitHub Gateway pushes pending label, comment, and issue-body updates computed from SQLite.
-6. Advance the watermark only after steps 1 to 5 commit, and subtract a 2-minute overlap to tolerate clock skew.
+5. Advance the watermark only after steps 1 to 4 commit, and subtract a 2-minute overlap to tolerate clock skew.
+
+The watcher never writes to GitHub. Publication is a separate pass, [section 4.4.1](#441-publication-pass).
 
 A full cycle needs roughly 2 to 3 conditional requests when nothing changed, which is far below the 5000/hour
 authenticated limit. On `403/429` the gateway honours `Retry-After` and `X-RateLimit-Reset`, and the watcher skips cycles
 until the window reopens.
+
+### 4.4.1 Publication pass
+
+The **Publication Loop** runs every `watch.interval` (its own scheduled tick, never concurrent with itself, and
+independent of the watcher, so a GitHub outage cannot stall the watch cycle). It computes everything it publishes from
+SQLite and compares it with what it last published, so it calls GitHub only for what changed. It is the one place that
+publishes candidates, the daily summary, and the daily report, and it is a reconciler: a crash at any point is repaired
+by the next pass. Each pass:
+
+1. **Bootstrap**, until it has succeeded once in this process: the labels and the control issue
+   ([section 4.3](#43-label-vocabulary)).
+2. **Candidates**: for each candidate whose published signature differs from its row, in this order (SQLite row first,
+   GitHub second): create or adopt the issue by its marker and record `issue_number`
+   ([section 3.4.4](daemon-design.md#344-github-reconciliation-cases)), set the system labels (`status:*`,
+   `cpu-security`), rewrite the body (verdict, `security` flag, rationale), and close the issue if the status is terminal
+   ([section 4.2.1](#421-candidate-status)). Only then is the signature recorded in `sync_state` as `published:<bug_id>`.
+   The signature is a digest of the issue title, body, labels, and open or closed state, so a crash between the GitHub
+   calls and the signature repeats the idempotent calls on the next pass and never duplicates anything.
+3. **Daily scan summary**: when a `scan_completed` event is newer than `sync_state.summarised_scan`, post the
+   `[jchaos] Daily scan YYYY-MM-DD` issue of the UTC date of that scan ([section 6](daily-scan.md)), listing the counts of the scan and the candidates created on that date, then record the event id
+   in `summarised_scan`. Several scans on one UTC date share one issue.
+4. **Daily report**: for the previous UTC day, the first pass after 00:00 UTC posts the report
+   ([section 12](observability.md#12-observability)) as a comment on that day's summary issue and records the date in
+   `sync_state.last_report_date`. After downtime that spans several midnights only the latest missed day is reported.
+
+Failure handling: a failed call is logged (without secrets) and retried by the next pass. One failing candidate does not
+block the others, and a pass stops after three consecutive failed calls. A pass in which every GitHub call failed and at
+least one was tried is an outage: the first such pass records `sync_state.github_unreachable_since` and a
+`github_unreachable` event, and the first pass with a successful call clears the key. The alert rule of
+[section 12](observability.md#12-observability) reads that key.
 
 ## 4.5 SQLite schema (logical)
 

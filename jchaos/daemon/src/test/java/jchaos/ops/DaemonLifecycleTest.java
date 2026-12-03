@@ -167,6 +167,53 @@ class DaemonLifecycleTest {
         daemon.stop();
     }
 
+    private jchaos.publish.PublicationLoop publicationLoop(jchaos.github.GitHubGateway gateway) {
+        Clock clock = Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC);
+        jchaos.publish.LabelMirror labelMirror = new jchaos.publish.LabelMirror(gateway);
+        return new jchaos.publish.PublicationLoop(
+                new jchaos.publish.Publisher(gateway, store, labelMirror),
+                gateway,
+                store,
+                labelMirror,
+                new DailyReportGenerator(store, gateway, config, clock),
+                config,
+                clock);
+    }
+
+    @Test
+    void startCreatesTheMissingLabelsAndTheControlIssueBeforeTheSchedulerResumes() {
+        jchaos.fakes.RecordingGitHubGateway gateway = new jchaos.fakes.RecordingGitHubGateway();
+        gateway.removeLabel(jchaos.github.Labels.BACKPORT);
+        DaemonLifecycle daemon = lifecycle(KEYS);
+        daemon.publicationLoop = publicationLoop(gateway);
+
+        daemon.start();
+
+        assertThat(gateway.labels()).contains(jchaos.github.Labels.BACKPORT);
+        assertThat(gateway.issues().values()).extracting(jchaos.github.IssueSnapshot::title).containsExactly("[jchaos] Control");
+        assertThat(store.syncState(SyncKeys.CONTROL_ISSUE)).contains("1");
+        daemon.stop();
+    }
+
+    @Test
+    void startDoesNotRefuseWhenGitHubIsUnreachable() {
+        jchaos.fakes.RecordingGitHubGateway unreachable = new jchaos.fakes.RecordingGitHubGateway() {
+            @Override
+            public java.util.Set<String> labels() {
+                throw new jchaos.github.GitHubUnavailableException("GitHub is down", null);
+            }
+        };
+        DaemonLifecycle daemon = lifecycle(KEYS);
+        daemon.publicationLoop = publicationLoop(unreachable);
+
+        daemon.start();
+
+        assertThat(InstanceLock.isHeld(home.resolve(InstanceLock.FILE_NAME))).isTrue();
+        assertThat(eventTypes()).hasSize(1);
+        assertThat(store.syncState(SyncKeys.CONTROL_ISSUE)).isEmpty();
+        daemon.stop();
+    }
+
     @Test
     void startIsIdempotent() {
         DaemonLifecycle daemon = lifecycle(KEYS);

@@ -34,6 +34,17 @@ public final class RedactingLogFilter implements Filter {
             String formatted = MESSAGES.formatMessage(ext);
             ext.setMessage(redactor.redact(formatted), ExtLogRecord.FormatStyle.NO_FORMAT);
             ext.setParameters(null);
+            java.util.Map<String, String> mdc = ext.getMdcCopy();
+            if (mdc != null && !mdc.isEmpty()) {
+                for (java.util.Map.Entry<String, String> entry : mdc.entrySet()) {
+                    if (entry.getValue() != null) {
+                        ext.putMdc(entry.getKey(), redactor.redact(entry.getValue()));
+                    }
+                }
+            }
+            if (ext.getThrown() != null) {
+                ext.setThrown(redactThrowable(ext.getThrown(), redactor));
+            }
             return true;
         }
         record.setMessage(redactor.redact(record.getMessage()));
@@ -45,6 +56,31 @@ public final class RedactingLogFilter implements Filter {
             }
             record.setParameters(redacted);
         }
+        if (record.getThrown() != null) {
+            record.setThrown(redactThrowable(record.getThrown(), redactor));
+        }
         return true;
+    }
+
+    public static Throwable redactThrowable(Throwable t, SecretRedactor redactor) {
+        if (t == null) {
+            return null;
+        }
+        String originalClass = t.getClass().getName();
+        String message = t.getMessage();
+        String redactedMessage = message != null ? redactor.redact(message) : null;
+        Throwable cause = redactThrowable(t.getCause(), redactor);
+        Throwable redacted = new Throwable(redactedMessage, cause) {
+            @Override
+            public String toString() {
+                String msg = getLocalizedMessage();
+                return msg != null ? (originalClass + ": " + msg) : originalClass;
+            }
+        };
+        redacted.setStackTrace(t.getStackTrace());
+        for (Throwable suppressed : t.getSuppressed()) {
+            redacted.addSuppressed(redactThrowable(suppressed, redactor));
+        }
+        return redacted;
     }
 }

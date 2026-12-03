@@ -23,6 +23,19 @@ class SecretRedactorTest {
     }
 
     @Test
+    void masksUrlEncodedAndBase64EncodedFormsOfSecrets() {
+        SecretRedactor r = new SecretRedactor(List.of("my secret token+1/2="));
+        String raw = "my secret token+1/2=";
+        String urlEncoded = java.net.URLEncoder.encode(raw, java.nio.charset.StandardCharsets.UTF_8);
+        String b64 = java.util.Base64.getEncoder().encodeToString(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String basicHeader = java.util.Base64.getEncoder().encodeToString(("x-access-token:" + raw).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        assertThat(r.redact("url=" + urlEncoded)).isEqualTo("url=***");
+        assertThat(r.redact("b64=" + b64)).isEqualTo("b64=***");
+        assertThat(r.redact("auth=" + basicHeader)).isEqualTo("auth=***");
+    }
+
+    @Test
     void masksGitHubTokenShapes() {
         assertThat(redactor.redact("token ghp_0123456789abcdefABCDEF here")).isEqualTo("token *** here");
         assertThat(redactor.redact("t=gho_0123456789abcdefABCDEF")).isEqualTo("t=***");

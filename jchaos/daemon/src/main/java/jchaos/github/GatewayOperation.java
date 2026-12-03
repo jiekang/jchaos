@@ -23,6 +23,8 @@ public enum GatewayOperation {
     GET_AUTHENTICATED_LOGIN(Category.READ),
     GET_RATE_LIMIT(Category.READ),
     LIST_LABELS(Category.READ),
+    GET_TOKEN_SCOPES(Category.READ),
+    GET_SERVER_TIME(Category.READ),
 
     // Ledger writes: issues, comments and issue labels
     ENSURE_ISSUE(Category.LEDGER),

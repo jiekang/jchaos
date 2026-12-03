@@ -1,0 +1,390 @@
+package jchaos.watch;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.*;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
+import java.net.URI;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import jchaos.config.EnvSecrets;
+import jchaos.config.JchaosConfig;
+import jchaos.fakes.MutableClock;
+import jchaos.fakes.TestConfig;
+import jchaos.github.DefaultGitHubGateway;
+import jchaos.github.Labels;
+import jchaos.model.CandidateStatus;
+import jchaos.model.JobKind;
+import jchaos.model.JobState;
+import jchaos.model.TriageVerdict;
+import jchaos.store.Candidate;
+import jchaos.store.Durability;
+import jchaos.store.Event;
+import jchaos.store.EventTypes;
+import jchaos.store.Job;
+import jchaos.store.JobPatch;
+import jchaos.store.NewCandidate;
+import jchaos.store.NewJob;
+import jchaos.store.SqliteStateStore;
+import jchaos.store.SyncKeys;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class LedgerWatcherTest {
+
+    private static final Instant T0 = Instant.parse("2026-12-02T12:00:00Z");
+
+    @TempDir
+    Path home;
+
+    private WireMockServer wireMock;
+    private SqliteStateStore store;
+    private JchaosConfig config;
+    private EnvSecrets secrets;
+    private MutableClock clock;
+    private DefaultGitHubGateway gateway;
+    private LedgerWatcher watcher;
+
+    @BeforeEach
+    void setUp() {
+        wireMock = new WireMockServer(WireMockConfiguration.options().dynamicPort());
+        wireMock.start();
+
+        clock = new MutableClock(T0);
+        store = SqliteStateStore.open(home.resolve("state.db"), clock);
+
+        config = TestConfig.of(home, Map.of(
+                "jchaos.repo.slug", "jiekang/jchaos",
+                "jchaos.repo.base-branch", "master",
+                "jchaos.mode", "stage"));
+
+        secrets = new EnvSecrets(Map.of("GITHUB_API_KEY", "ghp_abc", "BOB_API_KEY", "bob_abc"));
+
+        gateway = new DefaultGitHubGateway(
+                config,
+                secrets,
+                store,
+                clock,
+                URI.create(wireMock.baseUrl()),
+                java.net.http.HttpClient.newHttpClient(),
+                java.time.Duration.ofSeconds(5),
+                java.time.Duration.ZERO,
+                d -> {});
+
+        watcher = new LedgerWatcher(store, gateway, config, clock);
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (wireMock != null) {
+            wireMock.stop();
+        }
+        if (store != null) {
+            store.close();
+        }
+    }
+
+    private void stubControlIssueNotFound() {
+        wireMock.stubFor(get(urlPathEqualTo("/repos/jiekang/jchaos/issues"))
+                .withQueryParam("state", equalTo("all"))
+                .withQueryParam("sort", equalTo("created"))
+                .withQueryParam("direction", equalTo("desc"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("[]")));
+    }
+
+    private void stubControlIssue(int number, boolean paused) {
+        String labelsJson = paused ? "[{\"name\": \"jchaos-paused\"}]" : "[]";
+        wireMock.stubFor(get(urlPathEqualTo("/repos/jiekang/jchaos/issues"))
+                .withQueryParam("state", equalTo("all"))
+                .withQueryParam("sort", equalTo("created"))
+                .withQueryParam("direction", equalTo("desc"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody(String.format("""
+                                [
+                                  {
+                                    "number": %d,
+                                    "title": "[jchaos] Control",
+                                    "body": "Control issue",
+                                    "state": "open",
+                                    "labels": %s,
+                                    "updated_at": "2026-12-02T10:00:00Z"
+                                  }
+                                ]
+                                """, number, labelsJson))));
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/issues/" + number))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody(String.format("""
+                                {
+                                  "number": %d,
+                                  "title": "[jchaos] Control",
+                                  "body": "Control issue",
+                                  "state": "open",
+                                  "labels": %s,
+                                  "updated_at": "2026-12-02T10:00:00Z"
+                                }
+                                """, number, labelsJson))));
+    }
+
+    private void stubIssuesNotModified() {
+        wireMock.stubFor(get(urlPathEqualTo("/repos/jiekang/jchaos/issues"))
+                .withQueryParam("labels", equalTo("backport"))
+                .withQueryParam("state", equalTo("all"))
+                .willReturn(aResponse().withStatus(304)));
+    }
+
+    private void stubIssues(String body) {
+        wireMock.stubFor(get(urlPathEqualTo("/repos/jiekang/jchaos/issues"))
+                .withQueryParam("labels", equalTo("backport"))
+                .withQueryParam("state", equalTo("all"))
+                .willReturn(aResponse().withStatus(200).withHeader("ETag", "\"etag_issues\"").withBody(body)));
+    }
+
+    private void stubPullsNotModified() {
+        wireMock.stubFor(get(urlPathEqualTo("/repos/jiekang/jchaos/pulls"))
+                .withQueryParam("state", equalTo("open"))
+                .willReturn(aResponse().withStatus(304)));
+    }
+
+    @Test
+    void testHeartbeatAndWatermarkAdvanceWith304() {
+        stubControlIssueNotFound();
+        stubIssuesNotModified();
+        stubPullsNotModified();
+
+        watcher.tick();
+
+        // Heartbeat verification
+        Optional<String> lastWatchOk = store.syncState(SyncKeys.LAST_WATCH_OK);
+        Optional<String> lastHeartbeat = store.syncState("last_heartbeat_at");
+        assertThat(lastWatchOk).contains(T0.toString());
+        assertThat(lastHeartbeat).contains(T0.toString());
+
+        // Watermark advance verification (T0 - 120s)
+        Optional<String> watermark = store.syncState(SyncKeys.ISSUES_WATERMARK);
+        assertThat(watermark).contains(T0.minusSeconds(120).toString());
+    }
+
+    @Test
+    void testSystemLabelRevertWhenHumanTampers() {
+        store.run(Durability.NORMAL, writer -> {
+            writer.insertCandidate(new NewCandidate(
+                    "JDK-1234567",
+                    "A cool fix",
+                    "0123456789abcdef0123456789abcdef01234567"
+            ));
+            writer.updateCandidate("JDK-1234567", Optional.empty(), jchaos.store.CandidatePatch.create().setIssueNumber(10));
+        });
+
+        stubControlIssueNotFound();
+        stubPullsNotModified();
+
+        // Stub backport issues returned with tampered labels (missing status:discovered)
+        stubIssues("""
+                [
+                  {
+                    "number": 10,
+                    "title": "[backport] JDK-1234567: A cool fix",
+                    "body": "desc",
+                    "state": "open",
+                    "labels": [{"name": "backport"}],
+                    "updated_at": "2026-12-02T10:00:00Z"
+                  }
+                ]
+                """);
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/issues/10"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("""
+                                {
+                                  "number": 10,
+                                  "title": "[backport] JDK-1234567: A cool fix",
+                                  "body": "desc",
+                                  "state": "open",
+                                  "labels": [{"name": "backport"}],
+                                  "updated_at": "2026-12-02T10:00:00Z"
+                                }
+                                """)));
+
+        wireMock.stubFor(put(urlEqualTo("/repos/jiekang/jchaos/issues/10/labels"))
+                .willReturn(aResponse().withStatus(200).withBody("[]")));
+
+        watcher.tick();
+
+        // Verify Gateway setIssueLabels was called to restore status:discovered
+        wireMock.verify(putRequestedFor(urlEqualTo("/repos/jiekang/jchaos/issues/10/labels"))
+                .withRequestBody(matchingJsonPath("$.labels", containing("status:discovered"))));
+
+        // Verify label_reverted event was appended
+        List<Event> revertedEvents = store.eventsByType(EventTypes.LABEL_REVERTED, 0, 10);
+        assertThat(revertedEvents).hasSize(1);
+        assertThat(revertedEvents.get(0).bugId()).contains("JDK-1234567");
+        assertThat(revertedEvents.get(0).detailJson().orElseThrow()).contains("status:discovered");
+    }
+
+    @Test
+    void testControlIssuePauseAndResume() {
+        stubIssuesNotModified();
+        stubPullsNotModified();
+
+        // 1. Initial cycle with paused control issue
+        stubControlIssue(123, true);
+        watcher.tick();
+
+        // Verify paused state set and paused event recorded
+        assertThat(store.syncState(SyncKeys.DISPATCH_PAUSED)).contains("true");
+        List<Event> pausedEvents = store.eventsByType(EventTypes.PAUSED, 0, 10);
+        assertThat(pausedEvents).hasSize(1);
+        assertThat(pausedEvents.get(0).detailJson().orElseThrow()).contains("\"source\":\"label\"");
+
+        // 2. Next cycle with unpaused control issue
+        stubControlIssue(123, false);
+        watcher.tick();
+
+        // Verify paused state cleared and resumed event recorded
+        assertThat(store.syncState(SyncKeys.DISPATCH_PAUSED)).contains("false");
+        List<Event> resumedEvents = store.eventsByType(EventTypes.RESUMED, 0, 10);
+        assertThat(resumedEvents).hasSize(1);
+        assertThat(resumedEvents.get(0).detailJson().orElseThrow()).contains("\"source\":\"label\"");
+    }
+
+    @Test
+    void testCandidateTriageCompletionProcessingAccept() {
+        // Seed candidate in discovered status
+        store.run(Durability.NORMAL, writer -> {
+            writer.insertCandidate(new NewCandidate(
+                    "JDK-8212345",
+                    "Fix main",
+                    "0123456789abcdef0123456789abcdef01234567"
+            ));
+            writer.updateCandidate("JDK-8212345", Optional.empty(), jchaos.store.CandidatePatch.create().setIssueNumber(12));
+
+            String jobId = "01ABCDEF0123456789ABCDEF01";
+            writer.insertJob(new NewJob(
+                    jobId,
+                    "JDK-8212345",
+                    JobKind.TRIAGE,
+                    "JDK-82123450123456789abcdef0123456789abcdef01234567"
+            ));
+
+            // Transition to SUCCEEDED with outcome ACCEPT and security: true
+            String resultJson = """
+                    {
+                      "schema": "jchaos.result.v1",
+                      "kind": "triage",
+                      "bug_id": "JDK-8212345",
+                      "outcome": "ACCEPT",
+                      "security": true,
+                      "summary": "Triage verdict is positive"
+                    }
+                    """;
+            writer.transitionJob(jobId, JobState.QUEUED, JobPatch.to(JobState.RUNNING));
+            writer.transitionJob(jobId, JobState.RUNNING, JobPatch.to(JobState.SUCCEEDED).setResultJson(resultJson));
+        });
+
+        stubControlIssueNotFound();
+        stubIssuesNotModified();
+        stubPullsNotModified();
+
+        watcher.tick();
+
+        // Candidate status should become 'staged' in stage mode
+        Optional<Candidate> candidate = store.candidate("JDK-8212345");
+        assertThat(candidate).isPresent();
+        assertThat(candidate.get().status()).isEqualTo(CandidateStatus.STAGED);
+        assertThat(candidate.get().triageVerdict()).contains(TriageVerdict.ACCEPT);
+        assertThat(candidate.get().security()).isTrue();
+
+        // Verify events
+        List<Event> statusChanges = store.eventsByType(EventTypes.STATUS_CHANGED, 0, 10);
+        assertThat(statusChanges).hasSize(1);
+        assertThat(statusChanges.get(0).bugId()).contains("JDK-8212345");
+        assertThat(statusChanges.get(0).detailJson().orElseThrow())
+                .contains("\"from\":\"discovered\"")
+                .contains("\"to\":\"staged\"")
+                .contains("\"reason\":\"triage_accepted_stage_mode\"");
+
+        List<Event> triageVerdicts = store.eventsByType(EventTypes.TRIAGE_VERDICT, 0, 10);
+        assertThat(triageVerdicts).hasSize(1);
+        assertThat(triageVerdicts.get(0).bugId()).contains("JDK-8212345");
+        assertThat(triageVerdicts.get(0).detailJson().orElseThrow())
+                .contains("\"outcome\":\"ACCEPT\"")
+                .contains("\"security\":true");
+    }
+
+    @Test
+    void testCandidateTriageCompletionProcessingExclude() {
+        // Seed candidate in discovered status
+        store.run(Durability.NORMAL, writer -> {
+            writer.insertCandidate(new NewCandidate(
+                    "JDK-8212346",
+                    "Fix secondary",
+                    "abcdefabcdefabcdefabcdefabcdefabcdefabcd"
+            ));
+            writer.updateCandidate("JDK-8212346", Optional.empty(), jchaos.store.CandidatePatch.create().setIssueNumber(13));
+
+            String jobId = "01ABCDEF0123456789ABCDEF02";
+            writer.insertJob(new NewJob(
+                    jobId,
+                    "JDK-8212346",
+                    JobKind.TRIAGE,
+                    "JDK-8212346abcdefabcdefabcdefabcdefabcdefabcdefabcd"
+            ));
+
+            // Transition to SUCCEEDED with outcome EXCLUDE and security: false
+            String resultJson = """
+                    {
+                      "schema": "jchaos.result.v1",
+                      "kind": "triage",
+                      "bug_id": "JDK-8212346",
+                      "outcome": "EXCLUDE",
+                      "security": false,
+                      "summary": "Triage verdict is negative"
+                    }
+                    """;
+            writer.transitionJob(jobId, JobState.QUEUED, JobPatch.to(JobState.RUNNING));
+            writer.transitionJob(jobId, JobState.RUNNING, JobPatch.to(JobState.SUCCEEDED).setResultJson(resultJson));
+        });
+
+        stubControlIssueNotFound();
+        stubIssuesNotModified();
+        stubPullsNotModified();
+
+        watcher.tick();
+
+        // Candidate status should become 'excluded' in both modes
+        Optional<Candidate> candidate = store.candidate("JDK-8212346");
+        assertThat(candidate).isPresent();
+        assertThat(candidate.get().status()).isEqualTo(CandidateStatus.EXCLUDED);
+        assertThat(candidate.get().triageVerdict()).contains(TriageVerdict.EXCLUDE);
+        assertThat(candidate.get().security()).isFalse();
+
+        // Verify events
+        List<Event> statusChanges = store.eventsByType(EventTypes.STATUS_CHANGED, 0, 10);
+        assertThat(statusChanges).hasSize(1);
+        assertThat(statusChanges.get(0).bugId()).contains("JDK-8212346");
+        assertThat(statusChanges.get(0).detailJson().orElseThrow())
+                .contains("\"from\":\"discovered\"")
+                .contains("\"to\":\"excluded\"")
+                .contains("\"reason\":\"triage_excluded\"");
+
+        List<Event> triageVerdicts = store.eventsByType(EventTypes.TRIAGE_VERDICT, 0, 10);
+        assertThat(triageVerdicts).hasSize(1);
+        assertThat(triageVerdicts.get(0).bugId()).contains("JDK-8212346");
+        assertThat(triageVerdicts.get(0).detailJson().orElseThrow())
+                .contains("\"outcome\":\"EXCLUDE\"")
+                .contains("\"security\":false");
+    }
+}

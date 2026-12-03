@@ -78,6 +78,14 @@ public interface GitHubGateway {
     /** The names of the repository's labels. */
     Set<String> labels();
 
+    /**
+     * The OAuth scopes reported in GitHub's {@code X-OAuth-Scopes} response header, or empty if absent (e.g. fine-grained tokens).
+     */
+    Optional<String> tokenScopes();
+
+    /** The current time according to GitHub's {@code Date} response header. */
+    Instant serverTime();
+
     // ---- ledger writes (allowed in stage mode)
 
     /**

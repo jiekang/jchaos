@@ -59,16 +59,17 @@ nothing in production mode reopens them.
 
 The Dispatcher evaluates the queue every supervisor tick.
 
-1. **Pause and mode**: if paused, start nothing. In stage mode ([section 3.5](daemon-design.md#35-operating-modes)), start only `triage` jobs.
+1. **Pause and mode**: if paused (the `PAUSE` file exists, `dispatch_paused` is `true`, or an active or unparseable `dispatch_paused_until` timestamp is in effect, failing closed), start nothing. In stage mode ([section 3.5](daemon-design.md#35-operating-modes)), start only `triage` jobs.
 2. **Concurrency cap**: at most `limits.max-containers` (default **3**) running. One slot is reserved for `review` and `fix`
-   so that open PRs are never starved by a flood of new `author` jobs. At most `limits.max-triage-containers` (default
+   so that open PRs are never starved by a flood of new `author` jobs: while a `review` or `fix` job runs or is queued,
+   other job kinds (`author`, `triage`, `release`) cannot take the last slot (a running `review` or `fix` fulfills the reservation). At most `limits.max-triage-containers` (default
    **2**) of the slots may run `triage` jobs, so a large triage backlog (such as after the first scan) cannot starve authoring.
 3. **Per-bug exclusivity**: at most one non-terminal job per bug.
-4. **Priority order**: `cpu-security` items, then `fix`, then `review`, then `triage`, then `author` by oldest
-   discovery. This keeps work already in flight moving before new work is started.
+4. **Priority order**: `cpu-security` items, then `fix`, then `review`, then `release`, then `triage`, then `author` by oldest
+   discovery. Ties break on discovery time, job creation time, then job ID (so the order is total and deterministic). This keeps work already in flight moving before new work is started.
 5. **Backoff and attempt accounting**: a failed job (`FAILED` state due to workload/agent crash, OOM, timeout, reaching the Bob turn or cost limit, or invalid result, see [section 7.5](agent-containers.md#75-container-failure-modes-and-crash-recovery-policies)) increments its `attempt` counter and requeues with the delays of `retry.backoff` (default 5 min, 30 min, 3 h; the last delay repeats) up to `limits.max-attempts` (default 3). Attempts are counted per candidate and job kind and are **derived from the `jobs` rows** (the `attempt` of the newest row of the same `(bug_id, kind)` and trigger lineage), so `candidates` has no attempt counter. Infrastructure faults (`LOST` / `INTERRUPTED`, and Bob authentication or API outage errors) do not increment `attempt`. `LOST` / `INTERRUPTED` requeue with zero delay as soon as the system recovers, and a Bob authentication or outage error pauses the dispatcher for `bob.outage-pause` (default 15 minutes) first (after 3 consecutive occurrences the daemon also raises an alert, [section 12](observability.md#12-observability)). A `triage`, `author`, or `fix` job that exhausts its attempts makes the candidate `failed`, which is final. The same holds for an `author` or `fix` result of `CANNOT_BACKPORT` **without** `prerequisites`. A `CANNOT_BACKPORT` **with** `prerequisites` makes the candidate `blocked` instead ([section 5.3.1](#531-prerequisite-sequencing-and-cascading-failures)) and consumes no attempt.
-6. **Open-PR ceiling**: at most `limits.max-open-prs` (default **15**) open backport PRs. When reached, new `author` jobs
-   wait, except `cpu-security` ones. `review` and `fix` jobs are unaffected, so existing PRs can always
+6. **Open-PR ceiling**: at most `limits.max-open-prs` (default **15**) open backport PRs (counted as candidates in `pr_open`, `reviewing`, `fixing`, or `merging`). When reached, new `author` jobs
+   wait, except `cpu-security` ones (running `author` jobs do not yet have a PR and are bounded by the concurrency cap). `review` and `fix` jobs are unaffected, so existing PRs can always
    reach a terminal state. There is **no daily cap** on author jobs: the concurrency cap and this ceiling are the only
    throttles, and the ceiling bounds reviewer load and merge-conflict churn.
 
@@ -154,7 +155,9 @@ cut and tagged.
      exactly the condition of Merge Gate G3 and G4, with no tolerance. A run that does not complete within `ci.timeout` is recorded as `timed_out`, and one that does not start within `ci.start-timeout` of the push as `not_started` (both are verification failures). Unlike a PR, a release branch is never retriggered, because the daemon adds no commit to it.
    * **Release job.** The container runs `jchaos/scripts/release.sh` on a detached worktree at the release branch head
      (`configure`, `make images`, and a check that `java -version` reports the scheduled version, which also requires `DEFAULT_VERSION_UPDATE` and
-     `DEFAULT_VERSION_DATE` in `make/autoconf/version-numbers` to match, [section 5.4.2](#542-version-bump)). No agent is involved, so `BOB_API_KEY` is not passed to
+     `DEFAULT_VERSION_DATE` in `make/autoconf/version-numbers` to match, [section 5.4.2](#542-version-bump)). The check compares the quoted version on the first
+     line of `java -version`, without any `-` or `+` suffix, exactly with the scheduled version; the date and the vendor are not compared
+     ([`implementation.md` 13.3.3](../implementation.md#1333-releasesh)). No agent is involved, so `BOB_API_KEY` is not passed to
      this container. A failed release job follows the normal attempt policy ([section 5.3](#53-dispatch-rules)) and
      reruns on the same release branch and the same `base_sha`. Once its attempts are exhausted, the failure is recorded.
 3. **Tag, ONLY if verification succeeds.** When the release job has reached a terminal state and the CI run has completed:

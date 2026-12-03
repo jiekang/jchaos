@@ -108,4 +108,16 @@ class DoctorChecksTest {
         assertThat(ok.status()).isEqualTo(DoctorCheck.Status.PASS);
         assertThat(ok.message()).doesNotContain(key).doesNotContain("bob-key-value-1234");
     }
+
+    @Test
+    void tokenScopesCheckFailsWhenApiKeyMissing() {
+        TokenScopesCheck check = new TokenScopesCheck(null, new EnvSecrets(Map.of()));
+        assertThat(check.run().status()).isEqualTo(DoctorCheck.Status.FAIL);
+    }
+
+    @Test
+    void clockSkewCheckFailsWhenApiKeyMissing() {
+        ClockSkewCheck check = new ClockSkewCheck(null, new EnvSecrets(Map.of()), CLOCK);
+        assertThat(check.run().status()).isEqualTo(DoctorCheck.Status.FAIL);
+    }
 }

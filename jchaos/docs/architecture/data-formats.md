@@ -129,7 +129,12 @@ Conventions the schema relies on:
 | `scan_since` | The fixed first-scan start date |
 | `upstream_tip` | SHA of `refs/remotes/upstream-jdk/master` at the last scan (the high-water mark, [section 6](daily-scan.md)) |
 | `issues_watermark`, `issues_etag`, `prs_etag` | Watcher watermark and conditional-request validators ([section 4.4](state-model.md#44-watch-cycle-every-60-s)) |
-| `control_issue`, `daily_issue` | Issue numbers of `[jchaos] Control` and the current daily summary |
+| `control_issue`, `daily_issue`, `alert_issue` | Issue numbers of `[jchaos] Control`, the current daily summary, and the alert issue |
+| `published:<bug_id>` | Digest of the candidate issue (title, body, labels, open or closed) as last published by the Publication Loop ([section 4.4.1](state-model.md#441-publication-pass)); written after the GitHub calls succeeded |
+| `summarised_scan` | Id of the last `scan_completed` event whose daily summary was posted |
+| `last_report_date` | UTC date (`YYYY-MM-DD`) of the last daily report posted |
+| `github_unreachable_since` | Timestamp of the first failed Publication Loop pass of the current GitHub outage; absent when GitHub is reachable (alert after 15 minutes) |
+| `dispatch_paused` | `true` after the operator command `pause`, `false` after `resume` (the `PAUSE` file and the `jchaos-paused` label are separate kill switches, [section 3.3](daemon-design.md#33-lifecycle-and-recovery)) |
 | `dispatch_paused_until` | End of a Bob-outage pause, or empty |
 | `bob_unavailable_streak` | Consecutive Bob auth or outage failures (alert at 3) |
 | `release:<tag>` | JSON `{"state","release_branch","base_sha","ci_run_id","tag","reason"}`, `state` one of `missed`, `cut`, `verifying`, `tagged`, `verification_failed`, `tag_conflict`. `release-verify` moves `verification_failed` to `verifying` with a new `release_branch` and `base_sha` ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)) |
@@ -171,15 +176,20 @@ Conventions the schema relies on:
 ## 14.4 Operator command files
 
 `jchaosctl` writes `$JCHAOS_HOME/commands/<epoch-millis>-<ulid>.json.tmp` and renames it to `.json` (atomic). The
-daemon's supervisor tick processes the files in name order, validates each against the schema below, applies it
-through the `StateStore` writer, writes an `events` row, and deletes the file. A file that fails validation is moved to
-`$JCHAOS_HOME/commands/rejected/` with a `command_rejected` event. Applying is idempotent: the `id` of an applied
-command is recorded in its `command_applied` event, and a file whose `id` is already recorded is simply deleted. The
-daemon asks the state store `StateReader.commandApplied(id)`, which looks for a `command_applied` event whose `detail_json`
-`id` equals the given one (a JSON lookup over the events of that type, which are few: one per operator command, and no
-index or table is added). A crash after the `command_applied` event and before the file is deleted leaves the file, and
-the next tick deletes it as already applied. Only `command_applied` ids count: a rejected file is moved, not replayed, and a crash
-between its `command_rejected` event and the move may write a second `command_rejected` event for the same `id`, which is
+daemon's supervisor tick processes the files in name order, validates each against the schema below (validated directly
+in code via `OperatorCommand.parse`), applies it through the `StateStore` writer, writes an `events` row, and deletes the
+file. Files over 64 KiB, non-UTF-8 files, or files failing schema validation are rejected, moved to `$JCHAOS_HOME/commands/rejected/`,
+and emit a `command_rejected` event (which never echoes file content; only validated ULID and command name are recorded).
+Symlinks and directories are ignored.
+
+Applying is idempotent: the `id` of an applied command is recorded in its `command_applied` event, and a file whose `id`
+is already recorded is simply deleted. The daemon asks the state store `StateReader.commandApplied(id)`, which looks for a
+`command_applied` event whose `detail_json` `id` equals the given one (a JSON lookup over the events of that type, which
+are few: one per operator command, and no index or table is added). For commands with side effects outside SQLite (`scan-now`
+and `gc`), the daemon executes the action first, writes `command_applied` in the store, and deletes the file; an interrupted run
+repeats the idempotent action on the next tick. A crash after the `command_applied` event and before the file is deleted leaves
+the file, and the next tick deletes it as already applied. Only `command_applied` ids count: a rejected file is moved, not replayed,
+and a crash between its `command_rejected` event and the move may write a second `command_rejected` event for the same `id`, which is
 accepted. The `id` is a ULID: its first character is `0` to `7`, because the 48-bit timestamp never exceeds
 `7ZZZZZZZZZ` (the daemon's `Ulid.isValid` applies the same rule).
 
@@ -214,7 +224,7 @@ accepted. The `id` is a ULID: its first character is `0` to `7`, because the 48-
 | Command | Effect |
 |---------|--------|
 | `pause`, `resume` | Stop or resume dispatching. `jchaosctl` also creates or removes `$JCHAOS_HOME/PAUSE` itself, so the pause works while the daemon is down |
-| `cancel` | Cancel all non-terminal jobs of the bug, close its open PR with a comment, and set the candidate `closed` (or `failed` if it has no PR) |
+| `cancel` | Cancel all non-terminal jobs of the bug in SQLite, kill any running containers, and set candidate `closed` (if it has a PR) or `failed` with `failure_reason = CANCELLED` (if no PR). Closing remote PRs and issues on GitHub is handled asynchronously by reconciliation/publication |
 | `scan-now` | Run the daily scan immediately |
 | `release-verify` | For a release in `verification_failed`, with a replacement branch the operator created. Accepted only if the branch name starts with `release/<tag>-`, it exists on `origin`, its head is reachable from `master`, and `make/autoconf/version-numbers` at its head matches the scheduled version and date. The daemon records the head as `base_sha`, resets attempts, sets the release `verifying`, and runs the normal verify and tag steps ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)). Rejected (`command_rejected`) otherwise |
 | `gc` | Run the disk guard collection now ([section 9](workspaces-and-git.md)) |
@@ -245,7 +255,7 @@ object. Fields marked in the table are the minimum, and more may be added.
 | | `bob_unavailable` | Bob authentication or outage error | `streak` |
 | | `result_accepted`, `result_rejected` | `result.json` checked | `outcome`, or `errors` |
 | GitHub | `intent`, `intent_done` | Before and after an external side effect ([section 3.4.5](daemon-design.md#345-supporting-requirements)) | `action`, `target` (deterministic name), `result` |
-| | `github_unreachable`, `rate_limited` | Access failure, rate limit hit | `since` or `reset_at` |
+| | `github_unreachable`, `rate_limited` | Access failure (once per outage, [section 4.4.1](state-model.md#441-publication-pass)), rate limit hit | `since` or `reset_at` |
 | | `label_reverted` | A human edit of a system label was reverted | `label` |
 | | `stage_blocked` | The Gateway refused an operation in stage mode | `operation`, `target` |
 | Pull request | `branch_pushed`, `pr_opened`, `review_posted` | Gateway side effects completed | `branch`, `pr`, `head_sha` |
@@ -259,4 +269,4 @@ object. Fields marked in the table are the minimum, and more may be added.
 | | `release_branch_cut`, `release_verifying`, `release_tagged` | Release steps | `tag`, `base_sha`, `branch`, `run_id` |
 | | `verification_failed`, `tag_conflict` | Release could not be tagged | `tag`, `reason` (for example `CI_FAILED`, `CI_TIMED_OUT`, `CI_NOT_STARTED`, `RELEASE_JOB_FAILED`, `VERSION_MISMATCH`) |
 | | `release_verified` | `release-verify` applied | `tag`, `branch`, `base_sha` |
-| Alerts | `alert_raised` | The alert issue was opened or commented on | `rule`, `issue` |
+| Alerts | `alert_raised` | The alert issue was opened or commented on | `rule`, `issue`, `dedupe` (the key that stops the same alert from being raised again) |

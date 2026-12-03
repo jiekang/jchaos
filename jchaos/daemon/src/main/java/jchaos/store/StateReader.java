@@ -73,6 +73,12 @@ public interface StateReader {
     /** The number of events of {@code type} written at or after {@code since}. */
     long countEvents(String type, Instant since);
 
+    /** The number of events of {@code type} written at or after {@code since} and before {@code until}. */
+    long countEvents(String type, Instant since, Instant until);
+
+    /** The events of {@code type} written at or after {@code since} and before {@code until}, oldest first. */
+    List<Event> eventsBetween(String type, Instant since, Instant until);
+
     /**
      * The {@code intent} events that have no {@code intent_done} event pointing at them: the starting point of the
      * GitHub reconciliation of architecture 3.4.4, oldest first. See {@link Intent}.

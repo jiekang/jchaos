@@ -15,10 +15,10 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
 
-    <!-- Quarkus: latest 3.x release. 4.0.1 (major, stable) is a pending migration decision (PROGRESS 5.8). -->
+    <!-- Quarkus: latest stable platform release (4.0.1; migrated from 3.40.2 on 2026-12-03, PROGRESS 5.9). -->
     <quarkus.platform.group-id>io.quarkus.platform</quarkus.platform.group-id>
     <quarkus.platform.artifact-id>quarkus-bom</quarkus.platform.artifact-id>
-    <quarkus.platform.version>3.40.2</quarkus.platform.version>
+    <quarkus.platform.version>4.0.1</quarkus.platform.version>
 
     <!-- Plugins -->
     <compiler-plugin.version>3.16.0</compiler-plugin.version>

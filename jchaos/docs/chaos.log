@@ -77,3 +77,9 @@ Begin implementation of phase 2 for jchaos. Ask me questions when decisions are 
 What are the current deviations in the jchaos implementation compared to the architecture
 
 You are an orchestrator. For the deviations that need to be addressed, orchestrate subtasks that will work with me through question and answer to address the deviation, either changing the architecture, or changing the implementation.
+
+Is there anything to resolve before continuing with phase 3 of the jchaos implementation?
+
+You are an orchestrator agent. Continue implementation of jchaos with phase 3 onwards. Use subtasks as necessary to keep context sizes smaller. Instruct tasks to ask me questions when needed.
+
+You are an orchestrator. For the jchaos progress items that need the owner to address, orchestrate subtasks that will work with me through question and answer to address them, either changing the architecture, or changing the implementation.

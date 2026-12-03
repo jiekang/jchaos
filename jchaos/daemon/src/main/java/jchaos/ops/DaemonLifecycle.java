@@ -29,13 +29,23 @@ import org.jboss.logging.Logger;
  * credentials are checked (the configuration was validated when Quarkus started), then the startup checks run in
  * order (git version, Podman, image, egress proxy; the first failure refuses the start), then the
  * single-instance lock is taken, then the database is opened and migrated, and the boot id is compared with the stored
- * one. The recovery pass (phase 6) and the resumption of the scheduler come after these steps. Until the recovery pass
+ * one. The recovery pass (phase 6) and the resumption of the scheduler come after these steps; the label bootstrap and
+ * the control issue come right before the scheduler resumes. Until the recovery pass
  * exists the scheduler stays halted ({@code quarkus.scheduler.start-mode=halted}), so nothing is dispatched.
  */
 @ApplicationScoped
 public class DaemonLifecycle {
 
     private static final Logger LOG = Logger.getLogger(DaemonLifecycle.class);
+
+    @Inject
+    io.quarkus.scheduler.Scheduler scheduler;
+
+    @Inject
+    jchaos.scan.DailyScheduler dailyScheduler;
+
+    @Inject
+    jchaos.publish.PublicationLoop publicationLoop;
 
     private final JchaosConfig config;
     private final EnvSecrets secrets;
@@ -55,8 +65,10 @@ public class DaemonLifecycle {
             GitVersionCheck gitVersion,
             PodmanCheck podman,
             ImageCheck image,
-            EgressProxyCheck egressProxy) {
-        this(config, secrets, store, List.of(gitVersion, podman, image, egressProxy), BootId.PROC, InstanceLock.STARTUP_WAIT);
+            EgressProxyCheck egressProxy,
+            TokenScopesCheck tokenScopes,
+            ClockSkewCheck clockSkew) {
+        this(config, secrets, store, List.of(gitVersion, podman, image, egressProxy, tokenScopes, clockSkew), BootId.PROC, InstanceLock.STARTUP_WAIT);
     }
 
     DaemonLifecycle(
@@ -106,6 +118,16 @@ public class DaemonLifecycle {
         }
         try {
             recordStart();
+            if (publicationLoop != null) {
+                // labels and the control issue; an unreachable GitHub does not refuse the start (architecture 4.3)
+                publicationLoop.bootstrap();
+            }
+            if (scheduler != null) {
+                scheduler.resume();
+            }
+            if (dailyScheduler != null) {
+                dailyScheduler.catchUpIfNeeded();
+            }
         } catch (RuntimeException e) {
             releaseLock();
             throw e;

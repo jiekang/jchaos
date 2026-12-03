@@ -1,8 +1,9 @@
 package jchaos.git;
 
-import io.quarkus.arc.DefaultBean;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Produces;
+import jakarta.enterprise.inject.Reserve;
 import jakarta.inject.Singleton;
 import java.time.Clock;
 import jchaos.config.JchaosConfig;
@@ -13,7 +14,8 @@ public class GitBeans {
 
     @Produces
     @Singleton
-    @DefaultBean
+    @Reserve
+    @Priority(0)
     public ProcessRunner processRunner(Clock clock) {
         return new DefaultProcessRunner(clock);
     }

@@ -45,6 +45,7 @@ command-mode main class). The `jchaos` branch has no `.github/workflows` ([secti
 | `jchaos.store` | `StateStore` (single writer thread, read connections), Flyway migrations (`V1__schema.sql` is the DDL of [14.1](architecture/data-formats.md#141-sqlite-schema-migration-v1__schemasql)), DAOs for `candidates`, `candidate_prerequisites`, `jobs`, `ci_runs`, `events`, `daily_stats`, `sync_state` | [4.5](architecture/state-model.md#45-sqlite-schema-logical), [14](architecture/data-formats.md) |
 | `jchaos.scan` | `DailyScheduler`, upstream ingest from `openjdk/jdk`, candidate creation | [6](architecture/daily-scan.md) |
 | `jchaos.watch` | `LedgerWatcher`, trigger evaluation T1 to T14 (pure functions of state, T9 and T13 also of the release schedule and the clock), the prerequisite graph (blocking, promotion, cascade, depth and cycle checks, [5.3.1](architecture/jobs-and-scheduling.md#531-prerequisite-sequencing-and-cascading-failures)) | [4.4](architecture/state-model.md#44-watch-cycle-every-60-s), [5](architecture/jobs-and-scheduling.md) |
+| `jchaos.publish` | `Publisher`, `LabelMirror`, `Templates` (all published text), and the `PublicationLoop` that calls them: candidate issues, labels, the daily scan summary, the daily report ([4.4.1](architecture/state-model.md#441-publication-pass)) | [4.2](architecture/state-model.md#42-one-issue-per-candidate), [4.3](architecture/state-model.md#43-label-vocabulary), [6](architecture/daily-scan.md) |
 | `jchaos.dispatch` | `Dispatcher`, dispatch rules, open-PR ceiling, triage slot limit, pause | [5.3](architecture/jobs-and-scheduling.md#53-dispatch-rules) |
 | `jchaos.supervisor` | `ContainerSupervisor`, failure classification, attempt accounting, `result.json` validation, `bob.jsonl` inspection | [7.5](architecture/agent-containers.md#75-container-failure-modes-and-crash-recovery-policies) |
 | `jchaos.gate` | `MergeGate` (strict G1 to G5, no baseline), merge train, CI run lookup, `CI_UNRELATED` retrigger commits | [8.3](architecture/pull-request-lifecycle.md#83-review-and-the-merge-gate) |
@@ -126,7 +127,12 @@ repeats the one-line completion rule: write a valid `/job/result.json`, or exit 
 Runs against the detached worktree of the release branch at `base_sha`, with no Bob and no secret. It first checks that
 `DEFAULT_VERSION_UPDATE` and `DEFAULT_VERSION_DATE` in `make/autoconf/version-numbers` equal the scheduled version and date
 (failure reason `VERSION_MISMATCH`, passed in as `RELEASE_VERSION` and `RELEASE_DATE`), then runs `configure` and
-`make images` and checks the built `java -version` output against the scheduled release version. It writes everything to
+`make images` and checks the built `java -version` output against the scheduled release version. The check reads the
+**first line** of `java -version` of the single `build/*/images/jdk/bin/java`, takes the quoted version (`openjdk version
+"11.0.34" 2027-01-19` gives `11.0.34`), drops everything from the first `-` or `+` on (`-internal`, `+<build>`), and
+requires an **exact match** with `RELEASE_VERSION` (the scheduled version from `release.schedule`, so `11.0.3` and
+`11.0.34.1` do not match `11.0.34`); failure reason `JAVA_VERSION_MISMATCH`. The date, the vendor string and the
+`java.version` property are not compared (owner decision, 2026-12-03). It writes everything to
 `/job/release.log`, and exits 0 on pass and non-zero on failure (the first line of the log is `RESULT: PASS` or
 `RESULT: FAIL <reason code>`, which the daemon copies into the failure issue). The daemon tags the release only if the exit code and the
 CI run both pass ([section 5.4](architecture/jobs-and-scheduling.md#54-release-and-tagging)).
@@ -365,7 +371,7 @@ flowchart LR
 
 ### Phase 3: Stage mode
 
-**Phase 3 Acceptance criteria:** End-to-end: a scan over a fixture upstream creates one candidate per commit, every commit gets a `triage` job, verdicts and `security` flags are published, no write other than ledger writes reaches the (WireMock) GitHub, and `stage_blocked` is zero in a normal run.
+**Phase 3 Acceptance criteria:** End-to-end: a scan over a fixture upstream creates one candidate per commit, every commit gets a `triage` job, verdicts and `security` flags are published **by the daemon's own Publication Loop** (no test code calls `Publisher`), no write other than ledger writes reaches the (WireMock) GitHub, and `stage_blocked` is zero in a normal run.
 
 | WP | Deliverable | Owns | Read | Needs | Size |
 |----|-------------|------|------|-------|------|
@@ -374,9 +380,10 @@ flowchart LR
 | 3.3 | `Dispatcher` rules 1 to 6 as pure functions plus the loop, priority order, triage slot limit, pause (`PAUSE`, label, command), command-file consumer and all `jchaosctl` write commands except `release-verify` | `dispatch/`, `cli/` write commands, `ops/Commands*` | 5.3, 3.3, 14.4, 10.2 | 1.3, 2.5 | M |
 | 3.4 | `LedgerWatcher`: watch cycle with watermark and ETags, T1 evaluation, revert of system label edits, control-issue pause, heartbeat, stage-only restrictions | `watch/` | 4.4, 5.2, 3.5, 4.3 | 1.3, 3.1 | M |
 | 3.5 | Publication and reporting: **all text templates** with golden files (candidate issue, daily summary, control issue, report, `[jchaos] ALERT`), candidate-status to label mirror (candidate row first, label second), alert rules of section 12, daily report. Published text escapes or neutralizes `@mentions`, issue references, and `jchaos:v1` markers that come from upstream or agent content. Validate the `backupTo` path of command files (inside `$JCHAOS_HOME/backups/`, no symlinks) | `publish/`, `ops/` (alerts, report, backups) | 4.2, 4.3, 6, 12 | 1.1, 3.1 | M |
-| 3.6 | Stage integration: in-process wiring test and e2e (fixture upstream, stub image, WireMock GitHub) proving the phase 3 acceptance criteria, **including that each of the three stage layers (watcher, dispatcher, gateway) refuses independently** | `src/e2e/stage/`, `src/test/.../stage/` | 13.5 phase 3, 3.5.4 | 3.1 to 3.5 | M |
+| 3.6 | Stage integration: in-process wiring test and e2e (fixture upstream, stub image, WireMock GitHub) proving the phase 3 acceptance criteria, **including that each of the three stage layers (watcher, dispatcher, gateway) refuses independently**. Publication is driven through the Publication Loop of WP3.7, not by direct calls to `Publisher`. **Test hardening (owner decision, 2026-12-03, also WP4.7):** `StageE2eTest` runs on the system clock, so a run that crosses 00:00 UTC splits the day's events; it takes a fixed clock for the daemon components, as the in-process stage tests already do | `src/e2e/stage/`, `src/test/.../stage/` | 13.5 phase 3, 3.5.4 | 3.1 to 3.5, 3.7 | M |
+| 3.7 | **Daemon wiring of publication**: `PublicationLoop` (own `@Scheduled(every = "{jchaos.watch.interval}")` tick, skip while running): bootstrap of labels and the control issue, candidates by published signature (`published:<bug_id>`, SQLite row first, GitHub second), daily scan summary after each completed scan (`summarised_scan`), daily report of the previous UTC day (`last_report_date`, event counts bounded by an `until`), per-call failure isolation, and `github_unreachable` recording (`github_unreachable_since`). The same bootstrap is called by `DaemonLifecycle.start()` before the scheduler resumes (a failure logs a warning and does not refuse the start). An `AlertTick` (`@Scheduled(every = "5m")`) runs `AlertEngine.evaluateAll`, with the dedupe and force-push self-trigger fixes in `AlertEngine`. **Follow-up (owner decision, 2026-12-03):** a tick skipped because the previous pass is still running (`concurrentExecution = SKIP`) is logged at WARN (one line per skipped tick, with the pass duration), so a pass longer than `jchaos.watch.interval` is visible; test: a blocked pass and a second tick. (`AlertEngine.checkReleaseAlerts` now reads all release events, fixed 2026-12-03.) Tests: the loop against `RecordingGitHubGateway` (create, update, close, crash between GitHub and signature, outage, one failing candidate, summary once per scan, report once per day and after downtime), the lifecycle bootstrap, the alert tick | `publish/PublicationLoop`, `ops/AlertTick`, `ops/DaemonLifecycle`, `ops/AlertEngine`, `ops/DailyReportGenerator`, `store/` (`SyncKeys`, `countEvents` bound) | 4.4.1, 4.3, 6, 12, 3.3 | 3.1 to 3.5 | M |
 
-**Parallel group:** 3.1, 3.2, 3.3 first (3.1 is on the critical path), then 3.4 and 3.5, then 3.6.
+**Parallel group:** 3.1, 3.2, 3.3 first (3.1 is on the critical path), then 3.4 and 3.5, then 3.7, then 3.6.
 
 ---
 
@@ -390,9 +397,9 @@ flowchart LR
 | 4.2 | Prerequisite graph: reporting, verification and `git log --grep` fallback, blocking, promotion, cascade, auto-discovery, depth, cycles, `prerequisite_epoch` | `watch/prereq/` | 5.3.1, 14.1 | 1.3, 2.1 | M |
 | 4.3 | Triggers T2, T4, T5, T7, T8, T11, T12, T14 as pure functions, the candidate state machine of 8.1 (every edge a test), stage-to-production promotion of `staged` candidates | `watch/triggers/`, `watch/StateMachine` | 5.2, 8.1, 3.5.3 | 3.4, 4.2 | M |
 | 4.4 | CI tracking and **Merge Gate**: `ci_runs`, run lookup by `head_sha` and `event=push`, G1 to G5, carry-over rules for sync commits, retrigger accounting (`CI_UNRELATED`, T14 timers `ci.start-timeout` and `ci.timeout`), failure-log capture | `gate/` | 8.3, 5.2, 14.1 | 4.1, 4.3 | L |
-| 4.5 | Result processing: author `READY` (path checks run on the intake repository, no `.github/`, push from the mirror, open PR, labels; after a verified push it **may** delete `refs/jchaos/intake/<job_id>` with `IntakeRepository.deleteMirrorRef`, otherwise the supervisor sweep does after `retention.job-logs`), review posting, fix handling, `CANNOT_BACKPORT` paths, fix and stale ceilings, terminal outcomes and issue closing, the janitor | `pr/` | 8.2, 8.4, 7.3, 14.3 | 4.1, 4.3 | L |
+| 4.5 | Result processing: author `READY` (path checks run on the intake repository, no `.github/`, push from the mirror, open PR, labels; after a verified push it **may** delete `refs/jchaos/intake/<job_id>` with `IntakeRepository.deleteMirrorRef`, otherwise the supervisor sweep does after `retention.job-logs`), review posting, fix handling, `CANNOT_BACKPORT` paths, fix and stale ceilings, terminal outcomes and issue closing, the janitor, **which must be started by a loop** (a scheduled tick or a step of the watch cycle; today nothing calls it, owner decision 2026-12-03), with a test that the loop runs it | `pr/` | 8.2, 8.4, 7.3, 14.3 | 4.1, 4.3 | L |
 | 4.6 | Merge train: one PR at a time, queue order (version-bump first, `cpu-security`, oldest), `update-branch`, conflict to `fix`, squash merge, `merge_commit`, prerequisite promotion after merge | `gate/train/` | 8.3 | 4.4, 4.5 | M |
-| 4.7 | Production integration: the e2e scenarios of the phase 4 acceptance text (merged, `REQUEST_CHANGES`, `CANNOT_BACKPORT`, prerequisites, flaky CI, CI never started, cycle and depth) | `src/e2e/prod/` | 13.5 phase 4 | 4.1 to 4.6 | M |
+| 4.7 | Production integration: the e2e scenarios of the phase 4 acceptance text (merged, `REQUEST_CHANGES`, `CANNOT_BACKPORT`, prerequisites, flaky CI, CI never started, cycle and depth), on a fixed clock like WP3.6 (owner decision, 2026-12-03) | `src/e2e/prod/` | 13.5 phase 4 | 4.1 to 4.6 | M |
 
 **Parallel group:** 4.1 and 4.2 together, then 4.3, then 4.4 and 4.5 together, then 4.6, then 4.7.
 
@@ -476,7 +483,8 @@ Run by the operator with a real `BOB_API_KEY` and a real `GITHUB_API_KEY` (fine-
 `jiekang/jchaos` only), `jchaos.mode=stage`, and a small `scan.since` (for example 3 days) so the first scan is small.
 
 1. `jchaosctl doctor` passes: Podman, image, sizing, disk, token scopes, clock. The systemd user unit `jchaosd.service` is configured with `SuccessExitStatus=143`, `UMask=0077`, user lingering enabled (`loginctl enable-linger jchaos`), and starts cleanly (`systemctl --user status jchaosd`).
-2. `jchaosctl scan-now`. Within the scan: the `[jchaos] Control` and `[jchaos] Daily scan` issues exist, one candidate issue
+2. `jchaosctl scan-now`. The `[jchaos] Control` issue exists from startup. Within a minute of the scan (the
+   Publication Loop's `watch.interval`) the `[jchaos] Daily scan` issue exists, one candidate issue
    exists per upstream commit in the window, and each has a `triage` job.
 3. Wait for all triage jobs to end. Every candidate has a verdict (`ACCEPT` as `staged`, or `EXCLUDE` as `excluded`),
    a `security` flag, and a rationale in its issue. No candidate is stuck `queued` or `triaging` for longer than the
@@ -489,7 +497,7 @@ Run by the operator with a real `BOB_API_KEY` and a real `GITHUB_API_KEY` (fine-
 6. `jchaosctl pause`, then `resume`. No new triage job starts while paused, and the running one finishes.
 7. Check the `events` table: `stage_blocked` is zero, and the GitHub audit shows no push, PR, ref, or tag created by the
    token.
-8. Check the daily report issue comment and that no log contains either key.
+8. Check the daily report issue comment (posted for the previous UTC day, on that day's `[jchaos] Daily scan` issue, by the first pass after 00:00 UTC) and that no log contains either key.
 9. Check the open items of [`plan.md`](plan.md) that stage mode can settle (Bob error signatures, Bob caps, triage
     worktree cost, issue-creation rate limit) and update the architecture with the findings.
 

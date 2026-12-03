@@ -177,6 +177,27 @@ abstract class SqlReader implements StateReader {
     }
 
     @Override
+    public long countEvents(String type, Instant since, Instant until) {
+        return first(
+                        "SELECT count(*) FROM events WHERE type = ? AND ts >= ? AND ts < ?",
+                        rs -> rs.getLong(1),
+                        type,
+                        since,
+                        until)
+                .orElse(0L);
+    }
+
+    @Override
+    public List<Event> eventsBetween(String type, Instant since, Instant until) {
+        return list(
+                "SELECT * FROM events WHERE type = ? AND ts >= ? AND ts < ? ORDER BY id",
+                SqlReader::eventRow,
+                type,
+                since,
+                until);
+    }
+
+    @Override
     public List<Event> openIntents() {
         return list(
                 "SELECT * FROM events e WHERE e.type = ? AND NOT EXISTS ("

@@ -62,13 +62,16 @@ class EventCatalogueTest {
             }
         }
         Set<String> keys = new TreeSet<>(constants(SyncKeys.class));
-        // the two keyed families are documented as release:<tag> and release_bump:<tag>
+        // the keyed families are documented as release:<tag>, release_bump:<tag> and published:<bug_id>
         assertThat(keys.remove(SyncKeys.RELEASE_PREFIX)).isTrue();
         assertThat(keys.remove(SyncKeys.RELEASE_BUMP_PREFIX)).isTrue();
+        assertThat(keys.remove(SyncKeys.PUBLISHED_PREFIX)).isTrue();
         assertThat(documented.remove("release:<tag>")).isTrue();
         assertThat(documented.remove("release_bump:<tag>")).isTrue();
+        assertThat(documented.remove("published:<bug_id>")).isTrue();
 
         assertThat(keys).containsExactlyInAnyOrderElementsOf(documented);
+        assertThat(SyncKeys.published("JDK-8300001")).isEqualTo("published:JDK-8300001");
         assertThat(SyncKeys.release("jdk-11.0.34-ga")).isEqualTo("release:jdk-11.0.34-ga");
         assertThat(SyncKeys.releaseBump("jdk-11.0.34-ga")).isEqualTo("release_bump:jdk-11.0.34-ga");
     }

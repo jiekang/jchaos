@@ -22,8 +22,9 @@ reads `openjdk/jdk11u`, and it does not decide when releases happen (releases fo
    ([section 5.1.1](jobs-and-scheduling.md#511-one-upstream-commit-per-bug)). Candidates created for
    prerequisites ([section 5.3.1](jobs-and-scheduling.md#531-prerequisite-sequencing-and-cascading-failures)) are not found by this scan and ignore
    `scan.since`.
-3. **Create candidates**: insert one `candidates` row per new bug (status `discovered`) and create its
-   issue ([section 4.2](state-model.md#42-one-issue-per-candidate)). The issue is closed when the candidate reaches a
+3. **Create candidates**: insert one `candidates` row per new bug (status `discovered`). Its
+   issue ([section 4.2](state-model.md#42-one-issue-per-candidate)) is created by the Publication Loop within one
+   `watch.interval` ([section 4.4.1](state-model.md#441-publication-pass)); the scan itself writes nothing to GitHub. The issue is closed when the candidate reaches a
    terminal state ([section 4.2.1](state-model.md#421-candidate-status)). Trigger T1 then inserts one `triage` job for it
    ([section 5.2](jobs-and-scheduling.md#52-trigger-table)). There is **no deterministic filter**: not for
    already-present fixes, files absent from JDK 11, JDK version relevance, or apply checks. The `triage-patch` skill does
@@ -31,11 +32,15 @@ reads `openjdk/jdk11u`, and it does not decide when releases happen (releases fo
 4. **Security classification**: a commit gets `security = true`, and the `cpu-security` label, only when its triage
    result says `security: true`. The label means priority and exemption from the open-PR ceiling
    ([section 5.3](jobs-and-scheduling.md#53-dispatch-rules)). It has no effect on releases.
-5. **Publish the list**: create or update the candidate issues, run the janitor ([section 8.3](pull-request-lifecycle.md#84-terminal-outcomes)), and post a single daily summary issue comment or new issue
-   (`[jchaos] Daily scan YYYY-MM-DD`) listing counts and links for accepted, excluded, triage pending, skipped
+5. **Publish the list**: the Publication Loop ([section 4.4.1](state-model.md#441-publication-pass)) creates or updates the
+   candidate issues and posts one daily summary issue
+   (`[jchaos] Daily scan YYYY-MM-DD`, dated by the UTC date of the scan, shared by several scans of that date) listing counts and links for accepted, excluded, triage pending, skipped
    (no JBS id), and security items, plus the next scheduled release and its date
-   ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)). This is the
-   human-readable "list of issues to consider for backporting". It is a report, not an approval gate.
+   ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)). The summary reflects the state when the scan
+   completed, so most items are still "triage pending"; the verdicts are on the candidate issues, and the daily report
+   of the next UTC day ([section 12](observability.md#12-observability)) is posted as a comment on the summary. This is the
+   human-readable "list of issues to consider for backporting". It is a report, not an approval gate. In production
+   mode the stale-PR janitor ([section 8.4](pull-request-lifecycle.md#84-terminal-outcomes)) runs after the scan too.
 6. **Queue** (production mode): when a triage result is `ACCEPT`, the candidate is queued automatically and the
    `author` job (T2) may start **immediately**, with no veto window. `EXCLUDE` is final: the candidate becomes
    `excluded` and nothing further happens to it. Humans have no control over a candidate in production mode, only the

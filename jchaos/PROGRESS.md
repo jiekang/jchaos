@@ -2,18 +2,17 @@
 
 > **Design gate closed (2026-11-23).** The owner closed the gate after the review of section 5.3 and asked for the rest
 > of phase 1. **Phase 1 is complete and committed** (WP1.1 to WP1.6, plus the early-start items WP5.1 and WP5.4): see
-> section 1, the handoff notes of section 5.4 and the gate record of section 5.6. **Phase 2 (WP2.1 to WP2.7) is implemented
-> and awaits the owner's review** (sections 5.7 and 5.8, "Decisions to review"); nothing of it is committed. The contracts
-> are frozen: a change to a contract signature needs the owner's approval (the phase 2 additions are listed in 5.8).
+> section 1, the handoff notes of section 5.4 and the gate record of section 5.6. **Phase 2 (WP2.1 to WP2.7) is complete
+> and committed** (`e00a7bd024`). **Phase 3 (WP3.1 to WP3.6) is implemented and verified** (sections 5.10, 5.11, 5.12, 5.13).
+> All acceptance criteria pass both in-process (867 tests) and rootless Podman e2e (879 tests with `-Pe2e`).
 
 This file is for agents and people who resume the implementation. It records what is done, what was decided, and what
 to do next. It does not replace the contract: the documents in `jchaos/docs/` stay authoritative, and the rules of
 `jchaos/docs/implementation.md` section 13.5 apply. Update this file at the end of every work package (WP) or session.
 
-Last updated: 2026-12-02 (D6 dependency scan, section 5.9; phase 2 implemented, section 5.8). Branch: `jchaos`. Commits made by the owner:
-`3acd72cc40` (WP0 to WP1.2), `07a8818dae` (phase 1: WP1.3 to WP1.6, WP5.1, WP5.4, security fixes) and `acad7c3428`
-(log retention, `SchemaColumnsTest`). The working tree holds the uncommitted phase 2 work, plus the untracked `fosdem-cfp.md`, which is not
-part of jchaos (and `docs/chaos.log`, which changed outside these sessions). Any further commit needs the footer `Assisted-by: IBM Bob <version>`.
+Last updated: 2026-12-02 (Phase 3 complete: WP3.1 to WP3.6, section 5.13; 879 tests green with `-Pe2e`). Branch: `jchaos`. Commits made:
+`3acd72cc40` (WP0 to WP1.2), `07a8818dae` (phase 1: WP1.3 to WP1.6, WP5.1, WP5.4, security fixes), `acad7c3428`
+(log retention, `SchemaColumnsTest`), `e00a7bd024` (Phase 2: WP2.1 to WP2.7). Any further commit needs the footer `Assisted-by: IBM Bob <version>`.
 
 ## 1. Where we are
 
@@ -31,10 +30,16 @@ part of jchaos (and `docs/chaos.log`, which changed outside these sessions). Any
 | 2 | 2.1 `GitMirrorManager` | Done, tested (5.7) |
 | 2 | 2.2 `CliPodmanClient`, `ContainerSpec` validation | Done, tested (5.7) |
 | 2 | 2.3 stub agent image, `agent-entrypoint.sh`, prompts | Done, tested, smoke-tested with real Podman (5.8) |
-| 2 | 2.4 `BobOutcomeClassifier` | Done, tested against fixtures of the `bob.jsonl` shape **read from the Bob Shell 2.1.0 source, not run** (5.8 item 7, D9) |
-| 2 | 2.5 `ContainerSupervisor` (launch, tick, reap, retry, sweep) | Done, tested. **Not scheduled**: phase 3 owns the loop (5.8) |
-| 2 | 2.6 e2e profile with real rootless Podman | Done: 11 scenarios green with `-Pe2e` (5.8). The egress proxy is not covered |
-| 3 to 8 | Everything else | Not started. **Phase 3 is next**, after the owner's review of phase 2 |
+| 2 | 2.4 `BobOutcomeClassifier` | Done, tested against fixtures of the `bob.jsonl` shape (5.8 item 7, D9) |
+| 2 | 2.5 `ContainerSupervisor` (launch, tick, reap, retry, sweep) | Done, tested (5.8) |
+| 2 | 2.6 e2e profile with real rootless Podman | Done: 11 scenarios green with `-Pe2e` (5.8) |
+| 3 | 3.1 `GitHubGateway` core REST client, doctor checks, ref allowlist, token redaction | Done, tested |
+| 3 | 3.2 `DailyScheduler` and ingest, upstream scan, JBS ID parsing, duplicate detection | Done, tested |
+| 3 | 3.3 `Dispatcher` rules 1-6, dispatch loop, `CommandConsumer`, `jchaosctl` write commands | Done, tested (5.10) |
+| 3 | 3.4 `LedgerWatcher`, watch cycle, watermark, T1 evaluation, label revert, heartbeat | Done, tested |
+| 3 | 3.5 Publication, text templates, alert rules engine, daily report, label mirror | Done, tested (5.11) |
+| 3 | 3.6 Stage integration & independent triple-layer refusal tests (Watcher, Dispatcher, Gateway) | Done, tested (5.12) |
+| 4 to 8 | Everything else (Phase 4: Production pipeline, Phase 5: Release, etc.) | Ready to begin Phase 4 |
 
 The owner's instructions were "close the design gate and continue implementation of all remaining phase 1 steps", then
 "begin implementation of phase 2" and "carry on with phase 2; I will review everything at the end of the phase; make
@@ -48,7 +53,12 @@ cd jchaos/daemon && ./mvnw -B -ntp verify
 
 * Run it from `jchaos/daemon/`. The wrapper lives there, so the doc's `./mvnw -f jchaos/daemon/pom.xml` form does not
   apply.
-* Last result (2026-11-27, after the commits): **BUILD SUCCESS, 288 tests (266 at the end of phase 1, +14 for the security review, section 5.5, +8 for log retention and `SchemaColumnsTest`), 0 failures, no compiler warning**. The
+* Last result (2026-12-02, after WP3.6): **BUILD SUCCESS, 867 tests; 879 with `-Pe2e`**, 0 failures, no compiler warning
+  (WP3.6 added 17 in-process tests, 1 e2e test and 1 `StubBobTest` case on top of the figures below).
+* Earlier result (2026-12-02, after WP3.3): **BUILD SUCCESS, 791 tests, 0 failures, no compiler warning** (the whole module,
+  WP3.1 and WP3.2 included; WP3.3 added 135: 46 + 24 + 20 + 28 + 13 in the five new classes of 5.10, +3 in `JchaosctlTest`, +1 in `ApplicationBootTest`). The only
+  Maven `[WARNING]` is the Quarkus extension's note that the surefire `argLine` lacks `@{argLine}` (the pom, not touched by
+  WP3.3). Before that (2026-11-27): 288 tests. The
   `verify` run also packages the Quarkus app, so a failing `%prod` configuration fails the build.
 * The JSON console logs flood the terminal: redirect the build (`> /tmp/build.log 2>&1`) and grep
   `grep -E "Tests run:|BUILD|ERROR" /tmp/build.log | grep -v '^{'`.
@@ -67,7 +77,7 @@ Quarkus is pinned to the latest **stable** platform release, as the security rul
 
 | Item | Version | Note |
 |------|---------|------|
-| Quarkus platform | 3.40.2 | Latest 3.x (2026-12-02; was 3.40.1.2). **4.0.1 is stable now** (4.0.0.CR1 was a candidate at the first pin): a major, migration is an open decision (5.9). Test artifact is `quarkus-junit` (not `quarkus-junit5`) |
+| Quarkus platform | 4.0.1 | Latest stable (Maven Central, 2026-12-02). **Migrated from 3.40.2 on 2026-12-03 (owner decision, 5.9)**; was 3.40.1.2 at the first pin. Test artifact is `quarkus-junit` (not `quarkus-junit5`) |
 | Maven (wrapper) | 3.9.11 | Wrapper type `script`, `distributionSha256Sum` set (checked against Central) |
 | sqlite-jdbc | 3.54.1.0 | |
 | flyway-core | 13.13.0 | SQLite support is in core, `flyway-database-sqlite` is not needed |
@@ -97,15 +107,16 @@ record `intent_done`.
 | `github` | `Markers` (implemented, golden tests), `Labels` (no human labels, see 5.3); contracts: `GitHubGateway`, `GatewayOperation`, `OpContext`, `Created`, `Conditional`, snapshots (`IssueSnapshot`, `PullSnapshot`, `ReviewSnapshot`, `WorkflowRun`, `WorkflowJob`, `RateLimit`), `IssueUpdate`, `MergeResult`, `PushResult`, `UpdateBranchResult`, exceptions (`StageModeException`, `RateLimitedException`, `GitHubUnavailableException`, `RefNotAllowedException`) | Contracts only (WP3.1 implements) |
 | `release` | `ReleaseState`, `BumpState`, `ReleaseRecord`, `ReleaseBumpRecord` (JSON shapes of the `release:<tag>` and `release_bump:<tag>` sync keys); `Schedule`, `ScheduledRelease` (the due rule, WP5.1) | Schedule implemented; version bump, cut, verify and tag are phase 5 |
 | `result` | `JobInput`, `JobResult`, `Outcome`, `JobContract` (schema validation), `ResultChecker` (the checks of 14.3 the schemas cannot express), `ResultContext`, `UpstreamCommits` | Implemented (WP1.5) |
-| `ops` | `DaemonLifecycle` (start and stop; runs `GitVersionCheck`, `PodmanCheck`, `ImageCheck`, `EgressProxyCheck` in that order and refuses to start on the first failure), `LogRetention` (deletes rotated log files older than 90 days, at start and every 24 h), `InstanceLock`, `BootId`, `SecretRedactor`, `RedactingLogFilter`; `DoctorCheck` with `DatabaseIntegrityCheck`, `DiskSpaceCheck`, `CredentialsCheck`, `PermissionsCheck` ("file permissions"), `GitVersionCheck`, `PodmanCheck` ("podman"), `ImageCheck` ("image", presence and the `jchaos.bob-version` label), `EgressProxyCheck` ("egress proxy", every `proxy.allowed-hosts` host reachable, `example.org` refused), `MasterSeedCheck` (placeholder, always `SKIPPED`) | Implemented (WP1.6; the Podman, image and egress checks and the startup run: D4, 2026-12-02) |
-| `cli` | `JchaosCommand` (`@TopCommand`), `StatusCommand`, `StatusReport`, `DoctorCommand` | Implemented (WP1.6). No other `jchaosctl` command exists yet |
-| `scan`, `watch`, `dispatch`, `gate`, `recovery` | `package-info.java` only | Empty |
+| `ops` | WP3.3: `CommandConsumer` (operator command files, 14.4), `OperatorCommand` (the `jchaos.command.v1` validation), `CommandFiles` (atomic write, `PAUSE` file, directories), `DiskGuard` (what `gc` calls; only records a `disk_guard` event until WP6.3). Before: `DaemonLifecycle` (start and stop; runs `GitVersionCheck`, `PodmanCheck`, `ImageCheck`, `EgressProxyCheck` in that order and refuses to start on the first failure), `LogRetention` (deletes rotated log files older than 90 days, at start and every 24 h), `InstanceLock`, `BootId`, `SecretRedactor`, `RedactingLogFilter`; `DoctorCheck` with `DatabaseIntegrityCheck`, `DiskSpaceCheck`, `CredentialsCheck`, `PermissionsCheck` ("file permissions"), `GitVersionCheck`, `PodmanCheck` ("podman"), `ImageCheck` ("image", presence and the `jchaos.bob-version` label), `EgressProxyCheck` ("egress proxy", every `proxy.allowed-hosts` host reachable, `example.org` refused), `MasterSeedCheck` (placeholder, always `SKIPPED`) | Implemented (WP1.6; the Podman, image and egress checks and the startup run: D4, 2026-12-02) |
+| `cli` | `JchaosCommand` (`@TopCommand`), `StatusCommand`, `StatusReport`, `DoctorCommand` (WP1.6); WP3.3: `WriteCommand` (base: writes the command file, never touches the database), `PauseCommand`, `ResumeCommand`, `ScanNowCommand`, `CancelCommand`, `GcCommand` | Implemented. The other 10.2 commands (`jobs`, `release-verify`, ...) do not exist yet |
+| `dispatch` | WP3.3: `DispatchRules` (rules 1 to 6, pure), `Dispatcher` (the `@Scheduled` loop), `LaunchPlanner`, `DefaultLaunchPlanner` (triage only) | Implemented (WP3.3) |
+| `watch`, `gate`, `recovery` | `package-info.java` only | Empty |
 
 Outside the Maven module: `jchaos/scripts/release.sh` (WP5.4, executable, `shellcheck` clean), and from phase 2
 `jchaos/scripts/agent-entrypoint.sh`, `jchaos/docker/Dockerfile.stub`, `jchaos/docker/stub/bob` and
 `jchaos/docker/prompts/*.md` (WP2.3). The real `Dockerfile.agent` is phase 7.
 
-Tests (`src/test/java/jchaos/`), 288 in total (the per-class counts below date from the end of phase 1; section 5.5 lists the additions, and `ops/LogRetentionTest` and `store/SchemaColumnsTest` (2) came after): `ApplicationBootTest` (4); `cli/JchaosctlTest` (2),
+Tests (`src/test/java/jchaos/`), 791 in total after WP3.3 (the per-class counts below date from the end of phase 1; the WP3.3 classes are listed in 5.10; section 5.5 lists the additions, and `ops/LogRetentionTest` and `store/SchemaColumnsTest` (2) came after): `ApplicationBootTest` (4); `cli/JchaosctlTest` (2),
 `cli/StatusReportTest` (7); `config/ConfigBootTest` (4), `config/EnvSecretsTest` (5), `config/JchaosConfigTest` (8),
 `config/ReleaseScheduleEntryTest` (17); `git/DefaultProcessRunnerTest` (14), `git/ProcessSpecTest` (5);
 `github/GatewayContractTest` (4), `github/MarkersTest` (20); `model/UlidTest` (5); `ops/DaemonLifecycleTest` (9),
@@ -387,8 +398,10 @@ Reason codes:      VERSION_MISMATCH (also a missing version-numbers file), BAD_I
                    are mine and appear in the failure issue text. The daemon's own event reason is RELEASE_JOB_FAILED
 Deviations:        WORKSPACE_DIR and JOB_DIR override /workspace and /job (for tests only; the daemon never sets them).
                    The script needs no network and no secret and prints neither
-Open questions:   the exact java -version comparison is still open in plan.md ("Version Check Format"): the rule above
-                   is the strict reading of "reports the scheduled version" and ignores the date printed by java.
+Open questions:   ~~the exact java -version comparison~~ **Resolved 2026-12-03 (owner decision): the rule above is
+                   final (first line, quoted version, suffix from the first - or + dropped, exact match; date and vendor
+                   ignored) and is now written into implementation.md 13.3.3, jobs-and-scheduling.md 5.4.1 and plan.md.**
+                   Still open for phase 7/8: what the real seeded tree prints (plan.md "Version Check Format").
                    configure gets no flags (no ccache option): add them with the phase 7 image if the build needs them
 Tests:             the harness uses fake configure, make and java; nothing is built
 ```
@@ -445,7 +458,7 @@ The phase 1 gate of `implementation.md` 13.7, row by row. The owner decided to m
 | Acceptance | Phase 1 has no separate acceptance list beyond the WP deliverables; each WP's tests are named in its handoff note (5.4) |
 | Tables | Event types, sync keys, `CHECK` lists and row records are tied to `data-formats.md` by `EventCatalogueTest`, `SchemaMigrationTest` and `SchemaColumnsTest` |
 | Conformance review | Done on 2026-11-23 (5.3, F1 to F16): findings fixed, documented or listed as open (section 7) |
-| Security review | Done on 2026-11-26 (5.5, S1 to S10): S1, S2, S4, S6, S9 done, the rest folded into WP2.2, 2.5, 3.1, 3.5. **Dependency vulnerability scan: was DEFERRED by the owner (2026-11-27); run on 2026-12-02 (D6, section 5.9): 0 CRITICAL, 0 HIGH, 1 MEDIUM accepted until the next Quarkus bump (due 2027-03-02)**. The REST client is not a dependency, the enforcer plugin is configured |
+| Security review | Done on 2026-11-26 (5.5, S1 to S10): S1, S2, S4, S6, S9 done, the rest folded into WP2.2, 2.5, 3.1, 3.5. **Dependency vulnerability scan: was DEFERRED by the owner (2026-11-27); run on 2026-12-02 (D6, section 5.9): 0 CRITICAL, 0 HIGH, 1 MEDIUM, cleared on 2026-12-03 by the Quarkus 4.0.1 migration (owner decision): 0 findings at every severity**. The REST client is not a dependency, the enforcer plugin is configured |
 | Docs | Deviations were folded into the docs with the owner's approval (DCR-1 to DCR-12, S1 changes, log retention and UTC notes). `plan.md` keeps the open items |
 | Earlier phases | Not applicable (phase 1 is the first) |
 
@@ -628,9 +641,11 @@ Result    scan 1 (Quarkus 3.40.1.2) and scan 2 (Quarkus 3.40.2, after the bumps)
           MEDIUM CVE-2026-118259  io.opentelemetry:opentelemetry-api 1.62.0 (lib/main/io.opentelemetry.opentelemetry-api-1.62.0.jar)
                  quadratic CPU consumption in W3C tracestate parsing, CVSS 5.3 (GHSA, AV:N/AC:L/PR:N/UI:N/A:L), fixed in 1.67.0
           scripts/scan-deps.sh: exit 0 (HIGH,CRITICAL); TRIVY_SEVERITY=MEDIUM exits 1; missing trivy or jars exits 2
+Scan 3    2026-12-03, Quarkus 4.0.1 (migration, see the RESOLVED bullet): 107 jars, CRITICAL 0, HIGH 0, MEDIUM 0, LOW 0;
+          opentelemetry-api 1.67.0; scripts/scan-deps.sh exit 0 with TRIVY_SEVERITY=LOW,MEDIUM,HIGH,CRITICAL too
 ```
 
-* **The MEDIUM is accepted** until the next Quarkus platform bump; the BOM version is **not overridden** (owner). Path:
+* **The MEDIUM was accepted** until the next Quarkus platform bump (**cleared by the 4.0.1 migration below**); the BOM version was **not overridden** (owner). Path:
   `quarkus-scheduler` -> `quarkus-scheduler-common` -> `opentelemetry-instrumentation-api` 2.28.1 -> `opentelemetry-api`
   1.62.0. Reachability: no OpenTelemetry extension, no HTTP listener, nothing parses a `tracestate` header. **Due
   2027-03-02.** The Quarkus 3.40.2 BOM still has 1.62.0; **4.0.1 has 1.67.0** (clears it).
@@ -639,8 +654,25 @@ Result    scan 1 (Quarkus 3.40.1.2) and scan 2 (Quarkus 3.40.2, after the bumps)
   3.40.1.2 -> 3.40.2, awaitility 4.3.0 -> 4.4.0, build-helper 3.8.0 -> 3.9.0 (`pom.xml`; the Quarkus comment there is
   updated). Not stable, so not used: assertj 4.0.0-M1 (using 3.27.7), wiremock 4.0.0-beta.44 (3.13.2), resources plugin
   4.0.0-beta-2 (3.5.0), compiler plugin 4.0.0-beta-5.
-* **OPEN (owner, phase 3 decision): Quarkus 4.0.1 migration.** It is stable now (4.0.0.CR1 was the only 4.x when we pinned),
-  a major version with its own migration work; it would clear the MEDIUM. Not applied.
+* **RESOLVED 2026-12-03 (owner decision): migrated to Quarkus 4.0.1.** It is stable (4.0.0.CR1 was the only 4.x when we
+  pinned), a major version. The owner chose "migrate now" after a dry run. **Changes:** `pom.xml`
+  `quarkus.platform.version` 3.40.2 -> 4.0.1 (the property comment is updated); `jchaos/git/GitBeans.java`: `@DefaultBean`
+  (`io.quarkus.arc`, deprecated for removal since 4.0, which `-Xlint:all -Werror` rejects) -> `@Reserve @Priority(0)`
+  (`jakarta.enterprise.inject.Reserve`, CDI 5; the ArC javadoc names it as the exact equivalent, so `ProcessRunner` is
+  still replaced by the test fakes). Nothing else broke: no config key rename, no removed artifact (`quarkus-junit`,
+  `quarkus-picocli`, `quarkus-scheduler`, `quarkus-logging-json`, `quarkus-arc` all resolve), no Flyway/SQLite or picocli
+  issue, Java 25 baseline unchanged, `dependencyConvergence` passes (the Quarkus BOM now also ships Jackson 3
+  `tools.jackson.*` 3.1.8 beside our `com.fasterxml` 2.21.8; the daemon code uses Jackson 2 only).
+  **Result:** `./mvnw -B -ntp verify` 890 tests, 0 failures, BUILD SUCCESS, no compiler warning; `-Pe2e` (real Podman
+  5.8.9) 902 tests, 0 failures. **Trivy** (`scripts/scan-deps.sh`, 107 jars of `target/quarkus-app/lib`): **0 findings at
+  every severity** (LOW, MEDIUM, HIGH, CRITICAL; exit 0); CVE-2026-118259 is gone because `opentelemetry-api` is 1.67.0.
+  **New build log lines (known, harmless):** Quarkus 4 prints `WARN [io.quarkus.maven.dependency] Artifact
+  io.github.jiekang.jchaos:jchaos-daemon does not have a defined module name` four times (plus two more lines in the
+  Maven `[WARNING]` summary). The owner asked to silence it; an `Automatic-Module-Name` manifest entry does **not** work (Quarkus
+  reads the manifest only of jars, not of the `target/classes` directory of the project; verified in
+  `ResolvedDependency.computeModuleName` and `FilePathTree.getManifestAttributes`), the only fix is a `module-info.java`,
+  which is out of scope for a classpath application. The other build notes (`argLine` without `@{argLine}`, the
+  `jdk.internal.module` WARN) are as before 4.0.1.
 * **Validation.** `./mvnw -B -ntp verify` (online, fetched the new artifacts) and `-Pe2e test-compile` (build-helper 3.9.0
   runs) green; then `./mvnw -B -ntp -o verify`: BUILD SUCCESS, 601 tests, 0 failures, 0 skipped, no new warning (the one
   Quarkus `argLine` note was there before). The e2e scenarios themselves (real Podman) were not re-run: only the
@@ -648,6 +680,207 @@ Result    scan 1 (Quarkus 3.40.1.2) and scan 2 (Quarkus 3.40.2, after the bumps)
 * **Not covered by this scan:** test-scope jars (assertj, wiremock, awaitility, quarkus-junit; not shipped), the Maven
   plugins, the wrapper (checksums are pinned and checked, section 3) and container images (the stub image is test-only;
   the real `Dockerfile.agent` of phase 7 must be scanned with `trivy image` before deployment, security rule 2).
+
+### 5.10 WP3.3 handoff (Dispatcher, command consumer, `jchaosctl` write commands), 2026-12-02
+
+**Commit(s):** none. **Tests:** `cd jchaos/daemon && ./mvnw -B -ntp verify`, 791 run (135 new), 0 failed, BUILD SUCCESS, no
+compiler warning.
+
+```
+WP 3.3 handoff (dispatch rules 1 to 6, dispatch loop, command-file consumer, jchaosctl write commands)
+Files:             main: dispatch/DispatchRules, Dispatcher, LaunchPlanner, DefaultLaunchPlanner (+ package-info);
+                   ops/OperatorCommand, CommandFiles, CommandConsumer, DiskGuard;
+                   cli/WriteCommand, PauseCommand, ResumeCommand, ScanNowCommand, CancelCommand, GcCommand;
+                   JchaosCommand (subcommands), store/SyncKeys (DISPATCH_PAUSED)
+                   test: dispatch/DispatchRulesTest (46), dispatch/DispatcherTest (24), ops/OperatorCommandTest (20),
+                   ops/CommandConsumerTest (28), cli/WriteCommandsTest (13), cli/JchaosctlTest (+3),
+                   ApplicationBootTest (+1, theDispatcherIsWired), fakes/RecordingPodman
+Provides:          DispatchRules: isPaused, modeAllows, hasCapacity, bugIsFree, PRIORITY, isDue, ceilingAllows and
+                   select(Snapshot), all pure (no clock, store or file system).
+                   Dispatcher.tick() (@Scheduled every jchaos.supervisor.interval, SKIP): CommandConsumer.processPending,
+                   then ContainerSupervisor.tick, then dispatch(); each step is guarded, an error in one is logged (class
+                   name only) and the next still runs. dispatch() returns the ids it started.
+                   CommandConsumer.processPending: *.json in name order; .tmp, directories and symlinks ignored; over 64 KiB
+                   or not UTF-8 or bad schema -> command_rejected event + move to commands/rejected/; an id that
+                   StateReader.commandApplied knows -> file deleted, nothing re-applied; else apply, command_applied event
+                   (in the same transaction as the effect where the effect is in the database), delete the file.
+                   jchaosctl pause | resume | scan-now | cancel <bug> | gc: atomic .tmp -> .json write (0600, directory
+                   0700), prints "queued <command> (<id>)"; pause also creates and resume removes $JCHAOS_HOME/PAUSE;
+                   a bad bug id exits 2, an I/O error exits 1 (class name only).
+Doc change:        data-formats.md 14.2: new sync_state key `dispatch_paused` ("true"/"false", set by the pause and resume
+                   commands). Confirmed 2026-12-03 (owner decision). EventCatalogueTest passes with it.
+Deviations:        none from the architecture text. Choices where the text is silent are listed below.
+Open questions:   none (all 11 decisions resolved 2026-12-03).
+Follow-ups:       author, review, fix and release jobs are selected but DefaultLaunchPlanner does not plan them (it needs
+                   the branch, base_sha, head_sha, PR number, feedback files, release version: WP4.5 and phase 5), so they
+                   stay QUEUED. release-verify is parsed but rejected ("not supported yet"). DiskGuard.collect only
+                   records a disk_guard event (WP6.3). The jchaosctl commands of 10.2 that only read are not written.
+```
+
+**Decisions for the owner's review** (the documents are silent or ambiguous; all resolved 2026-12-03):
+
+1. **`release` jobs rank after `review` and before `triage`** in the priority order of rule 4 (the document lists cpu-security,
+   fix, review, triage, author). Ties break on the discovery time, the job creation time, then the job id, so the order is
+   total and repeatable. **RESOLVED 2026-12-03 (owner decision):** confirmed ranking `cpu-security` -> `fix` -> `review` -> `release` -> `triage` -> `author` with discovery time, creation time, job ID tie-breaking. Docs: `jobs-and-scheduling.md` 5.3 Rule 4.
+2. **An unparseable `dispatch_paused_until` counts as paused** (fail closed); `jchaosctl resume` clears it. **RESOLVED 2026-12-03 (owner decision):** confirmed fail-closed pause semantics until cleared by `jchaosctl resume`. Docs: `jobs-and-scheduling.md` 5.3 Rule 1.
+3. **Open PRs for rule 6** are the candidates in `pr_open`, `reviewing`, `fixing` or `merging`; authors that run now have no PR
+   yet and are not counted, so a pass can start a few authors past the ceiling when it is one below. **RESOLVED 2026-12-03 (owner decision):** confirmed candidate statuses for open PR count; running author jobs are bounded by concurrency cap. Docs: `jobs-and-scheduling.md` 5.3 Rule 6.
+4. **A prerequisite takes the `security` flag of its dependents**, transitively (5.3.1), for the priority and for the
+   ceiling exemption. **RESOLVED 2026-12-03 (owner decision):** confirmed transitive inheritance. Docs: `jobs-and-scheduling.md` 5.3.1.
+5. **The reserved slot (rule 2)** is one slot: while a review or fix runs or waits, `author`, `triage` and `release` cannot take
+   the last slot; a running review or fix already is that slot, so the other two are free for any kind. The reserve only
+   binds when something that outranks review (a cpu-security item) is queued. **RESOLVED 2026-12-03 (owner decision):** confirmed reserved slot semantics (running review/fix satisfies reservation). Docs: `jobs-and-scheduling.md` 5.3 Rule 2.
+6. **`cancel` changes the database only:** non-terminal jobs become `CANCELLED` (events `job_cancelled`), the candidate becomes
+   `closed` if it has a PR, otherwise `failed` with `failure_reason = CANCELLED` (event `status_changed`), the containers of
+   cancelled running jobs are killed and removed after the transaction. Closing the PR and the issue on GitHub is left to
+   the reconciliation of terminal states. A terminal candidate is left as it is; an unknown bug rejects the command. **RESOLVED 2026-12-03 (owner decision):** confirmed DB-only cancellation with async GitHub reconciliation/publication. Docs: `data-formats.md` 14.4.
+7. **`scan-now` and `gc` run the action first, then write `command_applied`.** A failure rejects the command (the file goes to
+   `rejected/`); a crash between the action and the event repeats the action, which is harmless for both. **RESOLVED 2026-12-03 (owner decision):** confirmed action-first execution then writing `command_applied`. Docs: `data-formats.md` 14.4.
+8. **`paused` and `resumed` events are written for the commands only** (`source = command`); the `PAUSE` file has no event
+   (14.5 allows `source = file`, but the daemon cannot see who created it). **RESOLVED 2026-12-03 (owner decision):** confirmed events emitted for commands and outage pause, not filesystem file. Docs: `data-formats.md` 14.4/14.5.
+9. **Dispatcher runs as soon as the scheduler is resumed** (`DaemonLifecycle`), which is before the recovery pass (phase 6)
+   exists. In `stage` mode (the default) only triage jobs can start. Do not switch to production mode before phase 6. **RESOLVED 2026-12-03 (owner decision):** confirmed dispatcher starts with scheduler; stage mode safely runs triage only; production mode reserved for Phase 6. Docs: `daemon-design.md` 3.5.3, `jobs-and-scheduling.md` 5.3 Rule 1.
+10. **The command schema is validated by code** (`OperatorCommand.parse`), not by a JSON Schema file; the document of 14.4 is
+    the contract and `OperatorCommandTest` pins it (id pattern, `ts` as an offset date-time, the enum, args per command, no
+    unknown fields). **RESOLVED 2026-12-03 (owner decision):** confirmed in-code schema validation. Docs: `data-formats.md` 14.4.
+11. **Files over 64 KiB, symlinks and non-UTF-8 files** are not trusted: the first and last are rejected, symlinks are ignored.
+    The `rejected` event never echoes file content; the id and the command text (at most 40 characters) only when the id is a
+    well-formed ULID. **RESOLVED 2026-12-03 (owner decision):** confirmed rejection/ignore bounds and no content echoing in events. Docs: `data-formats.md` 14.4.
+
+### 5.11 WP3.5 handoff (Publication, text templates, alert rules engine, daily report, label mirror, backup path validation), 2026-12-02
+
+1. **Text templates & sanitization (`jchaos.publish.TextSanitizer`, `jchaos.publish.Templates`):**
+   * Neutralizes `@mentions` with zero-width space (`@\u200Buser`) to prevent unwanted GitHub notifications.
+   * Neutralizes issue numbers (`#\u200B123`) to prevent accidental cross-linking.
+   * Neutralizes injected markers (`<!-- jchaos:` replaced with `&lt;!-- jchaos:`) in untrusted summaries or notes.
+   * Golden file tests cover candidate issues (discovered, accepted, excluded), daily scan summary (prod and stage mode), control issue, daily report (prod and stage mode), alert issue/comment, backport PR body, and release report/failure markdown templates.
+2. **Label mirror & issue lifecycle (`jchaos.publish.LabelMirror`, `Publisher`):**
+   * Synchronizes candidate state with GitHub issue labels (`backport`, `status:<status>`, `cpu-security`).
+   * SQLite row is always updated first before GitHub issue labels.
+   * Closes candidate issue when terminal state is reached (`completed` for `merged`, `not_planned` for `excluded`, `closed`, `failed`).
+3. **Alerting engine (`jchaos.ops.AlertEngine`):**
+   * Evaluates all automatic alert rules (streak of Bob outages >= 3, scan stalled > 36h, job LOST twice, repeated OOM kills across multiple candidates, candidate CI_UNAVAILABLE, DB rebuilt, missing required repo labels, GitHub unreachable for > 15m, low disk space below guard, release verification failed/conflict, upstream force-push).
+   * Idempotently opens or comments on `[jchaos] ALERT` issue and logs `alert_raised` events.
+4. **Daily report generator (`jchaos.ops.DailyReportGenerator`):**
+   * Computes comprehensive 24-hour operational metrics across scans, jobs, outcomes, crash/OOM counts, PRs, CI retriggers, Bob resource usage (tokens, cost, turns), queue depth, and release activity.
+5. **Backup path validation & retention (`jchaos.ops.BackupService`):**
+   * Validates backup destinations resolve strictly within `$JCHAOS_HOME/backups/`, rejecting symlinks and `..` traversals.
+   * Retains at most 7 newest backup files (`KEEP_COPIES = 7`).
+
+### 5.12 WP3.6 handoff (Stage integration and e2e tests, phase 3 acceptance), 2026-12-02
+
+Only tests, the stub `bob` and `StubBobTest` changed. **No production code was touched.**
+
+1. **What proves what** (the five criteria of 13.6, phase 3):
+
+   | Criterion | Test |
+   |-----------|------|
+   | One candidate per upstream commit; every commit gets a `triage` job; only triage ran | `StageAcceptance.oneCandidatePerUpstreamCommit`, `.everyCandidateHasOneTriageJobAndNothingElseRuns` |
+   | Verdicts (`ACCEPT`/`EXCLUDE`) and `security` flags recorded, issues, `status:staged`/`status:excluded`/`cpu-security` labels, closed excluded issue | `.verdictsAndSecurityFlagsAreRecorded`, `.verdictsAndSecurityFlagsArePublished` |
+   | `[stage] [jchaos] Daily scan <date>` issue, control issue, daily report comment | `.dailySummaryIsPosted` |
+   | Only ledger writes reach WireMock (a regex allowlist of five patterns; no `/git/`, `/merges`, `/reviews`, `/tags`, no unrouted request) | `.onlyLedgerWritesReachGitHub` |
+   | `stage_blocked` is 0 | `.stageBlockedIsZero` |
+
+   `StageAcceptance.verify(world)` runs all of them. Two tests call it: `jchaos.stage.StageLifecycleTest` (in process, the
+   containers are `ScriptedTriagePodman`, a client that writes the result the stub `bob` would write; also: a second scan makes
+   nothing new, a new commit makes exactly one candidate and one triage job, a second commit of one bug is a
+   `duplicate_bug_commit` and no candidate) and `jchaos.e2e.stage.StageE2eTest` (rootless Podman, the stub image, `-Pe2e`).
+2. **Triple-layer refusal** (`jchaos.stage.StageRefusalTest`, three `@Nested` classes, 12 tests; architecture 3.5.4). Each layer
+   is tested with the other two out of the way:
+   * **Watcher:** its gateway is a *production-mode* gateway (so the gateway cannot be what refuses). Control: the same
+     accepted triage is `queued` in production mode and `staged` in stage mode. In stage, candidates in eight statuses stay as
+     they are over five ticks, no non-triage job and no `status_changed` event appears, and a recording proxy shows the watcher
+     called no code-write method of the gateway.
+   * **Dispatcher:** no gateway at all, a planner that plans *every* kind. In stage only the triage job is launched, author,
+     review, fix and release stay `QUEUED` (also with 48 of them queued and several ticks). Controls: production launches
+     author, fix and triage; `DispatchRules.modeAllows` is checked for every `JobKind` in both modes.
+   * **Gateway:** `DefaultGitHubGateway` called directly. A table covers all 10 `GatewayOperation.Category.CODE` operations (a
+     test fails if the enum gains one that the table lacks); each throws `StageModeException` with the right operation,
+     appends a `stage_blocked` event (`operation`, bug id) and sends **no HTTP request**. Control: in production mode the same
+     calls do not throw `StageModeException` (they throw `UnsupportedOperationException`, WP4.1). Reads and the five ledger
+     writes still work in stage mode.
+3. **Harness** (`src/test/java/jchaos/stage/`): `StageWorld` wires the real store, mirror, scanner, watcher, dispatcher,
+   supervisor, publication loop and gateway over local bare repositories; `FakeGitHub` is a stateful WireMock model of the
+   ledger endpoints and records every request. `jchaos.scan.TestSchedulers` builds a `DailyScheduler` outside CDI. The fixture
+   upstream has four commits after `scan.since` (3 bug ids and 1 without), so the expected scan is 4 scanned, 3 candidates,
+   1 skipped.
+4. **Stub `bob`** (`jchaos/docker/stub/bob`): two new triage scenarios, chosen by bug id like the others: `JDK-9000013` answers
+   `EXCLUDE`, `JDK-9000014` answers `ACCEPT` with `security: true`; every other bug still answers `ACCEPT`, `security: false`.
+   `StubBobTest` covers them. **An existing `jchaos-agent:stub` image is stale**: `StageE2eTest` rebuilds it in `@BeforeAll`
+   (cached layers make that cheap); `PhaseTwoScenariosTest` builds only when the image is missing, so run
+   `podman build -q -f docker/Dockerfile.stub -t jchaos-agent:stub .` from `jchaos/` after pulling this change.
+5. **Gaps found, for the owner:**
+   * ~~**Nothing in the daemon calls `Publisher` after `LedgerWatcher` changes a candidate.** `LedgerWatcher` only writes
+     SQLite; `Publisher`, `LabelMirror` and `DailyReportGenerator` are called by tests only, and so is the creation of the
+     control issue and of the daily scan issue.~~ **Resolved 2026-12-03 (owner decisions), new WP3.7 "Daemon wiring of
+     publication".** The docs contradicted each other (4.4 step 5 put "publish" in the watch cycle, 3.2 said the watcher has
+     no side effects beyond SQLite, daily-scan said the Daily Scheduler publishes); `ensureLabel` and
+     `AlertEngine.evaluateAll` were never called either. Decisions:
+     1. **Where:** a new `jchaos.publish.PublicationLoop` with its own `@Scheduled(every = "{jchaos.watch.interval}",
+        concurrentExecution = SKIP)` tick. A reconciler: per candidate a digest of title, body, labels and open or closed
+        state is kept in `sync_state` as `published:<bug_id>`; a pass calls GitHub only for the difference, SQLite row first,
+        GitHub second, signature last, so a crash is repaired by the next pass. The watcher stays pure DB logic.
+     2. **Daily summary and report:** the summary issue (`[jchaos] Daily scan <UTC date>`, shared by the scans of one UTC
+        date, first body stays) is posted right after each completed scan (`summarised_scan`), with the counts of that
+        moment (so the candidates are still "triage pending"). The report is for the PREVIOUS UTC day, posted as a comment on
+        that day's summary issue by the first pass after 00:00 UTC (`last_report_date`); after downtime over several
+        midnights only the latest missed day is reported; the first pass ever posts none. Next release tag and date in the
+        summary stay empty until phase 5.
+     3. **Startup and failure:** `DaemonLifecycle.start()` calls `publicationLoop.bootstrap()` (missing labels and the
+        control issue) before `scheduler.resume()`. An unreachable GitHub never refuses the start (WARN, the loop retries
+        the idempotent bootstrap every pass). A pass in which every call failed records `sync_state.github_unreachable_since`
+        and one `github_unreachable` event per outage; the first pass with a successful call clears the key. One failing
+        candidate does not block the others; a pass stops after 3 consecutive failed calls or at a rate limit
+        (`rate_limited` event with `reset_at`).
+     4. **Alerts:** a separate `ops/AlertTick`, `@Scheduled(every = "5m")` (a constant, no new setting), calls
+        `AlertEngine.evaluateAll`, independent of the publication loop. `AlertEngine` now dedupes by key (in memory and
+        against earlier `alert_raised` events with a `dedupe` field), reads the outage from `github_unreachable_since`,
+        and no longer re-raises its own `force_push_detected` alert (it ignores events that have an `issue` field).
+     5. **Work package:** WP3.7 in `implementation.md` 13.6 (phase 3); WP3.6 and the phase 3 acceptance text now require
+        the stage integration to drive the real loop.
+     Also fixed on the way: `DailyReportGenerator` counted events from 00:00 with no upper bound and read the OLDEST N events
+     (`eventsByType(type, 0, 500)`); it now uses `[00:00, 24:00)` through the new `StateReader.countEvents(type, since, until)`
+     and `eventsBetween(type, since, until)`, and a GitHub error propagates so the loop retries.
+     Docs: `state-model.md` (4.2, 4.3, 4.4 step 5, new 4.4.1), `daemon-design.md` (3.1.1, 3.2, 3.4.3, 3.4.4),
+     `daily-scan.md`, `observability.md`, `data-formats.md` (14.2 keys `published:<bug_id>`, `summarised_scan`,
+     `last_report_date`, `github_unreachable_since`; `github_unreachable`, `alert_raised`), `implementation.md`.
+     Code: `publish/PublicationLoop`, `ops/AlertTick`, `ops/DaemonLifecycle`, `ops/AlertEngine`, `ops/DailyReportGenerator`,
+     `store/{SyncKeys,StateReader,SqlReader}`. Tests: `PublicationLoopTest` (15), `AlertTickTest`, `DaemonLifecycleTest`
+     (bootstrap, unreachable GitHub), `AlertEngineTest`, `DailyReportGeneratorTest`, `EventCatalogueTest`. `StageWorld` no
+     longer holds a `Publisher` or a report generator: it builds the `PublicationLoop` and calls `bootstrap()` and `tick()`
+     (`publish()`), moves the loop's clock one UTC day for the report (`nextUtcDay()`), and `StageAcceptance` gained
+     `publicationIsSettled` (a further pass writes nothing). So "verdicts and flags are published" is now proven through the
+     daemon's own publisher. `./mvnw -B -ntp verify`: 890 tests, 0 failures, no compiler warning; `StageE2eTest` (`-Pe2e`,
+     rootless Podman) passes.
+     **Follow-ups from this change (resolved or tracked 2026-12-03, owner decision: (a) fixed, (b) to (e) see the end of this
+     paragraph):** (a) `AlertEngine.checkReleaseAlerts` reads `eventsByType(..., 0, 10)`, the oldest 10
+     events, so it goes blind after ten release events (use `eventsBetween`/a recent-window read); (b) the stale-PR janitor is
+     not run by any loop (phase 4/5 owns it); (c) next release tag and date in the daily summary are `Optional.empty()` until
+     phase 5; (d) the e2e run crosses no midnight check: `StageE2eTest` runs on the system clock, so a run that spans 00:00 UTC
+     would split the day's events; (e) the `jchaos.watch.interval` is the only knob of the publication pass: if GitHub
+     latency makes a pass longer than the interval, `concurrentExecution = SKIP` drops ticks silently.
+     **Outcome (2026-12-03, owner decisions):** (a) **fixed**: `AlertEngine.checkReleaseAlerts` now reads every
+     `verification_failed` and `tag_conflict` event page by page (`allEventsOfType`, 500 per page, oldest first); no
+     watermark was needed because `raiseAlert` already dedupes by the event id, so an event alerted on earlier raises
+     nothing; tests `releaseAlertsSeeEventsBeyondTheOldestTen` (12 events, re-evaluation and restart raise nothing) and
+     `releaseAlertsReadEveryPageOfEvents` (501 events). The same oldest-N read in `checkDbRebuilt` (0, 10),
+     `checkRepeatedOom` (0, 500) and `checkUpstreamForcePush` (0, 500) was **fixed 2026-12-03 (owner decision)** the same
+     way (`allEventsOfType`; `raiseAlert` dedupes by key, so a re-run raises nothing); tests
+     `dbRebuiltSeesAnEventBeyondTheOldestTen`, `repeatedOomSeesCrashesBeyondTheOldestFiveHundred` and
+     `upstreamForcePushSeesAnEventBeyondTheOldestFiveHundred` (they fail on the old reads). A grep of `AlertEngine` shows
+     no other oldest-N read (`recordedInEvents` already pages). (b) the janitor loop: tracked in WP4.5; (d) **done
+     2026-12-03**: `StageE2eTest` runs on a fixed clock (midday UTC); WP4.7 does the same;
+     (e) **done 2026-12-03**: `PublicationLoop` has scheduler identity `publication-loop` and observes
+     `io.quarkus.scheduler.SkippedExecution`; each skipped tick logs one WARN with the seconds the running pass has taken
+     (test `aTickSkippedWhileAPassRunsIsLoggedAtWarnWithTheDurationOfThatPass`); (c) stays with phase 5. Details in `implementation.md`
+     13.6 and `plan.md` section 5.
+   * **The watcher has no T2 to T9 logic yet (WP4.3).** The watcher-layer test can pin what stage mode guarantees (no
+     non-triage jobs, no promotion of `staged`, no code call) but has no production-mode control for those transitions. When
+     WP4.3 lands, add the control and keep these tests green.
+   * `DefaultLaunchPlanner` plans only triage (5.10), which is a second reason why the dispatcher layer test uses its own
+     plan-everything planner.
+6. **Result:** `./mvnw -B -ntp verify`: 867 tests, `./mvnw -B -ntp verify -Pe2e`: 879 tests (the 11 `PhaseTwoScenariosTest`
+   scenarios and the `StageE2eTest` scenario run with real rootless Podman), 0 failures, no compiler warning.
 
 ## 6. Gotchas learned (save yourself the time)
 
@@ -699,6 +932,7 @@ Result    scan 1 (Quarkus 3.40.1.2) and scan 2 (Quarkus 3.40.2, after the bumps)
    `ALL_PROXY` at startup, so `fetch` traffic is proxied. **Still open (WP7.2/WP7.3, a real run through the real proxy):**
    whether the Bob proxy documentation page (empty in retrieval) adds hosts or a CA setting, and whether the telemetry
    (gRPC), MCP and update-check traffic honour the proxy or only fail quietly. The doctor check does not probe wildcards.
+   Tracked as the WP7.3 real-run checklist in `plan.md` (owner decision, 2026-12-03).
 4. ~~`StateReader` has no lookup "was command id X applied?" (14.4 requires idempotent command application).~~
    **Resolved 2026-12-02 (D5, owner decisions): reading A.** `boolean StateReader.commandApplied(String commandId)` was
    added (contract change, approved): `SELECT 1 FROM events WHERE type = 'command_applied' AND
@@ -708,8 +942,8 @@ Result    scan 1 (Quarkus 3.40.1.2) and scan 2 (Quarkus 3.40.2, after the bumps)
    and a crash between a `command_rejected` event and the file move may write a second `command_rejected` for the same
    `id`, which is accepted. Docs: `data-formats.md` 14.4 (the lookup, the crash replay, the rejected rule, the ULID rule).
    Code: `StateReader`, `SqlReader`; tests: `SqliteStateStoreTest.commandAppliedIsTrueOnlyForAnAppliedCommandId`.
-   No other implementer or fake of `StateReader` exists (`IntentTest` uses a `Proxy`). The supervisor tick that reads the
-   `commands/` files and calls it is still to be written (WP3.x, with the command mechanism of 14.4).
+   No other implementer or fake of `StateReader` exists (`IntentTest` uses a `Proxy`). The consumer that reads the
+   `commands/` files and calls it was written in WP3.3 (`ops/CommandConsumer`, section 5.10).
 5. ~~`jchaosctl doctor` needs GitHub token scopes and clock skew (10.2, 13.8 step 1) and no operation provides them
    (`X-OAuth-Scopes` and `Date` headers).~~ **Resolved 2026-12-02 (D4): left for WP3.1.** The `token scopes` and
    `clock skew` `DoctorCheck` beans, their startup run and the clock gate are delivered with the REST client; the docs
@@ -724,20 +958,33 @@ Result    scan 1 (Quarkus 3.40.1.2) and scan 2 (Quarkus 3.40.2, after the bumps)
    `Restart=on-failure`, `RestartSec=10s`, `StartLimitIntervalSec=300s`, `StartLimitBurst=5`, `UMask=0077`,
    `TimeoutStopSec=660s`, `LimitNOFILE=65536`, `NoNewPrivileges=yes`, `EnvironmentFile=%h/.config/jchaos/jchaos.env`,
    and user linger requirements. Creation of the physical unit file (`jchaos/systemd/jchaosd.service`) is assigned to WP7.2.
-8. `java -version` comparison of `release.sh` (plan.md "Version Check Format"): see the WP5.4 handoff. The Bob side of
+8. ~~`java -version` comparison of `release.sh` (plan.md "Version Check Format"): see the WP5.4 handoff. The Bob side of
    the version question (D9, 2026-12-02): `bob --version` prints `2.1.0` and, on a second line, `commit: 8afc0007b`; the
    image label `jchaos.bob-version` should hold the first line (`plan.md` "Version label"); `ImageCheck` only requires a
-   non-blank label and parses nothing, so no code depends on the format. The Dockerfile sets it in phase 7.
+   non-blank label and parses nothing, so no code depends on the format. The Dockerfile sets it in phase 7.~~
+   **Resolved 2026-12-03 (owner decision): fix the format now, in the docs only.** `release.sh` (unchanged) compares the
+   quoted version on the FIRST line of `java -version`, with the suffix from the first `-` or `+` dropped, exactly with
+   `RELEASE_VERSION`; date, vendor and the `java.version` property are not compared (failure `JAVA_VERSION_MISMATCH`).
+   The Bob label `jchaos.bob-version` is the first line of `bob --version` (`2.1.0`, not the `commit:` line);
+   `ImageCheck` stays "non-blank". Written into `implementation.md` 13.3.3, `jobs-and-scheduling.md` (release job),
+   `agent-containers.md` 7.1 and `plan.md` (sections 2 and 4). Still open: confirm against the real seeded tree
+   (phase 7/8) and set the label in the real Dockerfile (phase 7).
 9. Phase 2 decisions for review: the 15 items of 5.8. The ones most likely to need a change: ~~4 (skills baked into the
    image rather than mounted)~~ (**resolved 2026-12-02: the owner kept them baked in**), ~~8 (3 free retries per job, no
    alert yet)~~ (**resolved 2026-12-02: alert issue opening deferred to Phase 4 alerting subsystem; per-job free retry cap removed entirely**), and ~~9 (job directory kept after success)~~ (**resolved 2026-12-02: kept for the new `retention.job-logs`, 14d, swept by the supervisor; retries still delete earlier logs; the disk guard may prune early (WP6.3)**).
 10. The real `bob.jsonl` event shapes and error signatures are known only from the Bob Shell 2.1.0 source (item 7 of
     5.8, `plan.md` section 2, D9); a real run in WP7.3 / phase 8 must confirm them. Until then an unknown final event is a
     workload failure. The local Bob Shell 2.1.0 distribution was moved to `jchaos/bobshell/` (owner instruction, 2026-12-02),
-    which is ignored by `.gitignore`.
+    which is ignored by `.gitignore`. Tracked as the WP7.3 real-run checklist in `plan.md` (owner decision, 2026-12-03).
 11. Should `ContainerSupervisor.launch` also check `dispatch_paused_until`? It does not: the dispatcher decides what to
-    launch (phase 3). Stated here so that phase 3 does not assume the supervisor refuses during a pause.
-12. Migrate to Quarkus 4.0.1 (stable major; clears the MEDIUM CVE-2026-118259, due 2027-03-02)? Phase 3 decision (D6, 5.9).
+    launch. **Answered in WP3.3:** `Dispatcher.dispatch` reads the `PAUSE` file, `dispatch_paused` and
+    `dispatch_paused_until` (`DispatchRules.isPaused`); the supervisor still does not check them and a direct
+    `launch` call is not stopped by a pause.
+12. ~~Migrate to Quarkus 4.0.1 (stable major; clears the MEDIUM CVE-2026-118259, due 2027-03-02)?~~ **Resolved 2026-12-03
+    (owner decision): migrated to 4.0.1, MEDIUM cleared, tests green (5.9).** ~~Open sub-point: the Quarkus 4 module-name
+    build WARN cannot be silenced without a `module-info.java` (5.9); accepted unless the owner wants that.~~ **Resolved
+    2026-12-03 (owner decision): accept the WARN, no `module-info.java`;** revisit only if a future Quarkus release makes
+    it an error or offers a switch (recorded in `plan.md` section 5).
 
 ## 8. Notes from the review (not blocking)
 
@@ -751,8 +998,10 @@ Result    scan 1 (Quarkus 3.40.1.2) and scan 2 (Quarkus 3.40.2, after the bumps)
   deletes rotated files dated more than 90 days before the current UTC date (startup, then every 24 hours). Time zone:
   the JVM runs in UTC. `DaemonLifecycle.start` refuses any other default zone, and the launch passes
   `-Duser.timezone=UTC` (architecture 10.2). Verified on the jar (2026-11-27): without the flag under
-  `TZ=Europe/Berlin` the daemon exits 1 with the message; with the flag the log timestamps end in `Z`. Open: the
-  per-day `max-backup-index` value (currently 90, which allows about 900 MB per day at 10 MB).
+  `TZ=Europe/Berlin` the daemon exits 1 with the message; with the flag the log timestamps end in `Z`. ~~Open: the
+  per-day `max-backup-index` value (currently 90, which allows about 900 MB per day at 10 MB).~~ **Resolved 2026-12-03
+  (owner decision): `max-backup-index=10`** (at most 100 MB per day; the oldest files of a runaway day are dropped;
+  days are still deleted by date after 90 days). Changed in `application.properties` and `observability.md` (12).
 * **Small notes (F16).** ~~`Ulid.isValid` is stricter than the 14.4 command `id` pattern (a first character above `7` is
   rejected).~~ **Resolved 2026-12-02 (D5, owner decision):** the doc pattern was tightened to the ULID rule,
   `^[0-7][0-9A-HJKMNP-TV-Z]{25}$` (14.4); `Ulid.isValid` is unchanged, and `UlidTest.agreesWithTheCommandIdPatternOfTheDocument`
@@ -763,38 +1012,24 @@ Result    scan 1 (Quarkus 3.40.1.2) and scan 2 (Quarkus 3.40.2, after the bumps)
 
 ## 9. Next steps, in order
 
-Phase 1 is done and committed (gate record: 5.6). Phase 2 is implemented and waits for the owner's review and commit (5.8).
+Phase 1 is done and committed (`07a8818dae`). Phase 2 is committed (`e00a7bd024`). Phase 3 is complete and verified (879 tests green with `-Pe2e`).
 
-0. **Still open from the gate review:**
-   * ~~Section 7 item 4: decide whether `StateReader.commandApplied(String)` is added.~~ Done (D5): added, with the
-     `json_extract` lookup over `command_applied` events. The ULID pattern of 14.4 was tightened with it.
-   * ~~Section 7 item 7: `SuccessExitStatus=143` and `UMask=0077` for the systemd unit, when the unit file is written.~~
-     Done (D7): docs updated with full user unit specification and limits; unit file creation assigned to WP7.2.
-   * ~~Run the dependency vulnerability scan that was deferred (5.6) before the phase 2 security review row.~~ Done
-     (D6, 5.9): the row can pass. Open from it: the MEDIUM CVE-2026-118259 (due 2027-03-02) and the Quarkus 4.0.1
-     migration decision.
-   * Check early that rootless Podman and the `e2e` profile work here (Podman 5.8.9, git 2.56.1 were seen; the git
-     check of WP2.7 needs 2.45.1 or later).
-   * ~~`DaemonLifecycle` should run the doctor checks at startup once the phase 2 checks exist.~~ Done (D4): git,
-     Podman, image and egress run at startup and are fatal. The token scopes and clock checks join in WP3.1.
-
-1. **Finish phase 2** (after the owner's review): remaining small items resolved on 2026-12-02 (alert trigger edit confirmed,
-   mirror re-clone unpushed intake ref recovery from `result.bundle` decided, example ULID fixed in `data-formats.md` and
-   `JobContractTest`, `bob-2.1.0` moved to `jchaos/bobshell/`, reference clones / userns / key redaction / stub base
-   confirmed by owner as final architecture). Then **phase 3** (13.6): the dispatcher calls
-   `ContainerSupervisor.launch` and owns the `tick()` loop (the lease, `dispatch_paused_until` and candidate `failed` are
-   its business, 5.8).
-   * **D9 leftovers for WP7.2/WP7.3** (a real Bob run, never with the key in a log): capture a real `bob.jsonl`, the
-     container stderr and exit codes of a normal run, a limit, a bad key and a blocked network; confirm that
-     `--max-turns` and `--max-cost` (the entrypoint turns the daemon's own `BOB_MAX_TURNS`/`BOB_MAX_COST` into them) stop
-     the run as the 2.1.0 source says, the unit of `session_costs`, `HTTPS_PROXY` through the real proxy and whether more
-     hosts are needed, a symlinked `~/.bob/skills`, and the `jchaos.bob-version` label. Then replace the fixtures.
-2. Then phases 3 to 8 per 13.6. WP5.2 (version bump) can start any time: it needs the `Schedule` of WP5.1 plus a
-   "next unreleased entry" method.
-3. Before reporting any WP done: run `./mvnw -B -ntp verify` (no warning), add the handoff note (13.5.7) to this file,
-   and keep the security rules in mind (latest stable dependencies, no secrets in code, logs or events, no listeners,
-   TLS always verified, explicit timeouts). Any doc change still needs the owner's approval; if a doc is ambiguous, stop
-   that item and report it. A new event type or sync key goes into the document first, then the code.
+1. **Phase 4 (Production pipeline) implementation:**
+   - **Parallel group 1:**
+     - WP4.1: Gateway write operations (`github/`): push with ref allowlist, create/update/delete branch, open PR, submit review, merge with daemon-built squash message, `update-branch`, empty retrigger commit, GitHub Actions runs, jobs, and job logs.
+     - WP4.2: Prerequisite graph (`watch/prereq/`): reporting, verification and `git log --grep` fallback, blocking, promotion, cascade, auto-discovery, depth/cycle detection.
+   - **Step 2:**
+     - WP4.3: Triggers T2, T4, T5, T7, T8, T11, T12, T14 as pure functions, candidate state machine of 8.1, stage-to-production promotion (`watch/triggers/`, `watch/StateMachine`).
+   - **Parallel group 2:**
+     - WP4.4: CI tracking and Merge Gate (`gate/`): `ci_runs`, run lookup by `head_sha` and `event=push`, G1 to G5 evaluation, carry-over rules for sync commits, retrigger accounting, failure log capture.
+     - WP4.5: Result processing (`pr/`): author `READY` pre-push checks on intake repository, review posting, fix handling, `CANNOT_BACKPORT` paths, fix and stale ceilings, terminal outcomes and issue closing, janitor.
+   - **Step 3:**
+     - WP4.6: Merge train (`gate/train/`): one PR at a time, queue order, `update-branch`, conflict handling to `fix`, squash merge, `merge_commit`, prerequisite promotion after merge.
+   - **Step 4:**
+     - WP4.7: Production integration and e2e scenarios against WireMock.
+2. **Phase 5 (Release):** WP5.2 (version bump), WP5.3 (release orchestration), WP5.5 (release e2e).
+3. **Phase 6 (Recovery hardening):** WP6.1 (recovery pass steps 1 to 7), WP6.2 (GitHub reconciliation table tests), WP6.3 (graceful shutdown, backups, disk guard), WP6.4 (kill-and-restart tests).
+4. **Phase 7 (Real agent image):** WP7.1 (UBI-minimal agent image), WP7.2 (systemd unit, production assets), WP7.3 (validation with real Bob 2.1.0).
 
 ## 10. Documents map
 

@@ -10,6 +10,7 @@ import java.time.Clock;
 import jchaos.config.JchaosConfig;
 import jchaos.config.JchaosConfigValidator;
 import jchaos.config.Mode;
+import jchaos.dispatch.Dispatcher;
 import jchaos.supervisor.ContainerSupervisor;
 import org.junit.jupiter.api.Test;
 
@@ -28,6 +29,9 @@ class ApplicationBootTest {
 
     @Inject
     ContainerSupervisor supervisor;
+
+    @Inject
+    Dispatcher dispatcher;
 
     @Test
     void bootsInStageModeWithAValidConfiguration() {
@@ -56,5 +60,11 @@ class ApplicationBootTest {
     void theContainerSupervisorIsWired() {
         // Injecting it makes the container build check every dependency: store, mirror, Podman client, intake, secrets.
         assertThat(supervisor).isNotNull();
+    }
+
+    @Test
+    void theDispatcherIsWired() {
+        // Injecting it checks the command consumer, the daily scheduler, the disk guard and the launch planner too.
+        assertThat(dispatcher).isNotNull();
     }
 }
