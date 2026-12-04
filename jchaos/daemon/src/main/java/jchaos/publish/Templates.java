@@ -309,6 +309,27 @@ public final class Templates {
         return sb.toString();
     }
 
+    public static String prBody(Candidate candidate, jchaos.result.JobResult result, Markers.BackportMarker marker) {
+        String adaptations = String.join("\n", result.adaptations());
+        return backportPrBody(candidate.bugId(), candidate.title(), candidate.upstreamCommit(), adaptations);
+    }
+
+    public static String reviewBody(jchaos.result.JobResult result) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("## Automated Review Verdict: ").append(result.outcome().name()).append("\n\n");
+        sb.append(TextSanitizer.sanitize(result.summary())).append("\n\n");
+        if (!result.findings().isEmpty()) {
+            sb.append("### Findings\n");
+            for (jchaos.result.JobResult.Finding f : result.findings()) {
+                sb.append("* **[").append(f.severity().toUpperCase()).append("]** `")
+                        .append(TextSanitizer.sanitize(f.file())).append("`: ")
+                        .append(TextSanitizer.sanitize(f.note())).append("\n");
+            }
+            sb.append("\n");
+        }
+        return sb.toString();
+    }
+
     // ---- Release Issues (Architecture 5.4)
 
     public static String releaseReportTitle(String tag) {

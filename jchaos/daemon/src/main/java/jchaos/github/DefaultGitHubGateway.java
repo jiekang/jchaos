@@ -74,8 +74,20 @@ public class DefaultGitHubGateway implements GitHubGateway {
     private final Sleeper sleeper;
     private final AtomicReference<Instant> lastContentWriteTime;
     private final SecretRedactor redactor;
+    private final jchaos.git.ProcessRunner runner;
+    private final jchaos.git.MirrorLock lock;
 
     @Inject
+    public DefaultGitHubGateway(
+            JchaosConfig config,
+            EnvSecrets secrets,
+            StateStore store,
+            Clock clock,
+            jchaos.git.ProcessRunner runner,
+            jchaos.git.MirrorLock lock) {
+        this(config, secrets, store, clock, URI.create("https://api.github.com"), runner, lock);
+    }
+
     public DefaultGitHubGateway(
             JchaosConfig config,
             EnvSecrets secrets,
@@ -102,7 +114,34 @@ public class DefaultGitHubGateway implements GitHubGateway {
                         .build(),
                 DEFAULT_REQUEST_TIMEOUT,
                 DEFAULT_PACING,
-                d -> Thread.sleep(d.toMillis()));
+                d -> Thread.sleep(d.toMillis()),
+                new jchaos.git.DefaultProcessRunner(clock),
+                new jchaos.git.MirrorLock());
+    }
+
+    public DefaultGitHubGateway(
+            JchaosConfig config,
+            EnvSecrets secrets,
+            StateStore store,
+            Clock clock,
+            URI apiBaseUri,
+            jchaos.git.ProcessRunner runner,
+            jchaos.git.MirrorLock lock) {
+        this(
+                config,
+                secrets,
+                store,
+                clock,
+                apiBaseUri,
+                HttpClient.newBuilder()
+                        .connectTimeout(DEFAULT_CONNECT_TIMEOUT)
+                        .followRedirects(HttpClient.Redirect.NORMAL)
+                        .build(),
+                DEFAULT_REQUEST_TIMEOUT,
+                DEFAULT_PACING,
+                d -> Thread.sleep(d.toMillis()),
+                runner,
+                lock);
     }
 
     public DefaultGitHubGateway(
@@ -115,6 +154,32 @@ public class DefaultGitHubGateway implements GitHubGateway {
             Duration requestTimeout,
             Duration pacing,
             Sleeper sleeper) {
+        this(
+                config,
+                secrets,
+                store,
+                clock,
+                apiBaseUri,
+                httpClient,
+                requestTimeout,
+                pacing,
+                sleeper,
+                new jchaos.git.DefaultProcessRunner(clock),
+                new jchaos.git.MirrorLock());
+    }
+
+    public DefaultGitHubGateway(
+            JchaosConfig config,
+            EnvSecrets secrets,
+            StateStore store,
+            Clock clock,
+            URI apiBaseUri,
+            HttpClient httpClient,
+            Duration requestTimeout,
+            Duration pacing,
+            Sleeper sleeper,
+            jchaos.git.ProcessRunner runner,
+            jchaos.git.MirrorLock lock) {
         this.config = config;
         this.secrets = secrets;
         this.store = store;
@@ -124,6 +189,8 @@ public class DefaultGitHubGateway implements GitHubGateway {
         this.requestTimeout = requestTimeout;
         this.pacing = pacing;
         this.sleeper = sleeper;
+        this.runner = runner;
+        this.lock = lock;
         this.json = new ObjectMapper();
         this.refAllowlist = new RefAllowlist(config);
         this.lastContentWriteTime = new AtomicReference<>();
@@ -1014,66 +1081,383 @@ public class DefaultGitHubGateway implements GitHubGateway {
     public PushResult pushBranch(OpContext ctx, String branch, String sha, boolean allowFastForward) {
         refAllowlist.requirePushBranchAllowed(branch, allowFastForward);
         refuseIfStageMode(GatewayOperation.PUSH_BRANCH, ctx, branch);
-        throw new UnsupportedOperationException("pushBranch will be implemented in WP4.1");
+
+        Optional<String> remote = remoteBranch(branch);
+        if (remote.isPresent()) {
+            if (remote.get().equals(sha)) {
+                return PushResult.ALREADY_PRESENT;
+            }
+            if (!allowFastForward) {
+                return PushResult.REMOTE_DIFFERS;
+            }
+        }
+
+        Intent intent = Intent.begin(store, "push_branch", branch + ":" + sha, ctx.bugId(), ctx.jobId());
+
+        jchaos.git.GitCommand push = jchaos.git.GitCommand.forMirror(config.home())
+                .allowing(jchaos.git.GitCommand.Protocol.HTTPS, jchaos.git.GitCommand.Protocol.FILE);
+        if (token() != null && !token().isBlank()) {
+            push = push.withOriginToken(token());
+        }
+
+        String refspec = sha + ":refs/heads/" + branch;
+        final jchaos.git.GitCommand finalPush = push;
+        jchaos.git.ProcessResult result = lock.with(() -> runner.run(finalPush.spec("push", "--porcelain", "origin", refspec)));
+
+        if (result.success()) {
+            intent.done("pushed");
+            return PushResult.PUSHED;
+        }
+
+        String output = result.stdout() + "\n" + result.stderr();
+        if (output.contains("[rejected") || output.contains("non-fast-forward") || output.contains("fetch first") || output.contains("already exists")) {
+            intent.done("remote_differs");
+            return PushResult.REMOTE_DIFFERS;
+        }
+
+        throw new GitHubUnavailableException("git push failed: " + redactor.redact(output), null);
     }
 
     @Override
     public PushResult pushTag(OpContext ctx, String name) {
         refAllowlist.requirePushTagAllowed(name);
         refuseIfStageMode(GatewayOperation.PUSH_TAG, ctx, name);
-        throw new UnsupportedOperationException("pushTag will be implemented in WP4.1");
+
+        Optional<String> remote = remoteTag(name);
+        if (remote.isPresent()) {
+            jchaos.git.GitReader reader = new jchaos.git.GitReader(runner, jchaos.git.GitCommand.forMirror(config.home()));
+            Optional<String> local = reader.resolve("refs/tags/" + name);
+            if (local.isPresent() && local.get().equals(remote.get())) {
+                return PushResult.ALREADY_PRESENT;
+            }
+            return PushResult.REMOTE_DIFFERS;
+        }
+
+        Intent intent = Intent.begin(store, "push_tag", name, ctx.bugId(), ctx.jobId());
+
+        jchaos.git.GitCommand push = jchaos.git.GitCommand.forMirror(config.home())
+                .allowing(jchaos.git.GitCommand.Protocol.HTTPS, jchaos.git.GitCommand.Protocol.FILE);
+        if (token() != null && !token().isBlank()) {
+            push = push.withOriginToken(token());
+        }
+
+        String refspec = "refs/tags/" + name + ":refs/tags/" + name;
+        final jchaos.git.GitCommand finalPush = push;
+        jchaos.git.ProcessResult result = lock.with(() -> runner.run(finalPush.spec("push", "--porcelain", "origin", refspec)));
+
+        if (result.success()) {
+            intent.done("pushed");
+            return PushResult.PUSHED;
+        }
+
+        String output = result.stdout() + "\n" + result.stderr();
+        if (output.contains("[rejected") || output.contains("already exists")) {
+            intent.done("remote_differs");
+            return PushResult.REMOTE_DIFFERS;
+        }
+
+        throw new GitHubUnavailableException("git push tag failed: " + redactor.redact(output), null);
     }
 
     @Override
     public void deleteBranch(OpContext ctx, String branch) {
         refAllowlist.requireDeleteBranchAllowed(branch);
         refuseIfStageMode(GatewayOperation.DELETE_BRANCH, ctx, branch);
-        throw new UnsupportedOperationException("deleteBranch will be implemented in WP4.1");
+
+        Intent intent = Intent.begin(store, "delete_branch", branch, ctx.bugId(), ctx.jobId());
+
+        String path = "/repos/" + repoSlug() + "/git/refs/heads/" + branch;
+        ApiResponse resp = send(HttpRequest.newBuilder(uri(path)).DELETE());
+        if (resp.statusCode() == 204 || resp.statusCode() == 404 || resp.statusCode() == 422) {
+            intent.done("deleted");
+            return;
+        }
+
+        throw new RuntimeException("failed to delete branch " + branch + ": HTTP " + resp.statusCode());
     }
 
     @Override
     public Created<PullSnapshot> ensurePull(
             OpContext ctx, Markers.Marker marker, String head, String title, String body) {
         refuseIfStageMode(GatewayOperation.ENSURE_PULL, ctx, head);
-        throw new UnsupportedOperationException("ensurePull will be implemented in WP4.1");
+
+        Optional<PullSnapshot> existing = findPullByHead(head);
+        if (existing.isPresent()) {
+            return new Created<>(existing.get(), false);
+        }
+
+        String renderedMarker = Markers.render(marker);
+        String fullBody = (body == null || body.isBlank())
+                ? renderedMarker
+                : (body.contains(renderedMarker) ? body : (body + "\n\n" + renderedMarker));
+
+        Intent intent = Intent.begin(store, "ensure_pull", head, ctx.bugId(), ctx.jobId());
+        pace();
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("title", title);
+        payload.put("body", fullBody);
+        payload.put("head", head);
+        payload.put("base", config.repo().baseBranch());
+
+        ApiResponse resp;
+        try {
+            resp = send(HttpRequest.newBuilder(uri("/repos/" + repoSlug() + "/pulls"))
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload), StandardCharsets.UTF_8)));
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+
+        if (resp.statusCode() == 201) {
+            PullSnapshot created = mapPull(parseJson(resp.body()));
+            intent.done("created");
+            return new Created<>(created, true);
+        }
+
+        if (resp.statusCode() == 422) {
+            Optional<PullSnapshot> recheck = findPullByHead(head);
+            if (recheck.isPresent()) {
+                intent.done("already_present");
+                return new Created<>(recheck.get(), false);
+            }
+        }
+
+        throw new RuntimeException("failed to create pull request for " + head + ": HTTP " + resp.statusCode() + " - " + resp.body());
     }
 
     @Override
     public PullSnapshot updatePull(OpContext ctx, int number, Optional<String> title, Optional<String> body) {
         refuseIfStageMode(GatewayOperation.UPDATE_PULL, ctx, String.valueOf(number));
-        throw new UnsupportedOperationException("updatePull will be implemented in WP4.1");
+
+        Intent intent = Intent.begin(store, "update_pull", String.valueOf(number), ctx.bugId(), ctx.jobId());
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        title.ifPresent(t -> payload.put("title", t));
+        body.ifPresent(b -> payload.put("body", b));
+
+        ApiResponse resp;
+        try {
+            resp = send(HttpRequest.newBuilder(uri("/repos/" + repoSlug() + "/pulls/" + number))
+                    .method("PATCH", HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload), StandardCharsets.UTF_8)));
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+
+        if (resp.statusCode() != 200) {
+            throw new RuntimeException("failed to update pull #" + number + ": HTTP " + resp.statusCode() + " - " + resp.body());
+        }
+
+        PullSnapshot updated = mapPull(parseJson(resp.body()));
+        intent.done("updated");
+        return updated;
     }
 
     @Override
     public void closePull(OpContext ctx, int number, String reason) {
         refuseIfStageMode(GatewayOperation.CLOSE_PULL, ctx, String.valueOf(number));
-        throw new UnsupportedOperationException("closePull will be implemented in WP4.1");
+
+        Optional<PullSnapshot> current = pull(number);
+        if (current.isPresent() && !current.get().open()) {
+            return;
+        }
+
+        if (reason != null && !reason.isBlank()) {
+            ensureComment(ctx, number, "closure", reason);
+        }
+
+        Intent intent = Intent.begin(store, "close_pull", String.valueOf(number), ctx.bugId(), ctx.jobId());
+
+        Map<String, Object> payload = Map.of("state", "closed");
+        ApiResponse resp;
+        try {
+            resp = send(HttpRequest.newBuilder(uri("/repos/" + repoSlug() + "/pulls/" + number))
+                    .method("PATCH", HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload), StandardCharsets.UTF_8)));
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+
+        if (resp.statusCode() != 200 && resp.statusCode() != 404) {
+            throw new RuntimeException("failed to close pull #" + number + ": HTTP " + resp.statusCode());
+        }
+        intent.done("closed");
     }
 
     @Override
     public void setPullLabels(OpContext ctx, int number, Set<String> labels) {
         Labels.requireSystemOwned(labels);
         refuseIfStageMode(GatewayOperation.SET_PULL_LABELS, ctx, String.valueOf(number));
-        throw new UnsupportedOperationException("setPullLabels will be implemented in WP4.1");
+
+        Optional<PullSnapshot> existing = pull(number);
+        Set<String> currentLabels = existing.map(PullSnapshot::labels).orElse(Set.of());
+
+        Set<String> target = new LinkedHashSet<>();
+        for (String label : currentLabels) {
+            if (!Labels.isSystemOwned(label)) {
+                target.add(label);
+            }
+        }
+        target.addAll(labels);
+
+        if (currentLabels.equals(target)) {
+            return;
+        }
+
+        Intent intent = Intent.begin(store, "set_pull_labels", String.valueOf(number), ctx.bugId(), ctx.jobId());
+
+        Map<String, Object> payload = Map.of("labels", List.copyOf(target));
+        ApiResponse resp;
+        try {
+            resp = send(HttpRequest.newBuilder(uri("/repos/" + repoSlug() + "/issues/" + number + "/labels"))
+                    .PUT(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload), StandardCharsets.UTF_8)));
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+
+        if (resp.statusCode() != 200) {
+            throw new RuntimeException("failed to set labels on pull #" + number + ": HTTP " + resp.statusCode());
+        }
+        intent.done("updated");
     }
 
     @Override
     public Created<ReviewSnapshot> postReview(
             OpContext ctx, int prNumber, String headSha, ReviewEvent event, String body) {
         refuseIfStageMode(GatewayOperation.POST_REVIEW, ctx, String.valueOf(prNumber));
-        throw new UnsupportedOperationException("postReview will be implemented in WP4.1");
+
+        String myLogin = authenticatedLogin();
+        List<ReviewSnapshot> existingReviews = reviews(prNumber);
+        for (ReviewSnapshot r : existingReviews) {
+            if (r.commitSha().equals(headSha) && (myLogin.isEmpty() || r.authorLogin().equals(myLogin))) {
+                return new Created<>(r, false);
+            }
+        }
+
+        Intent intent = Intent.begin(store, "post_review", prNumber + ":" + headSha, ctx.bugId(), ctx.jobId());
+        pace();
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("commit_id", headSha);
+        payload.put("event", event.name());
+        payload.put("body", body != null ? body : "");
+
+        ApiResponse resp;
+        try {
+            resp = send(HttpRequest.newBuilder(uri("/repos/" + repoSlug() + "/pulls/" + prNumber + "/reviews"))
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload), StandardCharsets.UTF_8)));
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+
+        if (resp.statusCode() != 200 && resp.statusCode() != 201) {
+            throw new RuntimeException("failed to post review on pull #" + prNumber + ": HTTP " + resp.statusCode() + " - " + resp.body());
+        }
+
+        JsonNode node = parseJson(resp.body());
+        long id = node.get("id").asLong();
+        ReviewSnapshot created = new ReviewSnapshot(id, myLogin, headSha, body != null ? body : "");
+        intent.done("created");
+        return new Created<>(created, true);
     }
 
     @Override
     public MergeResult mergePull(
             OpContext ctx, int number, String expectedHeadSha, String commitTitle, String commitMessage) {
         refuseIfStageMode(GatewayOperation.MERGE_PULL, ctx, String.valueOf(number));
-        throw new UnsupportedOperationException("mergePull will be implemented in WP4.1");
+
+        Optional<PullSnapshot> current = pull(number);
+        if (current.isEmpty()) {
+            return new MergeResult(MergeResult.Status.NOT_MERGEABLE, Optional.empty());
+        }
+        if (current.get().merged()) {
+            return new MergeResult(MergeResult.Status.MERGED, current.get().mergeCommitSha());
+        }
+        if (!current.get().headSha().equals(expectedHeadSha)) {
+            return new MergeResult(MergeResult.Status.HEAD_CHANGED, Optional.empty());
+        }
+
+        Intent intent = Intent.begin(store, "merge_pull", number + ":" + expectedHeadSha, ctx.bugId(), ctx.jobId());
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("sha", expectedHeadSha);
+        payload.put("merge_method", "squash");
+        if (commitTitle != null && !commitTitle.isBlank()) {
+            payload.put("commit_title", commitTitle);
+        }
+        if (commitMessage != null && !commitMessage.isBlank()) {
+            payload.put("commit_message", commitMessage);
+        }
+
+        ApiResponse resp;
+        try {
+            resp = send(HttpRequest.newBuilder(uri("/repos/" + repoSlug() + "/pulls/" + number + "/merge"))
+                    .PUT(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload), StandardCharsets.UTF_8)));
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+
+        if (resp.statusCode() == 200) {
+            JsonNode node = parseJson(resp.body());
+            String sha = node.path("sha").asText("");
+            intent.done("merged");
+            return new MergeResult(MergeResult.Status.MERGED, sha.isBlank() ? Optional.empty() : Optional.of(sha));
+        }
+
+        if (resp.statusCode() == 409 || resp.statusCode() == 405) {
+            Optional<PullSnapshot> recheck = pull(number);
+            if (recheck.isPresent()) {
+                if (recheck.get().merged()) {
+                    intent.done("merged");
+                    return new MergeResult(MergeResult.Status.MERGED, recheck.get().mergeCommitSha());
+                }
+                if (!recheck.get().headSha().equals(expectedHeadSha)) {
+                    return new MergeResult(MergeResult.Status.HEAD_CHANGED, Optional.empty());
+                }
+            }
+            return new MergeResult(MergeResult.Status.NOT_MERGEABLE, Optional.empty());
+        }
+
+        throw new RuntimeException("failed to merge pull #" + number + ": HTTP " + resp.statusCode() + " - " + resp.body());
     }
 
     @Override
     public UpdateBranchResult updateBranch(OpContext ctx, int number, String expectedHeadSha) {
         refuseIfStageMode(GatewayOperation.UPDATE_BRANCH, ctx, String.valueOf(number));
-        throw new UnsupportedOperationException("updateBranch will be implemented in WP4.1");
+
+        Optional<PullSnapshot> current = pull(number);
+        if (current.isPresent() && !current.get().headSha().equals(expectedHeadSha)) {
+            return UpdateBranchResult.HEAD_CHANGED;
+        }
+
+        Intent intent = Intent.begin(store, "update_branch", number + ":" + expectedHeadSha, ctx.bugId(), ctx.jobId());
+
+        Map<String, Object> payload = Map.of("expected_head_sha", expectedHeadSha);
+        ApiResponse resp;
+        try {
+            resp = send(HttpRequest.newBuilder(uri("/repos/" + repoSlug() + "/pulls/" + number + "/update-branch"))
+                    .PUT(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload), StandardCharsets.UTF_8)));
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+
+        if (resp.statusCode() == 202) {
+            intent.done("accepted");
+            return UpdateBranchResult.ACCEPTED;
+        }
+
+        if (resp.statusCode() == 422) {
+            JsonNode node = parseJson(resp.body());
+            String msg = node.path("message").asText().toLowerCase();
+            if (msg.contains("head branch was modified") || msg.contains("expected_head_sha")) {
+                return UpdateBranchResult.HEAD_CHANGED;
+            }
+            return UpdateBranchResult.CONFLICT;
+        }
+
+        Optional<PullSnapshot> recheck = pull(number);
+        if (recheck.isPresent() && !recheck.get().headSha().equals(expectedHeadSha)) {
+            return UpdateBranchResult.HEAD_CHANGED;
+        }
+
+        throw new RuntimeException("failed to update branch on pull #" + number + ": HTTP " + resp.statusCode() + " - " + resp.body());
     }
 }

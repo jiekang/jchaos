@@ -227,6 +227,15 @@ public class GitMirrorManager implements MirrorManager {
     }
 
     @Override
+    public void gc() {
+        lock.run(() -> {
+            if (Files.isDirectory(GitCommand.mirrorPath(home))) {
+                runner.runChecked(mirror().timeout(FETCH_TIMEOUT).spec("gc", "--quiet", "--prune=30.days.ago"));
+            }
+        });
+    }
+
+    @Override
     public long freeBytes() {
         try {
             return Files.getFileStore(home).getUsableSpace();

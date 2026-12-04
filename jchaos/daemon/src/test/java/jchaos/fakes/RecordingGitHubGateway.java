@@ -18,6 +18,7 @@ import jchaos.github.GitHubGateway;
 import jchaos.github.IssueSnapshot;
 import jchaos.github.IssueUpdate;
 import jchaos.github.Labels;
+import jchaos.github.Markers;
 import jchaos.github.MergeResult;
 import jchaos.github.OpContext;
 import jchaos.github.PullSnapshot;
@@ -28,7 +29,6 @@ import jchaos.github.ReviewSnapshot;
 import jchaos.github.UpdateBranchResult;
 import jchaos.github.WorkflowJob;
 import jchaos.github.WorkflowRun;
-import jchaos.github.Markers;
 
 public class RecordingGitHubGateway implements GitHubGateway {
 
@@ -39,6 +39,20 @@ public class RecordingGitHubGateway implements GitHubGateway {
     private final Set<String> repositoryLabels = new HashSet<>(Labels.ALL);
     private final List<IssueUpdateCall> issueUpdates = new ArrayList<>();
     private final List<SetIssueLabelsCall> labelUpdates = new ArrayList<>();
+    private final Map<Integer, PullSnapshot> pulls = new LinkedHashMap<>();
+    private final Map<Integer, List<ReviewSnapshot>> reviewsByPull = new HashMap<>();
+
+    public final Map<String, List<WorkflowRun>> workflowRunsMap = new HashMap<>();
+    public final Map<Long, List<WorkflowJob>> workflowJobsMap = new HashMap<>();
+    public final Map<Long, String> jobLogsMap = new HashMap<>();
+    public final Map<String, String> remoteBranchesMap = new HashMap<>();
+    public final List<String> pushedBranches = new ArrayList<>();
+    public final List<String> deletedBranches = new ArrayList<>();
+    public final Set<String> pushedTags = new HashSet<>();
+    public final Map<String, String> remoteTagsMap = new HashMap<>();
+    public final List<Integer> closedPulls = new ArrayList<>();
+    public final List<ReviewSnapshot> postedReviews = new ArrayList<>();
+    public final List<String> mergedPulls = new ArrayList<>();
 
     public record CommentRecord(long id, String dedupeKey, String body) {}
     public record IssueUpdateCall(int number, IssueUpdate update) {}
@@ -52,17 +66,33 @@ public class RecordingGitHubGateway implements GitHubGateway {
         return Collections.unmodifiableList(labelUpdates);
     }
 
-    public Map<Integer, IssueSnapshot> issues() {
-        return Collections.unmodifiableMap(issues);
-    }
-
     public Map<Integer, List<CommentRecord>> comments() {
         return Collections.unmodifiableMap(comments);
     }
 
-    @Override
-    public Conditional<List<IssueSnapshot>> backportIssues(Optional<Instant> since, Optional<String> etag) {
-        return new Conditional<>(Optional.of(new ArrayList<>(issues.values())), Optional.empty());
+    public Map<Integer, IssueSnapshot> issues() {
+        return Collections.unmodifiableMap(issues);
+    }
+
+    public Map<Integer, PullSnapshot> pulls() {
+        return Collections.unmodifiableMap(pulls);
+    }
+
+    /** Puts an issue that exists on GitHub already (a test seeds the world a crashed daemon left behind). */
+    public void seedIssue(IssueSnapshot issue) {
+        issues.put(issue.number(), issue);
+        nextIssueNumber.accumulateAndGet(issue.number() + 1, Math::max);
+    }
+
+    /** Puts a pull request that exists on GitHub already. */
+    public void seedPull(PullSnapshot pull) {
+        pulls.put(pull.number(), pull);
+        nextIssueNumber.accumulateAndGet(pull.number() + 1, Math::max);
+    }
+
+    /** Puts a review that exists on GitHub already, for example one posted by a daemon that crashed afterwards. */
+    public void seedReview(int prNumber, ReviewSnapshot review) {
+        reviewsByPull.computeIfAbsent(prNumber, k -> new ArrayList<>()).add(review);
     }
 
     @Override
@@ -71,63 +101,71 @@ public class RecordingGitHubGateway implements GitHubGateway {
     }
 
     @Override
+    public Conditional<List<IssueSnapshot>> backportIssues(Optional<Instant> since, Optional<String> etag) {
+        List<IssueSnapshot> list = issues.values().stream()
+                .filter(i -> i.labels().contains(Labels.BACKPORT))
+                .filter(i -> since.isEmpty() || !i.updatedAt().isBefore(since.get()))
+                .toList();
+        return new Conditional<>(Optional.of(list), Optional.of("etag-all"));
+    }
+
+    @Override
     public Optional<IssueSnapshot> findIssueByMarker(Markers.Marker marker) {
-        for (IssueSnapshot issue : issues.values()) {
-            if (issue.marker().isPresent() && issue.marker().get().equals(marker)) {
-                return Optional.of(issue);
-            }
-        }
-        return Optional.empty();
+        String rendered = Markers.render(marker);
+        return issues.values().stream()
+                .filter(i -> i.body().contains(rendered))
+                .findFirst();
     }
 
     @Override
     public Optional<IssueSnapshot> findIssueByTitle(String title) {
-        for (IssueSnapshot issue : issues.values()) {
-            if (issue.title().equals(title)) {
-                return Optional.of(issue);
-            }
-        }
-        return Optional.empty();
+        return issues.values().stream()
+                .filter(i -> i.title().equals(title))
+                .findFirst();
     }
 
     @Override
     public Conditional<List<PullSnapshot>> openBackportPulls(Optional<String> etag) {
-        return new Conditional<>(Optional.of(List.of()), Optional.empty());
+        List<PullSnapshot> openPulls = pulls.values().stream().filter(PullSnapshot::open).toList();
+        return new Conditional<>(Optional.of(openPulls), Optional.empty());
     }
 
     @Override
     public Optional<PullSnapshot> pull(int number) {
-        return Optional.empty();
+        return Optional.ofNullable(pulls.get(number));
     }
 
     @Override
     public Optional<PullSnapshot> findPullByHead(String branch) {
-        return Optional.empty();
+        return pulls.values().stream()
+                .filter(p -> p.headRef().equals(branch))
+                .findFirst();
     }
 
     @Override
     public List<ReviewSnapshot> reviews(int prNumber) {
-        return List.of();
+        return List.copyOf(reviewsByPull.getOrDefault(prNumber, List.of()));
     }
 
     @Override
     public Conditional<List<WorkflowRun>> workflowRuns(String headSha, Optional<String> etag) {
-        return new Conditional<>(Optional.of(List.of()), Optional.empty());
+        List<WorkflowRun> runs = workflowRunsMap.getOrDefault(headSha, List.of());
+        return new Conditional<>(Optional.of(runs), Optional.of("etag-runs"));
     }
 
     @Override
     public List<WorkflowJob> workflowJobs(long runId) {
-        return List.of();
+        return workflowJobsMap.getOrDefault(runId, List.of());
     }
 
     @Override
     public String jobLog(long jobId, int maxBytes) {
-        return "";
+        return jobLogsMap.getOrDefault(jobId, "");
     }
 
     @Override
     public Optional<String> remoteBranch(String name) {
-        return Optional.empty();
+        return Optional.ofNullable(remoteBranchesMap.get(name));
     }
 
     @Override
@@ -137,7 +175,7 @@ public class RecordingGitHubGateway implements GitHubGateway {
 
     @Override
     public Optional<String> remoteTag(String name) {
-        return Optional.empty();
+        return Optional.ofNullable(remoteTagsMap.get(name));
     }
 
     @Override
@@ -241,42 +279,102 @@ public class RecordingGitHubGateway implements GitHubGateway {
 
     @Override
     public PushResult pushBranch(OpContext ctx, String branch, String sha, boolean allowFastForward) {
+        String remote = remoteBranchesMap.get(branch);
+        if (remote != null && remote.equals(sha)) {
+            return PushResult.ALREADY_PRESENT;
+        }
+        if (remote != null && !allowFastForward) {
+            return PushResult.REMOTE_DIFFERS;
+        }
+        pushedBranches.add(branch);
+        remoteBranchesMap.put(branch, sha);
         return PushResult.PUSHED;
     }
 
     @Override
     public PushResult pushTag(OpContext ctx, String name) {
+        pushedTags.add(name);
+        remoteTagsMap.put(name, name);
         return PushResult.PUSHED;
     }
 
     @Override
-    public void deleteBranch(OpContext ctx, String branch) {}
+    public void deleteBranch(OpContext ctx, String branch) {
+        deletedBranches.add(branch);
+        remoteBranchesMap.remove(branch);
+    }
 
     @Override
     public Created<PullSnapshot> ensurePull(
             OpContext ctx, Markers.Marker marker, String head, String title, String body) {
-        return new Created<>(new PullSnapshot(1, title, body, head, "master", "sha", true, false, Optional.empty(), Set.of(), Instant.now()), true);
+        Optional<PullSnapshot> existing = findPullByHead(head);
+        if (existing.isPresent()) {
+            return new Created<>(existing.get(), false);
+        }
+        int num = nextIssueNumber.getAndIncrement();
+        String headSha = remoteBranchesMap.getOrDefault(head, "head-sha");
+        PullSnapshot snap = new PullSnapshot(
+                num,
+                title,
+                body,
+                head,
+                headSha,
+                "master",
+                true,
+                false,
+                Optional.empty(),
+                Set.of(),
+                Instant.now());
+        pulls.put(num, snap);
+        return new Created<>(snap, true);
     }
 
     @Override
     public PullSnapshot updatePull(OpContext ctx, int number, Optional<String> title, Optional<String> body) {
-        return new PullSnapshot(number, title.orElse("title"), body.orElse("body"), "branch", "master", "sha", true, false, Optional.empty(), Set.of(), Instant.now());
+        PullSnapshot current = pulls.get(number);
+        if (current == null) {
+            current = new PullSnapshot(number, title.orElse("title"), body.orElse("body"), "branch", "sha", "master", true, false, Optional.empty(), Set.of(), Instant.now());
+        } else {
+            current = new PullSnapshot(number, title.orElse(current.title()), body.orElse(current.body()), current.headRef(), current.headSha(), current.baseRef(), current.open(), current.merged(), current.mergeCommitSha(), current.labels(), Instant.now());
+        }
+        pulls.put(number, current);
+        return current;
     }
 
     @Override
-    public void closePull(OpContext ctx, int number, String reason) {}
+    public void closePull(OpContext ctx, int number, String reason) {
+        closedPulls.add(number);
+        PullSnapshot current = pulls.get(number);
+        if (current != null) {
+            pulls.put(number, new PullSnapshot(number, current.title(), current.body(), current.headRef(), current.headSha(), current.baseRef(), false, current.merged(), current.mergeCommitSha(), current.labels(), Instant.now()));
+        }
+    }
 
     @Override
-    public void setPullLabels(OpContext ctx, int number, Set<String> labels) {}
+    public void setPullLabels(OpContext ctx, int number, Set<String> labels) {
+        PullSnapshot current = pulls.get(number);
+        if (current != null) {
+            pulls.put(number, new PullSnapshot(number, current.title(), current.body(), current.headRef(), current.headSha(), current.baseRef(), current.open(), current.merged(), current.mergeCommitSha(), labels, Instant.now()));
+        }
+    }
 
     @Override
     public Created<ReviewSnapshot> postReview(OpContext ctx, int prNumber, String headSha, ReviewEvent event, String body) {
-        return new Created<>(new ReviewSnapshot(1, authenticatedLogin(), headSha, body), true);
+        for (ReviewSnapshot existing : reviews(prNumber)) {
+            if (existing.commitSha().equals(headSha) && existing.authorLogin().equals(authenticatedLogin())) {
+                return new Created<>(existing, false);
+            }
+        }
+        ReviewSnapshot snap = new ReviewSnapshot(nextCommentId.getAndIncrement(), authenticatedLogin(), headSha, body);
+        postedReviews.add(snap);
+        seedReview(prNumber, snap);
+        return new Created<>(snap, true);
     }
 
     @Override
     public MergeResult mergePull(
             OpContext ctx, int number, String expectedHeadSha, String commitTitle, String commitMessage) {
+        mergedPulls.add(String.valueOf(number));
         return new MergeResult(MergeResult.Status.MERGED, Optional.of("merge-sha-123456789012345678901234567890123456"));
     }
 

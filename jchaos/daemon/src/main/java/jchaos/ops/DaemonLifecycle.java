@@ -6,6 +6,7 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -46,6 +47,15 @@ public class DaemonLifecycle {
 
     @Inject
     jchaos.publish.PublicationLoop publicationLoop;
+
+    @Inject
+    jchaos.recovery.RecoveryPass recoveryPass;
+
+    @Inject
+    jchaos.supervisor.ContainerSupervisor supervisor;
+
+    @Inject
+    Clock clock = Clock.systemUTC();
 
     private final JchaosConfig config;
     private final EnvSecrets secrets;
@@ -117,10 +127,15 @@ public class DaemonLifecycle {
             throw new StartupException("cannot take the instance lock under " + config.home(), e);
         }
         try {
-            recordStart();
-            if (publicationLoop != null) {
-                // labels and the control issue; an unreachable GitHub does not refuse the start (architecture 4.3)
-                publicationLoop.bootstrap();
+            // before the first use of the store, which would create a new database over the unusable one
+            jchaos.recovery.DatabaseRecovery.moveAsideIfUnusable(config.home(), clock);
+            boolean rebooted = recordStart();
+            // labels and the control issue; an unreachable GitHub does not refuse the start (architecture 4.3)
+            Runnable bootstrap = publicationLoop == null ? () -> {} : publicationLoop::bootstrap;
+            if (recoveryPass != null) {
+                recoveryPass.run(rebooted, bootstrap);
+            } else {
+                bootstrap.run();
             }
             if (scheduler != null) {
                 scheduler.resume();
@@ -149,7 +164,7 @@ public class DaemonLifecycle {
         }
     }
 
-    private void recordStart() {
+    private boolean recordStart() {
         Optional<String> current = BootId.read(bootIdFile);
         Optional<String> previous = store.syncState(SyncKeys.BOOT_ID);
         boolean rebooted = current.isPresent() && previous.isPresent() && !current.get().equals(previous.get());
@@ -162,22 +177,44 @@ public class DaemonLifecycle {
                     .with("mode", config.mode().wire())
                     .with("rebooted", rebooted));
         });
+        return rebooted;
     }
 
-    /** The graceful drain of architecture 3.3 step 4 starts here (phase 4); for now it records the stop. */
+    /** The graceful shutdown of architecture 3.3 step 4. */
     void onShutdown(@Observes ShutdownEvent event) {
         stop();
     }
 
+    /**
+     * Pauses the scheduler (nothing is dispatched), lets the running containers finish for {@code shutdown.grace},
+     * kills the rest and marks their jobs {@code INTERRUPTED}, records the stop and releases the lock. A failed drain
+     * does not keep the lock: the next start's recovery pass deals with whatever is left.
+     */
     public synchronized void stop() {
         if (!started) {
             return;
         }
         started = false;
         try {
-            store.appendEvent(NewEvent.of(EventTypes.DAEMON_STOPPED));
+            try {
+                if (scheduler != null) {
+                    scheduler.pause();
+                }
+            } catch (RuntimeException e) {
+                LOG.warnf("the scheduler could not be paused: %s", e.getClass().getSimpleName());
+            }
+            if (supervisor != null) {
+                jchaos.supervisor.ContainerSupervisor.Drained drained = supervisor.drain(config.shutdown().grace());
+                LOG.infof("jchaosd drained: %d finished, %d interrupted", drained.finished(), drained.interrupted());
+            }
+        } catch (RuntimeException e) {
+            LOG.warnf("the shutdown drain failed: %s", e.getClass().getSimpleName());
         } finally {
-            releaseLock();
+            try {
+                store.appendEvent(NewEvent.of(EventTypes.DAEMON_STOPPED));
+            } finally {
+                releaseLock();
+            }
         }
         LOG.info("jchaosd stopped");
     }

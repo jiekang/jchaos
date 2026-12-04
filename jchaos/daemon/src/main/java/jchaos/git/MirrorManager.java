@@ -39,6 +39,12 @@ public interface MirrorManager {
     /** Free bytes on the file system that holds {@code $JCHAOS_HOME}: the disk guard primitive. */
     long freeBytes();
 
+    /**
+     * {@code git gc --prune=30.days.ago} on the mirror, under the mirror lock: the last step of the disk guard
+     * (architecture 9). The caller makes sure that no job is {@code RUNNING}.
+     */
+    void gc();
+
     // ---- reading
 
     /** The ref of the {@code origin} tip of the base branch ({@code repo.base-branch}) in the mirror. */

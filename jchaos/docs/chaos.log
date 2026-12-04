@@ -83,3 +83,9 @@ Is there anything to resolve before continuing with phase 3 of the jchaos implem
 You are an orchestrator agent. Continue implementation of jchaos with phase 3 onwards. Use subtasks as necessary to keep context sizes smaller. Instruct tasks to ask me questions when needed.
 
 You are an orchestrator. For the jchaos progress items that need the owner to address, orchestrate subtasks that will work with me through question and answer to address them, either changing the architecture, or changing the implementation.
+
+Check if there are additional phase 3 work items and complete them now so that phase 4 is ready to start after
+
+Continue the implementation plan for jchaos, phase 4 onwards
+
+Continue with the next phase of jchaos @jchaos/docs/implementation.md based on @jchaos/PROGRESS.md Stop after one phase. Update progress file for each WP.

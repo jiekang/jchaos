@@ -1,0 +1,91 @@
+package jchaos.watch.triggers;
+
+import java.util.Optional;
+import jchaos.model.CandidateStatus;
+import jchaos.model.JobKind;
+import jchaos.store.Candidate;
+import jchaos.store.CiRun;
+import jchaos.store.NewJob;
+
+/**
+ * Trigger T8: CI run for PR head completes with failed job (architecture 5.2).
+ */
+public final class T8CiFailureTrigger {
+
+    public enum Action {
+        QUEUE_FIX,
+        CLOSE_CEILING_REACHED,
+        NONE
+    }
+
+    public record Decision(Action action, Optional<NewJob> job) {
+        public static Decision queueFix(NewJob job) {
+            return new Decision(Action.QUEUE_FIX, Optional.of(job));
+        }
+
+        public static Decision closeCeiling() {
+            return new Decision(Action.CLOSE_CEILING_REACHED, Optional.empty());
+        }
+
+        public static Decision none() {
+            return new Decision(Action.NONE, Optional.empty());
+        }
+    }
+
+    private T8CiFailureTrigger() {}
+
+    public static String fingerprint(int prNumber, String headSha) {
+        return prNumber + headSha;
+    }
+
+    /**
+     * Evaluates CI run outcome for a PR head.
+     *
+     * @param jobId          generated job id (ULID)
+     * @param candidate      candidate
+     * @param prNumber       PR number
+     * @param headSha        head SHA of PR
+     * @param ciRun          observed CI run
+     * @param fixCount       number of previous fix jobs
+     * @param maxFixAttempts maximum fix attempts allowed
+     * @return Decision
+     */
+    public static Decision evaluate(
+            String jobId,
+            Candidate candidate,
+            int prNumber,
+            String headSha,
+            Optional<CiRun> ciRun,
+            int fixCount,
+            int maxFixAttempts) {
+        if (candidate.status() != CandidateStatus.PR_OPEN &&
+                candidate.status() != CandidateStatus.REVIEWING &&
+                candidate.status() != CandidateStatus.FIXING) {
+            return Decision.none();
+        }
+
+        if (ciRun.isEmpty()) {
+            return Decision.none();
+        }
+
+        CiRun run = ciRun.get();
+        if (!"completed".equalsIgnoreCase(run.status().orElse(""))) {
+            return Decision.none();
+        }
+
+        String conclusion = run.conclusion().orElse("");
+        if ("success".equalsIgnoreCase(conclusion)) {
+            return Decision.none();
+        }
+
+        // CI run completed with failure/cancelled/etc.
+        if (fixCount >= maxFixAttempts) {
+            return Decision.closeCeiling();
+        }
+
+        int nextAttempt = fixCount + 1;
+        String fp = fingerprint(prNumber, headSha);
+        NewJob fixJob = new NewJob(jobId, candidate.bugId(), JobKind.FIX, fp, nextAttempt);
+        return Decision.queueFix(fixJob);
+    }
+}

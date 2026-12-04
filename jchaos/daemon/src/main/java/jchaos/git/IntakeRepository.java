@@ -194,6 +194,43 @@ public final class IntakeRepository {
     }
 
     /**
+     * The job ids that have a {@code refs/jchaos/intake/<job_id>} ref in the mirror, for the orphan sweep of the
+     * recovery pass (architecture 3.4.3 step 5). A ref whose last component is not a job id is ignored: this daemon
+     * never creates one.
+     */
+    public List<String> listIntakeRefs() {
+        if (!Files.isDirectory(GitCommand.mirrorPath(home))) {
+            return List.of();
+        }
+        String prefix = "refs/jchaos/intake/";
+        ProcessResult listing = runner.runChecked(
+                GitCommand.forMirror(home).spec("for-each-ref", "--format=%(refname)", prefix));
+        return listing.stdout().lines()
+                .map(String::strip)
+                .filter(ref -> ref.startsWith(prefix))
+                .map(ref -> ref.substring(prefix.length()))
+                .filter(jchaos.model.Ulid::isValid)
+                .sorted()
+                .toList();
+    }
+
+    /**
+     * Restores the mirror ref of a job from the retained bundle after the mirror was cloned again (architecture 3.4.3
+     * step 1, 3.4.4 first row): the same checks as {@link #harvest}, then {@link #fetchIntoMirror}.
+     *
+     * @return the harvest outcome; the ref exists in the mirror only for {@link Harvest.Accepted}
+     */
+    public Harvest restoreIntoMirror(
+            String jobId, Path bundle, String baseSha, String headSha, Collection<String> secretValues) {
+        create(jobId);
+        Harvest harvest = harvest(jobId, bundle, baseSha, headSha, secretValues);
+        if (harvest instanceof Harvest.Accepted accepted) {
+            fetchIntoMirror(jobId, accepted.headSha());
+        }
+        return harvest;
+    }
+
+    /**
      * Deletes {@link #mirrorRef} from the mirror, under the mirror lock. Idempotent: a missing ref (or a missing
      * mirror) is fine. The objects stay in the mirror until the disk guard's {@code git gc} (architecture 9).
      */

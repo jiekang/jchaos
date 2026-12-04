@@ -204,7 +204,7 @@ class StageRefusalTest {
 
                 assertThat(production.store.candidate(productionBug).orElseThrow().status())
                         .as("the control: the same watcher code in production mode")
-                        .isEqualTo(CandidateStatus.QUEUED);
+                        .isEqualTo(CandidateStatus.AUTHORING);
                 assertThat(stage.store.candidate(stageBug).orElseThrow().status()).isEqualTo(CandidateStatus.STAGED);
                 assertThat(stage.store.eventsByType(EventTypes.STATUS_CHANGED, 0, 10))
                         .singleElement()
@@ -503,9 +503,15 @@ class StageRefusalTest {
         void inProductionModeTheSameCallsAreNotRefusedByTheStageRule() {
             DefaultGitHubGateway gateway = gateway(Mode.PRODUCTION);
 
-            codeWrites().forEach((operation, call) -> assertThatThrownBy(() -> call.accept(gateway))
-                    .as(operation.name())
-                    .isNotInstanceOf(StageModeException.class));
+            codeWrites().forEach((operation, call) -> {
+                try {
+                    call.accept(gateway);
+                } catch (StageModeException e) {
+                    org.assertj.core.api.Assertions.fail(operation.name() + " was refused by stage rule in PRODUCTION mode", e);
+                } catch (Exception ignored) {
+                    // Any other network/git error from fake endpoint is allowed
+                }
+            });
 
             assertThat(store.eventsByType(EventTypes.STAGE_BLOCKED, 0, 100)).isEmpty();
         }

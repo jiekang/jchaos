@@ -93,6 +93,11 @@ public final class JobPatch extends ColumnPatch<JobPatch.Column> {
         return this;
     }
 
+    public JobPatch clearFinishedAt() {
+        clear(Column.FINISHED_AT);
+        return this;
+    }
+
     public JobPatch setExitCode(int exitCode) {
         put(Column.EXIT_CODE, exitCode);
         return this;
@@ -110,6 +115,11 @@ public final class JobPatch extends ColumnPatch<JobPatch.Column> {
 
     public JobPatch setResultJson(String resultJson) {
         put(Column.RESULT_JSON, resultJson);
+        return this;
+    }
+
+    public JobPatch clearResultJson() {
+        clear(Column.RESULT_JSON);
         return this;
     }
 }

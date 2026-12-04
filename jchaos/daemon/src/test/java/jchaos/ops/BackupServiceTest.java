@@ -155,4 +155,95 @@ class BackupServiceTest {
             assertThat(Files.exists(backupsDir.resolve("state.db.10.bak"))).isTrue();
         }
     }
+
+    // ---- WP 6.3: the daily backup
+
+    private Path backupFile(String name, java.time.Duration age) throws IOException {
+        Path backupsDir = Files.createDirectories(home.resolve("backups"));
+        Path file = backupsDir.resolve(name);
+        Files.writeString(file, "backup");
+        Files.setLastModifiedTime(file, FileTime.from(NOW.minus(age)));
+        return file;
+    }
+
+    private long backupCount() throws IOException {
+        try (Stream<Path> list = Files.list(home.resolve("backups"))) {
+            return list.filter(p -> p.toString().endsWith(".bak")).count();
+        }
+    }
+
+    @Test
+    void theFirstBackupIsMadeWhenThereIsNone() throws IOException {
+        assertThat(backupService.backupIfDue()).isPresent();
+
+        assertThat(backupCount()).isEqualTo(1);
+        assertThat(store.eventsByType(EventTypes.BACKUP_DONE, 0, 10)).hasSize(1);
+    }
+
+    @Test
+    void noBackupIsMadeWhileTheNewestOneIsYoungerThan24Hours() throws IOException {
+        backupFile("state.db.a.bak", java.time.Duration.ofHours(23));
+
+        assertThat(backupService.backupIfDue()).isEmpty();
+
+        assertThat(backupCount()).isEqualTo(1);
+        assertThat(store.eventsByType(EventTypes.BACKUP_DONE, 0, 10)).isEmpty();
+    }
+
+    @Test
+    void aBackupIsMadeWhenTheNewestOneIsOlderThan24Hours() throws IOException {
+        backupFile("state.db.a.bak", java.time.Duration.ofHours(25));
+
+        Path created = backupService.backupIfDue().orElseThrow();
+
+        assertThat(created.getFileName().toString()).isEqualTo("state.db.2027-01-20-120000.bak");
+        assertThat(backupCount()).isEqualTo(2);
+    }
+
+    @Test
+    void theNewestBackupDecidesNotTheOldestOne() throws IOException {
+        backupFile("state.db.old.bak", java.time.Duration.ofDays(5));
+        backupFile("state.db.new.bak", java.time.Duration.ofHours(1));
+
+        assertThat(backupService.backupIfDue()).isEmpty();
+    }
+
+    @Test
+    void filesThatAreNotBackupsDoNotCount() throws IOException {
+        Path other = backupFile("notes.txt", java.time.Duration.ofMinutes(1));
+        assertThat(Files.exists(other)).isTrue();
+
+        assertThat(backupService.backupIfDue()).isPresent();
+    }
+
+    @Test
+    void theBackupThatIsDueRotatesTheOldCopiesAndKeepsSeven() throws IOException {
+        for (int i = 0; i < 7; i++) {
+            backupFile("state.db.old" + i + ".bak", java.time.Duration.ofDays(100L + i));
+        }
+        // the copy that backupIfDue creates carries the wall-clock modification time, which is newer than all of these
+        Path created = backupService.backupIfDue().orElseThrow();
+
+        assertThat(backupCount()).isEqualTo(BackupService.KEEP_COPIES);
+        assertThat(Files.exists(created)).isTrue();
+        assertThat(Files.exists(home.resolve("backups").resolve("state.db.old6.bak"))).isFalse();
+        assertThat(Files.exists(home.resolve("backups").resolve("state.db.old0.bak"))).isTrue();
+    }
+
+    @Test
+    void theScheduledCheckMakesTheBackupThatIsDue() throws IOException {
+        backupService.scheduledBackup();
+
+        assertThat(backupCount()).isEqualTo(1);
+    }
+
+    @Test
+    void theScheduledCheckSwallowsAFailureSoThatTheNextHourTriesAgain() throws IOException {
+        // The target of this second's backup exists already, so performBackup refuses it.
+        backupFile("state.db.2027-01-20-120000.bak", java.time.Duration.ofHours(48));
+
+        backupService.scheduledBackup();
+
+        assertThat(backupCount()).isEqualTo(1);
+    }
 }

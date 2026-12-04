@@ -69,6 +69,16 @@ public final class GitReader {
         return false;
     }
 
+    /** Whether {@code head} merges cleanly onto {@code base} with no conflicts. */
+    public boolean canMergeCleanly(String base, String head) {
+        ProcessResult result = run(git.spec(
+                "merge-tree",
+                "--write-tree",
+                GitCommand.requireArgument(base),
+                GitCommand.requireArgument(head)));
+        return result.exitCode() == 0;
+    }
+
     /** The first-parent commits of {@code until} that are not reachable from {@code since}, oldest first. */
     public List<UpstreamCommit> commitsBetween(Optional<String> since, String until) {
         String range = since.map(s -> GitCommand.requireArgument(s) + "..").orElse("") + GitCommand.requireArgument(until);

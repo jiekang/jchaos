@@ -19,6 +19,10 @@ public final class MutableClock extends Clock {
         now = now.plus(by);
     }
 
+    public synchronized void set(Instant newNow) {
+        this.now = newNow;
+    }
+
     @Override
     public ZoneId getZone() {
         return ZoneOffset.UTC;

@@ -215,6 +215,27 @@ class DaemonLifecycleTest {
     }
 
     @Test
+    void startRunsTheRecoveryPassAfterTheBootIdIsRecordedAndHandsItTheBootstrap() {
+        store.run(jchaos.store.Durability.NORMAL, w -> w.putSyncState(SyncKeys.BOOT_ID, "boot-0"));
+        DaemonLifecycle daemon = lifecycle(KEYS);
+        List<String> calls = new java.util.ArrayList<>();
+        daemon.publicationLoop = null;
+        daemon.recoveryPass = new jchaos.recovery.RecoveryPass(null, null, null, null, null, null, null) {
+            @Override
+            public synchronized jchaos.recovery.RecoveryReport run(boolean rebooted, Runnable bootstrap) {
+                calls.add("rebooted=" + rebooted + " started=" + eventTypes().size());
+                bootstrap.run();
+                return new jchaos.recovery.RecoveryReport(Map.of());
+            }
+        };
+
+        daemon.start();
+
+        assertThat(calls).containsExactly("rebooted=true started=1");
+        daemon.stop();
+    }
+
+    @Test
     void startIsIdempotent() {
         DaemonLifecycle daemon = lifecycle(KEYS);
 
@@ -344,5 +365,68 @@ class DaemonLifecycleTest {
         assertThat(store.syncState(SyncKeys.BOOT_ID)).isEmpty();
         assertThat(store.countEvents(EventTypes.REBOOT_DETECTED, Instant.EPOCH)).isZero();
         daemon.stop();
+    }
+
+    // ---- WP 6.3: the graceful drain
+
+    /** A supervisor that records the grace period of {@code drain} and optionally fails. */
+    private static final class DrainRecorder extends jchaos.supervisor.ContainerSupervisor {
+        Duration grace;
+        boolean fail;
+
+        DrainRecorder() {
+            super(null, null, null, null, null, null, null);
+        }
+
+        @Override
+        public Drained drain(Duration grace) {
+            this.grace = grace;
+            if (fail) {
+                throw new IllegalStateException("podman is gone");
+            }
+            return new Drained(1, 2);
+        }
+    }
+
+    @Test
+    void stopDrainsTheSupervisorForTheShutdownGraceBeforeItRecordsTheStopAndReleasesTheLock() {
+        DaemonLifecycle daemon = lifecycle(KEYS);
+        DrainRecorder recorder = new DrainRecorder();
+        daemon.supervisor = recorder;
+        daemon.start();
+
+        daemon.stop();
+
+        assertThat(recorder.grace).isEqualTo(config.shutdown().grace());
+        assertThat(store.eventsByType(EventTypes.DAEMON_STOPPED, 0, 10)).hasSize(1);
+        assertThat(InstanceLock.isHeld(home.resolve(InstanceLock.FILE_NAME))).isFalse();
+    }
+
+    @Test
+    void aFailedDrainStillRecordsTheStopAndReleasesTheLock() {
+        DaemonLifecycle daemon = lifecycle(KEYS);
+        DrainRecorder recorder = new DrainRecorder();
+        recorder.fail = true;
+        daemon.supervisor = recorder;
+        daemon.start();
+
+        daemon.stop();
+
+        assertThat(store.eventsByType(EventTypes.DAEMON_STOPPED, 0, 10)).hasSize(1);
+        assertThat(InstanceLock.isHeld(home.resolve(InstanceLock.FILE_NAME))).isFalse();
+    }
+
+    @Test
+    void aSecondStopDoesNotDrainAgain() {
+        DaemonLifecycle daemon = lifecycle(KEYS);
+        DrainRecorder recorder = new DrainRecorder();
+        daemon.supervisor = recorder;
+        daemon.start();
+        daemon.stop();
+        recorder.grace = null;
+
+        daemon.stop();
+
+        assertThat(recorder.grace).isNull();
     }
 }

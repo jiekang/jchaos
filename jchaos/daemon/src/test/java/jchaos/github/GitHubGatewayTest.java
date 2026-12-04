@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import java.net.URI;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
@@ -802,6 +803,227 @@ class GitHubGatewayTest {
         List<Event> blockedEvents = store.eventsByType(EventTypes.STAGE_BLOCKED, 0, 50);
         assertThat(blockedEvents).hasSize(10);
         assertThat(blockedEvents.get(0).detailJson().orElseThrow()).contains("PUSH_BRANCH").contains("backport/JDK-8212345-fix");
+    }
+
+    // ---- Production Mode Code Writes
+
+    @Test
+    void ensurePullCreatesAndAdopts() {
+        DefaultGitHubGateway gw = gateway(Mode.PRODUCTION, Duration.ZERO);
+        Markers.BackportMarker marker = new Markers.BackportMarker("JDK-8212345", "0123456789abcdef0123456789abcdef01234567");
+
+        wireMock.stubFor(get(urlMatching("/repos/jiekang/jchaos/pulls\\?.*"))
+                .willReturn(aResponse().withStatus(200).withBody("[]")));
+
+        wireMock.stubFor(post(urlEqualTo("/repos/jiekang/jchaos/pulls"))
+                .withRequestBody(matchingJsonPath("$.head", equalTo("backport/JDK-8212345-slug")))
+                .withRequestBody(matchingJsonPath("$.base", equalTo("master")))
+                .willReturn(aResponse()
+                        .withStatus(201)
+                        .withBody("""
+                                {
+                                  "number": 105,
+                                  "title": "Backport JDK-8212345: foo",
+                                  "body": "PR description\\n\\n<!-- jchaos:v1 {\\"bug_id\\":\\"JDK-8212345\\",\\"commit\\":\\"0123456789abcdef0123456789abcdef01234567\\"} -->",
+                                  "state": "open",
+                                  "head": {"ref": "backport/JDK-8212345-slug", "sha": "1111111111111111111111111111111111111111"},
+                                  "base": {"ref": "master"},
+                                  "merged": false,
+                                  "labels": [],
+                                  "updated_at": "2026-12-02T10:00:00Z"
+                                }
+                                """)));
+
+        Created<PullSnapshot> created = gw.ensurePull(
+                OpContext.bug("JDK-8212345"),
+                marker,
+                "backport/JDK-8212345-slug",
+                "Backport JDK-8212345: foo",
+                "PR description");
+
+        assertThat(created.created()).isTrue();
+        assertThat(created.value().number()).isEqualTo(105);
+        assertThat(created.value().headRef()).isEqualTo("backport/JDK-8212345-slug");
+    }
+
+    @Test
+    void updatePullAndClosePull() {
+        DefaultGitHubGateway gw = gateway(Mode.PRODUCTION, Duration.ZERO);
+
+        wireMock.stubFor(patch(urlEqualTo("/repos/jiekang/jchaos/pulls/105"))
+                .withRequestBody(matchingJsonPath("$.title", equalTo("New Title")))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("""
+                                {
+                                  "number": 105,
+                                  "title": "New Title",
+                                  "body": "PR description",
+                                  "state": "open",
+                                  "head": {"ref": "backport/JDK-8212345-slug", "sha": "1111111111111111111111111111111111111111"},
+                                  "base": {"ref": "master"},
+                                  "merged": false,
+                                  "labels": [],
+                                  "updated_at": "2026-12-02T10:00:00Z"
+                                }
+                                """)));
+
+        PullSnapshot updated = gw.updatePull(OpContext.bug("JDK-8212345"), 105, Optional.of("New Title"), Optional.empty());
+        assertThat(updated.title()).isEqualTo("New Title");
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/pulls/105"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("""
+                                {
+                                  "number": 105,
+                                  "title": "New Title",
+                                  "body": "PR description",
+                                  "state": "open",
+                                  "head": {"ref": "backport/JDK-8212345-slug", "sha": "1111111111111111111111111111111111111111"},
+                                  "base": {"ref": "master"},
+                                  "merged": false,
+                                  "labels": [],
+                                  "updated_at": "2026-12-02T10:00:00Z"
+                                }
+                                """)));
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/issues/105/comments?per_page=100"))
+                .willReturn(aResponse().withStatus(200).withBody("[]")));
+        wireMock.stubFor(post(urlEqualTo("/repos/jiekang/jchaos/issues/105/comments"))
+                .willReturn(aResponse().withStatus(201).withBody("{\"id\": 999}")));
+
+        wireMock.stubFor(patch(urlEqualTo("/repos/jiekang/jchaos/pulls/105"))
+                .withRequestBody(matchingJsonPath("$.state", equalTo("closed")))
+                .willReturn(aResponse().withStatus(200).withBody("{}")));
+
+        gw.closePull(OpContext.bug("JDK-8212345"), 105, "closing due to max fix attempts");
+        wireMock.verify(patchRequestedFor(urlEqualTo("/repos/jiekang/jchaos/pulls/105")));
+    }
+
+    @Test
+    void postReviewAndMergePullAndUpdateBranch() {
+        DefaultGitHubGateway gw = gateway(Mode.PRODUCTION, Duration.ZERO);
+
+        wireMock.stubFor(get(urlEqualTo("/user"))
+                .willReturn(aResponse().withStatus(200).withBody("{\"login\": \"jiekang\"}")));
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/pulls/105/reviews?per_page=100"))
+                .willReturn(aResponse().withStatus(200).withBody("[]")));
+
+        wireMock.stubFor(post(urlEqualTo("/repos/jiekang/jchaos/pulls/105/reviews"))
+                .withRequestBody(matchingJsonPath("$.commit_id", equalTo("1111111111111111111111111111111111111111")))
+                .withRequestBody(matchingJsonPath("$.event", equalTo("COMMENT")))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("{\"id\": 601}")));
+
+        Created<ReviewSnapshot> review = gw.postReview(
+                OpContext.bug("JDK-8212345"),
+                105,
+                "1111111111111111111111111111111111111111",
+                ReviewEvent.COMMENT,
+                "Looks good");
+
+        assertThat(review.created()).isTrue();
+        assertThat(review.value().id()).isEqualTo(601L);
+
+        // Merge pull
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/pulls/105"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("""
+                                {
+                                  "number": 105,
+                                  "title": "PR",
+                                  "body": "body",
+                                  "state": "open",
+                                  "head": {"ref": "backport/x", "sha": "1111111111111111111111111111111111111111"},
+                                  "base": {"ref": "master"},
+                                  "merged": false,
+                                  "labels": [],
+                                  "updated_at": "2026-12-02T10:00:00Z"
+                                }
+                                """)));
+
+        wireMock.stubFor(put(urlEqualTo("/repos/jiekang/jchaos/pulls/105/merge"))
+                .withRequestBody(matchingJsonPath("$.merge_method", equalTo("squash")))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody("{\"merged\": true, \"sha\": \"squashcommit123456789012345678901234567890\"}")));
+
+        MergeResult mergeResult = gw.mergePull(
+                OpContext.bug("JDK-8212345"),
+                105,
+                "1111111111111111111111111111111111111111",
+                "8212345: foo",
+                "Backport of commit\\nJBS: JDK-8212345");
+
+        assertThat(mergeResult.status()).isEqualTo(MergeResult.Status.MERGED);
+        assertThat(mergeResult.mergeCommitSha()).contains("squashcommit123456789012345678901234567890");
+
+        // Update branch
+        wireMock.stubFor(put(urlEqualTo("/repos/jiekang/jchaos/pulls/105/update-branch"))
+                .willReturn(aResponse().withStatus(202).withBody("{}")));
+
+        UpdateBranchResult ub = gw.updateBranch(OpContext.bug("JDK-8212345"), 105, "1111111111111111111111111111111111111111");
+        assertThat(ub).isEqualTo(UpdateBranchResult.ACCEPTED);
+    }
+
+    @Test
+    void deleteBranchDeletesRef() {
+        DefaultGitHubGateway gw = gateway(Mode.PRODUCTION, Duration.ZERO);
+
+        wireMock.stubFor(delete(urlEqualTo("/repos/jiekang/jchaos/git/refs/heads/backport/JDK-8212345-slug"))
+                .willReturn(aResponse().withStatus(204)));
+
+        gw.deleteBranch(OpContext.bug("JDK-8212345"), "backport/JDK-8212345-slug");
+        wireMock.verify(deleteRequestedFor(urlEqualTo("/repos/jiekang/jchaos/git/refs/heads/backport/JDK-8212345-slug")));
+    }
+
+    @Test
+    void pushBranchAndPushTagAgainstBareRepo() throws Exception {
+        jchaos.fakes.GitFixture.assumeGit();
+        jchaos.fakes.GitFixture fixture = jchaos.fakes.GitFixture.create(home);
+
+        // Create remote origin bare repo
+        Path remoteOrigin = Files.createDirectories(home.resolve("remote_origin.git"));
+        jchaos.fakes.GitFixture.run(home, Map.of(), "init", "--bare", "--quiet", "--initial-branch=master", remoteOrigin.toString());
+
+        // Configure origin in mirror.git
+        jchaos.fakes.GitFixture.run(home, Map.of(), "--git-dir=" + fixture.mirror(), "remote", "set-url", "origin", remoteOrigin.toString());
+
+        DefaultGitHubGateway gw = gateway(Mode.PRODUCTION, Duration.ZERO);
+
+        // Push branch
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/git/ref/heads/backport/JDK-8212345-slug"))
+                .willReturn(aResponse().withStatus(404)));
+
+        PushResult res = gw.pushBranch(OpContext.bug("JDK-8212345"), "backport/JDK-8212345-slug", fixture.baseSha(), false);
+        assertThat(res).isEqualTo(PushResult.PUSHED);
+
+        // Verify it was pushed to remote
+        String remoteHead = jchaos.fakes.GitFixture.run(home, Map.of(), "--git-dir=" + remoteOrigin, "rev-parse", "refs/heads/backport/JDK-8212345-slug").strip();
+        assertThat(remoteHead).isEqualTo(fixture.baseSha());
+
+        // Push already present
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/git/ref/heads/backport/JDK-8212345-slug"))
+                .willReturn(aResponse().withStatus(200).withBody("{\"object\": {\"sha\": \"" + fixture.baseSha() + "\"}}")));
+
+        PushResult resPresent = gw.pushBranch(OpContext.bug("JDK-8212345"), "backport/JDK-8212345-slug", fixture.baseSha(), false);
+        assertThat(resPresent).isEqualTo(PushResult.ALREADY_PRESENT);
+
+        // Tag push
+        jchaos.fakes.GitFixture.run(home, Map.of(), "--git-dir=" + fixture.mirror(), "tag", "-a", "-m", "release tag", "jdk-11.0.34-ga", fixture.baseSha());
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/git/ref/tags/jdk-11.0.34-ga"))
+                .willReturn(aResponse().withStatus(404)));
+
+        PushResult tagRes = gw.pushTag(OpContext.none(), "jdk-11.0.34-ga");
+        assertThat(tagRes).isEqualTo(PushResult.PUSHED);
+
+        String remoteTag = jchaos.fakes.GitFixture.run(home, Map.of(), "--git-dir=" + remoteOrigin, "rev-parse", "refs/tags/jdk-11.0.34-ga^{commit}").strip();
+        assertThat(remoteTag).isEqualTo(fixture.baseSha());
     }
 
     // ---- Doctor checks: Token scopes & Clock skew

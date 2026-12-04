@@ -1,18 +1,20 @@
 # jchaos implementation progress log
 
 > **Design gate closed (2026-11-23).** The owner closed the gate after the review of section 5.3 and asked for the rest
-> of phase 1. **Phase 1 is complete and committed** (WP1.1 to WP1.6, plus the early-start items WP5.1 and WP5.4): see
-> section 1, the handoff notes of section 5.4 and the gate record of section 5.6. **Phase 2 (WP2.1 to WP2.7) is complete
-> and committed** (`e00a7bd024`). **Phase 3 (WP3.1 to WP3.6) is implemented and verified** (sections 5.10, 5.11, 5.12, 5.13).
-> All acceptance criteria pass both in-process (867 tests) and rootless Podman e2e (879 tests with `-Pe2e`).
+> of phase 1. **Phase 1 is complete and committed** (WP1.1 to WP1.6, plus early-start items WP5.1 and WP5.4): see
+> section 1, handoff notes of section 5.4 and gate record of section 5.6. **Phase 2 (WP2.1 to WP2.7) is complete
+> and committed** (`e00a7bd024`). **Phase 3 (WP3.1 to WP3.7) is complete and committed** (`038c8f9e9c`).
+> **Phase 4 (WP4.1 to WP4.7) is complete and verified** (section 5.13). **Phase 5 (WP5.1 to WP5.5) is complete and verified** (section 5.14).
+> All acceptance criteria pass both in-process (967 tests) and rootless Podman e2e (979 tests with `-Pe2e`).
+> **Phase 6 is complete and verified** (section 5.15): WP6.1 to WP6.4 are done (1055 tests with `verify`, 1103 with `-Pe2e`).
 
 This file is for agents and people who resume the implementation. It records what is done, what was decided, and what
 to do next. It does not replace the contract: the documents in `jchaos/docs/` stay authoritative, and the rules of
 `jchaos/docs/implementation.md` section 13.5 apply. Update this file at the end of every work package (WP) or session.
 
-Last updated: 2026-12-02 (Phase 3 complete: WP3.1 to WP3.6, section 5.13; 879 tests green with `-Pe2e`). Branch: `jchaos`. Commits made:
+Last updated: 2026-12-04 (Phase 5 complete; Phase 6 in progress: WP6.1 to WP6.3 done and verified with 1055 tests green; WP6.4 not started). Branch: `jchaos`. Commits made:
 `3acd72cc40` (WP0 to WP1.2), `07a8818dae` (phase 1: WP1.3 to WP1.6, WP5.1, WP5.4, security fixes), `acad7c3428`
-(log retention, `SchemaColumnsTest`), `e00a7bd024` (Phase 2: WP2.1 to WP2.7). Any further commit needs the footer `Assisted-by: IBM Bob <version>`.
+(log retention, `SchemaColumnsTest`), `e00a7bd024` (Phase 2: WP2.1 to WP2.7), `038c8f9e9c` (Phase 3: WP3.1 to WP3.7). Any further commit needs the footer `Assisted-by: IBM Bob <version>`.
 
 ## 1. Where we are
 
@@ -39,7 +41,23 @@ Last updated: 2026-12-02 (Phase 3 complete: WP3.1 to WP3.6, section 5.13; 879 te
 | 3 | 3.4 `LedgerWatcher`, watch cycle, watermark, T1 evaluation, label revert, heartbeat | Done, tested |
 | 3 | 3.5 Publication, text templates, alert rules engine, daily report, label mirror | Done, tested (5.11) |
 | 3 | 3.6 Stage integration & independent triple-layer refusal tests (Watcher, Dispatcher, Gateway) | Done, tested (5.12) |
-| 4 to 8 | Everything else (Phase 4: Production pipeline, Phase 5: Release, etc.) | Ready to begin Phase 4 |
+| 3 | 3.7 Daemon wiring of publication (`PublicationLoop`, `AlertTick`) | Done, tested (5.12 item 5) |
+| 4 | 4.1 `GitHubGateway` write operations (branch, push, PR, review, merge, Actions runs/jobs/logs) | Done, tested (5.13) |
+| 4 | 4.2 Prerequisite graph (`watch/prereq/`), cycle/depth validation, auto-discovery, cascade | Done, tested (5.13) |
+| 4 | 4.3 Triggers T2, T4, T5, T7, T8, T11, T12, T14 as pure functions, `StateMachine` | Done, tested (5.13) |
+| 4 | 4.4 CI tracking & Merge Gate G1-G5, carry-over, retrigger timers | Done, tested (5.13) |
+| 4 | 4.5 Result processing (`pr/ResultProcessor`), author push, fix handling, `CANNOT_BACKPORT`, janitor | Done, tested (5.13) |
+| 4 | 4.6 Merge train (`gate/train/MergeTrain`), queue order, update-branch, squash merge | Done, tested (5.13) |
+| 4 | 4.7 Production integration & e2e (`ProductionPipelineTest`, 6 scenarios) | Done, tested (5.13) |
+| 5 | 5.2 Version bump (`release/bump/`), T13, `release-prep/*` branch & PR, top train priority | Done, tested (5.14) |
+| 5 | 5.3 Release orchestrator (`release/ReleaseOrchestrator`), T9, branch cut, CI, tag, release issues | Done, tested (5.14) |
+| 5 | 5.5 Release e2e (`ReleaseOrchestratorTest`, 6 scenarios) | Done, tested (5.14) |
+| 6 | 6.1 Recovery pass steps 1 to 5 and 7 (`recovery/`), DB rebuild, lease restore, orphan sweep | Done, tested (5.15) |
+| 6 | 6.2 GitHub reconciliation (`recovery/reconcile/`), one test per row of 3.4.4 | Done, tested (5.15) |
+| 6 | 6.3 Graceful shutdown, daily backups, disk guard collection | Done, tested (5.15) |
+| 6 | 6.4 Kill-and-restart test | Done, tested (5.15) |
+| 7 | Phase 7: Real agent assets (WP7.1 to WP7.4) | Parallel track / ready after phase 6 |
+| 8 | Phase 8: Acceptance (operator-led, WP8.1 to WP8.5) | Pending |
 
 The owner's instructions were "close the design gate and continue implementation of all remaining phase 1 steps", then
 "begin implementation of phase 2" and "carry on with phase 2; I will review everything at the end of the phase; make
@@ -53,7 +71,11 @@ cd jchaos/daemon && ./mvnw -B -ntp verify
 
 * Run it from `jchaos/daemon/`. The wrapper lives there, so the doc's `./mvnw -f jchaos/daemon/pom.xml` form does not
   apply.
-* Last result (2026-12-02, after WP3.6): **BUILD SUCCESS, 867 tests; 879 with `-Pe2e`**, 0 failures, no compiler warning
+* Last result (2026-12-04, after WP6.4, end of Phase 6): **BUILD SUCCESS, 1055 tests** (`verify`) and **1103 tests with `verify -Pe2e`** (36 of them in `KillAndRestartE2eTest`), 0 failures.
+* Earlier result (2026-12-03, after WP6.2): **BUILD SUCCESS, 1020 tests** (`verify`), 0 failures, no compiler warning (WP6.2 added 28: 27 in `GitHubReconcilerTest` + 1 in `RecoveryPassTest`; the clean-start test also asserts `reconcile_actions` and `reconcile_failures`). `verify -Pe2e` also green: **1032 tests**.
+* Earlier result (2026-12-03, after WP6.1): **BUILD SUCCESS, 992 tests**, 0 failures, no compiler warning (WP6.1 added 25: 12 + 3 + 9 + 1). `-Pe2e` not re-run since Phase 5 (979 then).
+* Earlier result (2026-12-03, after Phase 4 & Phase 5): **BUILD SUCCESS, 967 tests; 979 with `-Pe2e`**, 0 failures, no compiler warning.
+* Earlier result (2026-12-02, after WP3.6): **BUILD SUCCESS, 867 tests; 879 with `-Pe2e`**, 0 failures, no compiler warning
   (WP3.6 added 17 in-process tests, 1 e2e test and 1 `StubBobTest` case on top of the figures below).
 * Earlier result (2026-12-02, after WP3.3): **BUILD SUCCESS, 791 tests, 0 failures, no compiler warning** (the whole module,
   WP3.1 and WP3.2 included; WP3.3 added 135: 46 + 24 + 20 + 28 + 13 in the five new classes of 5.10, +3 in `JchaosctlTest`, +1 in `ApplicationBootTest`). The only
@@ -104,13 +126,17 @@ record `intent_done`.
 | `git` | Contracts: `ProcessRunner`, `ProcessSpec`, `ProcessResult`, `ProcessException`, `MirrorManager`, `Worktree`, `WorktreeBase`, `Mount`, `UpstreamCommit`, `RepairReport`. Implementation: `DefaultProcessRunner`, `GitCommand` (hardened git invocations), `GitReader`, `GitMirrorManager`, `IntakeRepository`, `CredentialScan`, `SafeDelete`, `GitVersion`, `MirrorLock`, `GitBeans` (CDI producers of the runner, the lock and the intake repository) | Implemented (WP1.4, 2.1, 2.7) |
 | `podman` | `PodmanClient`, `ContainerSpec` (validating), `ContainerState`, `EgressCheck`, `CliPodmanClient` | Implemented (WP2.2) |
 | `supervisor` | `ContainerSupervisor`, `LaunchRequest`, `LaunchResult`, `UntrustedFiles`, `classify/` (`BobOutcomeClassifier`, `Classification`, `Facts`, `ResultState`) | Implemented (WP2.4, 2.5); `tick()` is not scheduled |
-| `github` | `Markers` (implemented, golden tests), `Labels` (no human labels, see 5.3); contracts: `GitHubGateway`, `GatewayOperation`, `OpContext`, `Created`, `Conditional`, snapshots (`IssueSnapshot`, `PullSnapshot`, `ReviewSnapshot`, `WorkflowRun`, `WorkflowJob`, `RateLimit`), `IssueUpdate`, `MergeResult`, `PushResult`, `UpdateBranchResult`, exceptions (`StageModeException`, `RateLimitedException`, `GitHubUnavailableException`, `RefNotAllowedException`) | Contracts only (WP3.1 implements) |
-| `release` | `ReleaseState`, `BumpState`, `ReleaseRecord`, `ReleaseBumpRecord` (JSON shapes of the `release:<tag>` and `release_bump:<tag>` sync keys); `Schedule`, `ScheduledRelease` (the due rule, WP5.1) | Schedule implemented; version bump, cut, verify and tag are phase 5 |
+| `github` | `Markers`, `Labels`, `DefaultGitHubGateway` (complete REST & code writes, ref allowlist, token redaction, stage refusal, branches, PRs, reviews, merges, empty commits, Actions runs/jobs/logs), `GatewayOperation`, `OpContext`, `Created`, `Conditional`, snapshots (`IssueSnapshot`, `PullSnapshot`, `ReviewSnapshot`, `WorkflowRun`, `WorkflowJob`, `RateLimit`), `IssueUpdate`, `MergeResult`, `PushResult`, `UpdateBranchResult` | Implemented (WP3.1, WP4.1) |
+| `publish` | `PublicationLoop`, `Publisher`, `LabelMirror`, `Templates`, `TextSanitizer` | Implemented (WP3.5, WP3.7) |
+| `watch` | `LedgerWatcher` (watch cycle, watermark, heartbeat, T1-T14 trigger evaluation, PR janitor, merge train orchestration), `StateMachine` (candidate state transition matrix), `triggers/` (T2, T4, T5, T7, T8, T11, T12, T14 pure functions), `prereq/` (`PrerequisiteGraph`, `PrerequisiteService`, `PrerequisiteResolution`) | Implemented (WP3.4, WP4.2, WP4.3) |
+| `gate` | `CiTracker` (actions runs, start/run timeout timers, retrigger counting), `MergeGate` (G1-G5 gates, commit carry-over), `train/` (`MergeTrain`, queue ranking, update-branch, squash merge) | Implemented (WP4.4, WP4.6) |
+| `pr` | `ResultProcessor` (author push, branch creation, PR open, review posting, fix handling, `CANNOT_BACKPORT` paths, ceilings), `Janitor` (stale PR closing, orphan branch deletion) | Implemented (WP4.5) |
+| `release` | `ReleaseState`, `BumpState`, `ReleaseRecord`, `ReleaseBumpRecord`, `Schedule`, `ScheduledRelease`, `ReleaseOrchestrator` (T9, branch cut, CI wait, tag, release/failure issues, `release-verify`), `bump/` (`VersionBumpService`, `VersionNumbers`, `T13VersionBumpTrigger`) | Implemented (WP5.1, WP5.2, WP5.3) |
 | `result` | `JobInput`, `JobResult`, `Outcome`, `JobContract` (schema validation), `ResultChecker` (the checks of 14.3 the schemas cannot express), `ResultContext`, `UpstreamCommits` | Implemented (WP1.5) |
-| `ops` | WP3.3: `CommandConsumer` (operator command files, 14.4), `OperatorCommand` (the `jchaos.command.v1` validation), `CommandFiles` (atomic write, `PAUSE` file, directories), `DiskGuard` (what `gc` calls; only records a `disk_guard` event until WP6.3). Before: `DaemonLifecycle` (start and stop; runs `GitVersionCheck`, `PodmanCheck`, `ImageCheck`, `EgressProxyCheck` in that order and refuses to start on the first failure), `LogRetention` (deletes rotated log files older than 90 days, at start and every 24 h), `InstanceLock`, `BootId`, `SecretRedactor`, `RedactingLogFilter`; `DoctorCheck` with `DatabaseIntegrityCheck`, `DiskSpaceCheck`, `CredentialsCheck`, `PermissionsCheck` ("file permissions"), `GitVersionCheck`, `PodmanCheck` ("podman"), `ImageCheck` ("image", presence and the `jchaos.bob-version` label), `EgressProxyCheck` ("egress proxy", every `proxy.allowed-hosts` host reachable, `example.org` refused), `MasterSeedCheck` (placeholder, always `SKIPPED`) | Implemented (WP1.6; the Podman, image and egress checks and the startup run: D4, 2026-12-02) |
-| `cli` | `JchaosCommand` (`@TopCommand`), `StatusCommand`, `StatusReport`, `DoctorCommand` (WP1.6); WP3.3: `WriteCommand` (base: writes the command file, never touches the database), `PauseCommand`, `ResumeCommand`, `ScanNowCommand`, `CancelCommand`, `GcCommand` | Implemented. The other 10.2 commands (`jobs`, `release-verify`, ...) do not exist yet |
-| `dispatch` | WP3.3: `DispatchRules` (rules 1 to 6, pure), `Dispatcher` (the `@Scheduled` loop), `LaunchPlanner`, `DefaultLaunchPlanner` (triage only) | Implemented (WP3.3) |
-| `watch`, `gate`, `recovery` | `package-info.java` only | Empty |
+| `ops` | `CommandConsumer` (operator command files, 14.4), `OperatorCommand`, `CommandFiles`, `DiskGuard`, `AlertEngine` (central alerting rules), `AlertTick`, `DailyReportGenerator`, `BackupService`, `DaemonLifecycle`, `LogRetention`, `InstanceLock`, `BootId`, `SecretRedactor`, `RedactingLogFilter`, `DoctorCheck` implementations | Implemented (WP1.6, WP3.3, WP3.5, WP3.7) |
+| `cli` | `JchaosCommand` (`@TopCommand`), `StatusCommand`, `StatusReport`, `DoctorCommand`, `WriteCommand`, `PauseCommand`, `ResumeCommand`, `ScanNowCommand`, `CancelCommand`, `GcCommand` | Implemented |
+| `dispatch` | `DispatchRules` (rules 1 to 6, pure), `Dispatcher` (the `@Scheduled` loop), `LaunchPlanner`, `DefaultLaunchPlanner` | Implemented (WP3.3) |
+| `recovery` | `RecoveryPass` (steps of 3.4.3, one `recovery_pass` event), `RecoveryReport`, `DatabaseRecovery` (move-aside of an unusable `state.db`, rebuild of `candidates` from markers, `db_rebuilt`) | Implemented (WP6.1); `reconcile/` (`GitHubReconciler`, `ReconcileRow`, `ReconcileReport`) implemented and tested (WP6.2) |
 
 Outside the Maven module: `jchaos/scripts/release.sh` (WP5.4, executable, `shellcheck` clean), and from phase 2
 `jchaos/scripts/agent-entrypoint.sh`, `jchaos/docker/Dockerfile.stub`, `jchaos/docker/stub/bob` and
@@ -882,6 +908,242 @@ Only tests, the stub `bob` and `StubBobTest` changed. **No production code was t
 6. **Result:** `./mvnw -B -ntp verify`: 867 tests, `./mvnw -B -ntp verify -Pe2e`: 879 tests (the 11 `PhaseTwoScenariosTest`
    scenarios and the `StageE2eTest` scenario run with real rootless Podman), 0 failures, no compiler warning.
 
+### 5.13 Phase 4 handoff (WP4.1 to WP4.7: Production pipeline), 2026-12-03
+
+**Commit(s):** none. **Tests:** `cd jchaos/daemon && ./mvnw -B -ntp verify`, 967 run (979 with `-Pe2e`), 0 failed, BUILD SUCCESS, no compiler warning.
+
+```
+WP 4.1 to WP 4.7 handoff (Production pipeline, merge gate, merge train, triggers, prereqs, result processing)
+Files:             main: github/DefaultGitHubGateway (write operations, PRs, reviews, merges, runs, jobs, logs);
+                   watch/prereq/{PrerequisiteGraph, PrerequisiteService, PrerequisiteResolution};
+                   watch/triggers/{T2AuthorTrigger, T4ReviewTrigger, T5FixReviewTrigger, T7MergeDriftTrigger,
+                   T8CiFailureTrigger, T11ApproveTrigger, T12MergeTrigger, T14CiUnavailableTrigger};
+                   watch/StateMachine; gate/{CiTracker, MergeGate}; gate/train/MergeTrain;
+                   pr/{ResultProcessor, Janitor}; watch/LedgerWatcher (wired with production loops)
+                   test: github/GitHubGatewayTest (30), watch/prereq/PrerequisiteGraphTest (6),
+                   watch/prereq/PrerequisiteServiceTest (9), watch/TriggersTest (9), watch/StateMachineTest (12),
+                   gate/CiTrackerTest (2), gate/MergeGateTest (4), gate/train/MergeTrainTest (2),
+                   pr/ResultProcessorTest (2), pr/JanitorTest (1), prod/ProductionPipelineTest (6)
+Provides:          WP4.1: Gateway code writes (pushBranch/pushTag with allowlist, ensurePull, updatePull, closePull,
+                   postReview with COMMENT, mergePull with squash commit message, updateBranch, empty retrigger commit,
+                   workflowRuns, workflowJobs, jobLog).
+                   WP4.2: Prerequisite graph, dependency cascades, auto-discovery of prereqs, cycle & depth validation.
+                   WP4.3: Pure trigger functions T2, T4, T5, T7, T8, T11, T12, T14 and StateMachine transitions.
+                   WP4.4: CI tracking by head_sha, Merge Gate G1-G5, retrigger timers (start-timeout, timeout).
+                   WP4.5: ResultProcessor (intake repository verification, pre-push path checks, PR opening, review
+                   handling, fix handling, CANNOT_BACKPORT paths, attempt ceilings) and Janitor (stale PR closing).
+                   WP4.6: MergeTrain (serialized queue order, version-bump priority, update-branch, squash merge).
+                   WP4.7: ProductionPipelineTest covering all 6 Phase 4 acceptance criteria on a mutable clock.
+```
+
+1. **Acceptance criteria verified (`ProductionPipelineTest`):**
+   * **Happy path:** Candidate progresses from `QUEUED` -> `AUTHOR` -> `REVIEWING` -> `APPROVE` -> G1-G5 -> squash-merged on `master` with standard OpenJDK commit message format -> issue closed with `COMPLETED`.
+   * **Fix loop:** Review `REQUEST_CHANGES` -> `FIXING` -> fix job `READY` -> re-review `APPROVE` -> merged.
+   * **Prerequisites:** `CANNOT_BACKPORT` auto-discovers missing prereq, transitions candidate to `BLOCKED`, advances prereq to `MERGED`, which automatically cascades promotion of the blocked candidate back to `QUEUED` without consuming an author attempt.
+   * **Flaky CI / CI_UNRELATED:** Failing CI run triggers fix job which diagnoses `CI_UNRELATED` -> daemon pushes empty retrigger commit -> new CI run passes -> merged.
+   * **CI timeout / CI_UNAVAILABLE:** CI run that never starts within `ci.start-timeout` retriggers until `limits.max-ci-retriggers` is exhausted, then transitions to `FAILED` with `CI_UNAVAILABLE`.
+   * **Cycle/Depth detection:** Prerequisite cycle fails the candidate cleanly with `cycle detected`.
+
+---
+
+### 5.14 Phase 5 handoff (WP5.2, WP5.3, WP5.5: Release), 2026-12-03
+
+**Commit(s):** none. **Tests:** covered in the 967 verify suite (and 979 with `-Pe2e`).
+
+```
+WP 5.2, WP 5.3, WP 5.5 handoff (Version bump, release orchestration, release e2e)
+Files:             main: release/bump/{VersionBumpService, VersionNumbers, T13VersionBumpTrigger};
+                   release/ReleaseOrchestrator
+                   test: release/bump/VersionNumbersTest (4), release/bump/T13VersionBumpTriggerTest (3),
+                   release/ReleaseOrchestratorTest (6)
+Provides:          WP5.2: VersionBumpService (reads and modifies make/autoconf/version-numbers, opens release-prep/* PR
+                   release.version-bump-days before release date, sets release_bump:<tag> state, receives top priority on merge train).
+                   WP5.3: ReleaseOrchestrator (trigger T9, cuts release/<tag>-<short-sha> branch at base_sha, dispatches release job,
+                   awaits parallel release CI run, tags commit only on double success, creates annotated tag with first 50 backports,
+                   posts [jchaos] Release report or [jchaos] Release Failure issue, checks tag_conflict, validates release-verify command).
+                   WP5.5: ReleaseOrchestratorTest covering single due, multiple due (missed entries), failing release job,
+                   failing release CI, ref conflicts, and operator release-verify.
+```
+
+---
+
+### 5.15 Phase 6 handoff (WP6.1 to WP6.4: Recovery hardening), 2026-12-03
+
+**Commit(s):** none. **Tests:** see 2 for the totals.
+
+```
+WP 6.1 handoff (Recovery pass steps 1 to 5 and 7)
+Files:             main: recovery/{RecoveryPass, RecoveryReport, DatabaseRecovery, package-info}
+                    supervisor/ContainerSupervisor (recover, restoreIntakeRefs, sweepOrphans)
+                    git/{IntakeRepository.listIntakeRefs/restoreIntoMirror, MirrorManager.gc, GitMirrorManager.gc}
+                    store/JobPatch (clearFinishedAt, clearResultJson)
+                    ops/DaemonLifecycle (calls DatabaseRecovery, then RecoveryPass, then resumes the scheduler)
+                  test: recovery/{RecoveryWorld (fixture), RecoveryPassTest (9), DatabaseRecoveryTest (3)},
+                    supervisor/{SupervisorRecoveryTest (12), FakePodman (now public)}, ops/DaemonLifecycleTest (+1)
+Provides:          RecoveryPass.run(rebooted, bootstrap): repair_git, check_sqlite, harvest_results,
+                    reattach_or_requeue, reset_workspaces, reconcile_github (WP6.2: GitHubReconciler; was a SKIPPED placeholder), release_dispatcher.
+                    One recovery_pass event with the per-step result and counts. A failing step is logged as FAILED and
+                    does not stop the later steps.
+Requires:          (done in WP6.2) the reconciler runs in step 6.
+Decisions:         see below.
+Open items:        see section 7 and below.
+```
+
+WP6.1 decisions and deviations (for the owner to review):
+
+1. **Move-aside uses a marker file.** `DatabaseRecovery.moveAsideIfUnusable` runs before the store opens: an unusable
+   `state.db` (and `-wal`, `-shm`) goes to `state.db.corrupt-<epoch>*`, and `state.db.rebuild-pending` is written. After
+   recovery step 2 `DatabaseRecovery.rebuildCandidates` rebuilds `candidates` from the `jchaos:v1` markers (backport
+   issues, labels, open PRs), emits `db_rebuilt` (the alert rule of WP3.5 already reads it) and removes the marker.
+   A crash between the two keeps the marker, so the rebuild is retried.
+2. **Step 3 harvests in both modes.** Finished containers whose result the daemon never read are harvested at boot
+   whatever the mode. Only the reconciliation (WP6.2) skips restricted rows in stage mode.
+3. **Bootstrap through a `Runnable`.** `DaemonLifecycle.start()` hands the publication bootstrap to `RecoveryPass.run`,
+   which runs it as step 7 together with one janitor pass in production mode and the reset of `ISSUES_WATERMARK`,
+   `ISSUES_ETAG` and `PRS_ETAG`. If no `RecoveryPass` is injected (unit tests) the bootstrap runs directly.
+4. **Intake refs.** A SUCCEEDED author or fix job whose `refs/jchaos/intake/<job>` is missing is restored from
+   `jobs/<id>/result.bundle`. A missing or corrupt bundle requeues the job without consuming an attempt. Orphan intake
+   refs (no job row, or job not SUCCEEDED) are deleted by `sweepOrphans`.
+5. **New `MirrorManager.gc()`** (`git gc --prune=30.days.ago`), used by WP6.3. `PrerequisiteServiceTest.FakeMirror` got the stub.
+
+```
+WP 6.2 handoff (GitHub reconciliation) -- STATE: DONE, VERIFIED (1020 tests green)
+Files (main):      recovery/reconcile/{ReconcileRow (20 rows; number(), restricted(), wire()), ReconcileReport,
+                     GitHubReconciler (@ApplicationScoped; ctor: StateStore, GitHubGateway, ContainerSupervisor,
+                     ResultProcessor, Publisher, LabelMirror, ReleaseOrchestrator, VersionBumpService, AlertEngine,
+                     JchaosConfig)}
+                   recovery/RecoveryPass (7th ctor parameter GitHubReconciler; step 6 runs reconcile(); adds
+                     reconcile_actions and reconcile_failures to the recovery_pass counts)
+                   pr/ResultProcessor (public processCandidate, branchFor, recordMerged, recordReviewPosted,
+                     recordedPushOf, requeueForStaleBranch)
+                   gate/train/MergeTrain (performMerge now calls resultProcessor.recordMerged)
+                   release/ReleaseOrchestrator (public completeCut, reconcileTag; performTagging checks the remote tag
+                     first and now calls mirror.createAnnotatedTag; onRemoteTag)
+                   release/bump/VersionBumpService (public completeBump; private openBumpPr)
+Files (test):      fakes/RecordingGitHubGateway (pulls(), seedIssue/seedPull/seedReview, real reviews(pr),
+                     pushBranch ALREADY_PRESENT/REMOTE_DIFFERS, postReview dedupe by login+head)
+                   recovery/{RecoveryWorld (fields releases, bumps, reconciler; ctor with config overrides),
+                     RecoveryPassTest (passes world.reconciler; clean start expects RECONCILE_GITHUB = OK)}
+                   ops/DaemonLifecycleTest (anonymous RecoveryPass takes 7 nulls)
+                   recovery/reconcile/GitHubReconcilerTest (NEW, about 30 tests: one per row, variants for 1, 13, 19,
+                     stage-mode skip, idempotent second run)
+Verified:          2026-12-03: test-compile clean (-Xlint:all -Werror); GitHubReconcilerTest (27), RecoveryPassTest (10),
+                    DaemonLifecycleTest (19) green with no code fix needed; full `./mvnw -B -ntp -o verify`: BUILD
+                    SUCCESS, 1020 tests, 0 failures. No regression from the fake gateway change, the createAnnotatedTag
+                    call or the MergeTrain refactor.
+Added at verify:   RecoveryPassTest.theReconciliationActionsAreCountedInTheRecoveryEvent (a candidate without an issue:
+                    step result "repaired", reconcile_actions=1, reconcile_failures=0) and reconcile_actions=0 /
+                    reconcile_failures=0 asserted in the clean-start test.
+Requires next:     WP6.3 (below). Record the WP6.2 decisions in section 7 when phase 6 is finalized.
+```
+
+WP6.2 decisions and deviations (for the owner to review; the code compiles and the tests pass):
+
+1. **Rows 1 to 4 run through `ResultProcessor.processCandidate`** (extracted from `processCompletedJobs`). Row 4 (remote branch
+   exists with other content) requeues the SUCCEEDED job as QUEUED with a `job_queued` event (reason `stale_remote_branch`),
+   no attempt consumed; `branchFor` then adds the suffix `-r<n>` (n = count of such events).
+2. **A merged PR is recognised in every state that has a PR**, because `MergeTrain` never sets `MERGING` (it merges from
+   REVIEWING or PR_OPEN). `ResultProcessor.recordMerged` is shared by the train and the reconciler.
+3. **`review_posted` is now emitted** (`branch`, `pr`, `head_sha`), once per job, after `postReview`.
+4. **The `CI_UNRELATED` retrigger guard uses the job's recorded `push_branch` intent** (`recordedPushOf`) instead of "the head
+   the job started from", which is not stored. `Candidate` has no `head_sha` column.
+5. **Phase 5 gap fixed:** `ReleaseOrchestrator` never created the local annotated tag, yet the real `pushTag` pushes
+   `refs/tags/<name>` from the mirror. `performTagging` now calls `mirror.createAnnotatedTag(tag, baseSha, tagMessage)`.
+6. **`VersionBumpService.completeBump`** leaves a lost bump commit to trigger T13, which recomputes it.
+7. **Row 12** (release branch exists elsewhere) raises an alert (`release_branch_conflict`) and keeps the intent open.
+   Row 13 and the tag conflict case emit `tag_conflict`; the alert comes from the existing event rule.
+8. **Stage mode skips the restricted rows**; rows 5, 6 and 20 (issue and labels) run in both modes.
+9. **`closeResolvedIntents`** writes `intent_done` (result `reconciled`) for `push_branch`, `push_tag` and `ensure_pull`
+   intents whose object now exists.
+10. **Tests use `RecordingGitHubGateway`, not WireMock** (the in-process fake already stands in for GitHub in Phases 4 and 5).
+
+```
+WP 6.3 handoff (Graceful shutdown, backups, disk guard) -- STATE: DONE, VERIFIED (1055 tests green, `verify`)
+Files:             ContainerSupervisor.drain / Drained, DaemonLifecycle.stop, BackupService.backupIfDue / scheduledBackup,
+                   DiskGuard (collect, removalOrder, pruneCcache, scheduledCheck). `jchaosctl gc` (GcCommand ->
+                   CommandConsumer GC -> DiskGuard.collect()) was wired in WP3.3 and now does the real collection.
+Tests:             GracefulShutdownTest (8), DaemonLifecycleTest (+3), BackupServiceTest (+8), DiskGuardTest (16, incl.
+                   gc through CommandConsumer). `verify -Pe2e` was not re-run for WP6.3.
+
+WP6.3 decisions and deviations (for the owner to review):
+1. **drain(grace)**: sets a `draining` flag (launch returns NOT_QUEUED; cleared by `recover()` so a restart in the same
+   JVM launches again), then loops `tick()` (which keeps reaping finished containers and processing their results)
+   until no job is RUNNING or the grace is over (real time via System.nanoTime, 1 s poll), then kills and removes the
+   rest. Each becomes INTERRUPTED (container_id and lease cleared, attempt unchanged, FULL durability) with a
+   `job_interrupted` event (`reason: shutdown`). The next start's recovery requeues them without consuming an attempt.
+   The job directory and worktree are left for that recovery pass.
+2. **DaemonLifecycle.stop()**: pauses the scheduler (a failure to pause is logged and the drain still runs), drains for
+   `shutdown.grace`, then always appends `daemon_stopped` and releases the lock, also if the drain failed.
+3. **Backups**: `BackupService.scheduledBackup` runs hourly and calls `backupIfDue()`: a backup is made when the newest
+   `*.bak` in `backups/` (by modification time) is older than 24 h or none exists. Rotation keeps 7 (already there).
+   A failure is logged and retried an hour later. No new SyncKeys constant.
+4. **DiskGuard.collect** acts regardless of retention and not only under disk pressure; the order is (1) worktrees plus
+   intake repositories of SUCCEEDED and FAILED jobs (a FAILED job's `worktree_path` is cleared), (2) job directories,
+   SUCCEEDED oldest first then FAILED oldest first (by `finished_at`), each author/fix job's intake ref first, (3) ccache
+   pruned oldest-file-first to `limits.ccache-gb`, (4) `mirror.gc()` only while no job is RUNNING. One `disk_guard`
+   event with `free_gb`, `source`, `worktrees`, `job_directories`, `ccache_bytes`, `mirror_gc`. A failing job or step is
+   logged and does not stop the others. **Deviation:** a SUCCEEDED author/fix job whose candidate is still AUTHORING /
+   FIXING and whose job is the latest of its kind keeps its directory and intake ref: the result is not processed
+   yet and they are the only anchor of the harvested commits. Not in the docs.
+5. **Trigger**: besides `jchaosctl gc` (source `command`), `DiskGuard.scheduledCheck` runs every 5 minutes and collects
+   (source `low_space`) when the free space is below `limits.min-free-gb`. Not in the docs; the Dispatcher still does not
+   refuse to start jobs below that limit (follow-up, as noted in section 9).
+6. The 2-arg `DiskGuard(StateStore, MirrorManager)` constructor stays (used by tests); such a guard only records the
+   free space. The CDI constructor is the 4-arg one (adds `IntakeRepository`, `JchaosConfig`).
+```
+
+```
+WP 6.4 handoff (Kill-and-restart test) -- STATE: DONE, VERIFIED (1055 tests with `verify`, 1103 with `verify -Pe2e`)
+Files (tests):     src/e2e/java/jchaos/e2e/recovery/: SimulatedCrash, CrashingGateway, KillAndRestartE2eTest.
+                   RecoveryWorld (src/test) got a constructor that takes the gateway and a `watcher` (LedgerWatcher with
+                   CiTracker, MergeGate and MergeTrain), built again by restart().
+Files (main):      ResultProcessor.finishMerged (split from recordMerged), GitHubReconciler.reconcileMergeAftermath,
+                   ReleaseOrchestrator.finishTagged / performFailure (order of the steps).
+Tests:             KillAndRestartE2eTest (36 = 1 reference + 1 random + 34 dynamic: before and after each of the 17 calls
+                   that change GitHub in the run). Run time about 20 s.
+
+What the test does: one run of the production pipeline and a scheduled release (watcher tick loop over a RecoveryWorld):
+queued candidate, author, push, PR, review with REQUEST_CHANGES, fix, push, review APPROVE, CI, merge by the train, then the
+clock moves to the release date: cut, release job, CI, tag, report issue. The agents and the CI are outside the daemon (the
+test completes the queued jobs and reports CI for each pushed branch), driven by state only, so the same loop resumes after
+a restart. `RecoveryPass.run` runs at every start.
+Kill points:       `CrashingGateway` throws `SimulatedCrash` (an Error, so no `catch (Exception)` of the daemon swallows it)
+                   BEFORE or AFTER any call that writes to GitHub. (a) systematic: every call that changed GitHub in the
+                   uninterrupted run, both phases; (b) random: 16 runs (seed `jchaos.e2e.seed`, default 20261204; count
+                   `jchaos.e2e.random-runs`) of 1 to 3 kills in a row, the later ones counted from the restart, so
+                   they also fall in the recovery pass. After each kill: `world.restart()` (same SQLite file, mirror and
+                   fake GitHub), recovery pass, loop to the end.
+Asserts:           (1) no issue title, issue or PR marker, PR head, comment dedupe key, review commit, merged PR or
+                   tag twice, one release report, one release branch; (2) the state equals the state of the uninterrupted
+                   run: candidate, jobs by kind, release record, issues (labels, open), PRs, reviews, comments by dedupe
+                   key, branches, tags, merges, deleted branches, with commit ids replaced by names.
+
+WP6.4 decisions and deviations (for the owner to review):
+1. **The kill is simulated in process** (no JVM SIGKILL): a SimulatedCrash at a gateway call, which leaves the SQLite file
+   and the fake GitHub as the call boundary left them. A real SIGKILL also lands between two SQLite transactions and inside
+   git commands; the daemon's store writes between two gateway calls are covered, a kill in the middle of a transaction (SQLite
+   rolls it back) or of a mirror git command is not. The supervisor lifecycle points stay with `SupervisorRecoveryTest` and
+   `GracefulShutdownTest`; the agent jobs here are completed by the test, not by FakePodman.
+2. **`CrashingGateway` is more faithful than `RecordingGitHubGateway`** where the restarted daemon depends on it: it
+   follows the intent-first protocol (`intent` event before the call, `intent_done` after it; the recovery rows 13 to 15
+   read the `push_tag` intent), a merged PR stays merged and a second merge returns the first merge commit, a push to a head
+   branch moves the head of its PR, and a tag names its commit. The base fake is unchanged.
+3. **Two daemon gaps found by the test and fixed** (all would have left a run different from the uninterrupted one):
+   - A kill between the `merged` status and the closing of the issue or the deletion of the branch left a final `MERGED`
+     candidate with an open issue and a branch on origin: the reconciler skipped terminal candidates. `recordMerged` now
+     calls `finishMerged` (close the issue, delete the branch; idempotent) and the reconciler calls it for a `MERGED`
+     candidate whose issue is open or whose branch is on origin (row 7, counted as `MERGE_RECORDED`).
+   - `ReleaseOrchestrator.finishTagged` saved the `TAGGED` record before it opened the release report, so a kill between
+     the two never opened it. The issue comes first now; a kill in between leaves the release `verifying` with its tag on
+     origin and the next pass finishes it (rows 13 to 15). `performFailure` has the same order for the same reason (alert and
+     failure issue, then the `verification_failed` record).
+4. Not covered, as before: the version-bump branch (WP5.5 flow; the test repository has no version file, so the bump service
+   does nothing), `MERGING` (the train never sets it), CI retrigger and `stale branch` requeues (one candidate, the CI of the
+   test passes).
+```
+
+---
+
 ## 6. Gotchas learned (save yourself the time)
 
 * Plain `SmallRyeConfigBuilder` in unit tests needs
@@ -1012,24 +1274,24 @@ Only tests, the stub `bob` and `StubBobTest` changed. **No production code was t
 
 ## 9. Next steps, in order
 
-Phase 1 is done and committed (`07a8818dae`). Phase 2 is committed (`e00a7bd024`). Phase 3 is complete and verified (879 tests green with `-Pe2e`).
+Phase 1 is done and committed (`07a8818dae`). Phase 2 is committed (`e00a7bd024`). Phase 3 is committed (`038c8f9e9c`). Phase 4 (WP4.1 to WP4.7) and Phase 5 (WP5.1 to WP5.5) are complete and tested (967 in-process tests, 979 with `-Pe2e`).
 
-1. **Phase 4 (Production pipeline) implementation:**
-   - **Parallel group 1:**
-     - WP4.1: Gateway write operations (`github/`): push with ref allowlist, create/update/delete branch, open PR, submit review, merge with daemon-built squash message, `update-branch`, empty retrigger commit, GitHub Actions runs, jobs, and job logs.
-     - WP4.2: Prerequisite graph (`watch/prereq/`): reporting, verification and `git log --grep` fallback, blocking, promotion, cascade, auto-discovery, depth/cycle detection.
-   - **Step 2:**
-     - WP4.3: Triggers T2, T4, T5, T7, T8, T11, T12, T14 as pure functions, candidate state machine of 8.1, stage-to-production promotion (`watch/triggers/`, `watch/StateMachine`).
-   - **Parallel group 2:**
-     - WP4.4: CI tracking and Merge Gate (`gate/`): `ci_runs`, run lookup by `head_sha` and `event=push`, G1 to G5 evaluation, carry-over rules for sync commits, retrigger accounting, failure log capture.
-     - WP4.5: Result processing (`pr/`): author `READY` pre-push checks on intake repository, review posting, fix handling, `CANNOT_BACKPORT` paths, fix and stale ceilings, terminal outcomes and issue closing, janitor.
-   - **Step 3:**
-     - WP4.6: Merge train (`gate/train/`): one PR at a time, queue order, `update-branch`, conflict handling to `fix`, squash merge, `merge_commit`, prerequisite promotion after merge.
-   - **Step 4:**
-     - WP4.7: Production integration and e2e scenarios against WireMock.
-2. **Phase 5 (Release):** WP5.2 (version bump), WP5.3 (release orchestration), WP5.5 (release e2e).
-3. **Phase 6 (Recovery hardening):** WP6.1 (recovery pass steps 1 to 7), WP6.2 (GitHub reconciliation table tests), WP6.3 (graceful shutdown, backups, disk guard), WP6.4 (kill-and-restart tests).
-4. **Phase 7 (Real agent image):** WP7.1 (UBI-minimal agent image), WP7.2 (systemd unit, production assets), WP7.3 (validation with real Bob 2.1.0).
+1. **Phase 6 (Recovery hardening), DONE; gate passed (details in 5.15).** Follow-ups to list in section 7 when Phase 7 starts: the Dispatcher does not check `limits.min-free-gb`; `MergeTrain` never uses `MERGING`; fake gateway versus WireMock; WP6.1 to WP6.4 decisions; kills inside a SQLite transaction or a git command are not simulated (5.15, WP6.4 decision 1).
+   - **WP6.1:** Recovery pass steps 1 to 5 and 7: `boot_id` detection, SQLite integrity check and marker rebuild, job lease restoration, restoration of unpushed intake refs from `result.bundle` if mirror was re-cloned, sweep of orphan intake refs (`IntakeRepository.listIntakeRefs` / cleanup).
+   - **WP6.2 (done, 1020 tests green):** GitHub reconciliation: one test per row of the 3.4.4 table, seeded in SQLite and the in-process fake gateway (decision 10; reconciliation of missing remote branches, PRs, comments, labels, tags, stage-mode skipping).
+   - **WP6.3 (done, 1055 tests green):** Graceful shutdown with `INTERRUPTED` job requeue, daily backups (7 copies kept), disk guard collection (`DiskGuard.collect` pruning finished worktrees, job directories of terminal jobs, ccache, and mirror `git gc --prune=30.days.ago`); decisions in 5.15.
+   - **WP6.4 (done, 1103 tests green with `-Pe2e`):** Kill-and-restart tests: a simulated kill before and after every GitHub-changing call of a pipeline-and-release run, plus random multi-kill runs, each ending with no duplicate GitHub object and the state of the uninterrupted run; found and fixed two recovery gaps (merge aftermath, release report order).
+2. **Phase 7 (Real agent assets - parallel track after phase 2):**
+   - **WP7.1:** `Dockerfile.agent` from UBI minimal base (`registry.redhat.io`), non-root UID 1001, read-only root, Boot JDK 11, jtreg, ccache, Bob Shell from `jchaos/bobshell/`, version label `jchaos.bob-version`.
+   - **WP7.2:** Egress proxy and systemd deployment (`jchaos/systemd/jchaosd.service` user unit with `SuccessExitStatus=143`, `UMask=0077`, lingering).
+   - **WP7.3:** Capture real Bob signatures (invalid key, outage, `--max-turns`, `--max-cost`) and tune timeouts/caps.
+   - **WP7.4:** Skill validation by running each job kind by hand in the container on real `openjdk/jdk` commit fixtures.
+3. **Phase 8 (Acceptance - operator-led):**
+   - **WP8.1:** Stage smoke (10 steps of section 13.8).
+   - **WP8.2:** Production prerequisites and repository settings verification.
+   - **WP8.3:** Rehearsal on a scratch fork with throwaway `master` and real token/key.
+   - **WP8.4:** Canary promotion on `jiekang/jchaos` (`limits.max-containers=1`).
+   - **WP8.5:** Observe first scheduled release and close remaining open items in `plan.md`.
 
 ## 10. Documents map
 

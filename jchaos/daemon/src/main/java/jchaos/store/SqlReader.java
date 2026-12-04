@@ -125,7 +125,7 @@ abstract class SqlReader implements StateReader {
     @Override
     public Optional<Job> latestJob(String bugId, JobKind kind) {
         return first(
-                "SELECT * FROM jobs WHERE bug_id = ? AND kind = ? ORDER BY created_at DESC, job_id DESC LIMIT 1",
+                "SELECT * FROM jobs WHERE bug_id = ? AND kind = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
                 SqlReader::jobRow,
                 bugId,
                 kind.wire());

@@ -22,51 +22,51 @@ import jchaos.podman.PodmanClient;
  * the supervisor mounted: it can commit in {@code /workspace}, write files into {@code /job} and exit with any code.
  * It records what the supervisor asked of it.
  */
-final class FakePodman implements PodmanClient {
+public final class FakePodman implements PodmanClient {
 
     /** What a scripted container does, given the host paths of {@code /workspace} and {@code /job}. */
     @FunctionalInterface
-    interface Script {
+    public interface Script {
         Exit run(ContainerSpec spec, Path workspace, Path job) throws Exception;
     }
 
     /** How the container ended; {@link #RUNNING} never ends. */
-    record Exit(int code, boolean oom, boolean running) {
-        static final Exit RUNNING = new Exit(0, false, true);
+    public record Exit(int code, boolean oom, boolean running) {
+        public static final Exit RUNNING = new Exit(0, false, true);
 
-        static Exit exited(int code) {
+        public static Exit exited(int code) {
             return new Exit(code, false, false);
         }
 
-        static Exit killedByOom() {
+        public static Exit killedByOom() {
             return new Exit(137, true, false);
         }
     }
 
     private final Clock clock;
     private final Map<String, ContainerState> containers = new LinkedHashMap<>();
-    final List<ContainerSpec> runs = new ArrayList<>();
-    final List<String> kills = new ArrayList<>();
-    final List<String> removed = new ArrayList<>();
-    Script script = (spec, workspace, job) -> Exit.exited(0);
-    boolean failRun;
-    String logs = "";
+    public final List<ContainerSpec> runs = new ArrayList<>();
+    public final List<String> kills = new ArrayList<>();
+    public final List<String> removed = new ArrayList<>();
+    public Script script = (spec, workspace, job) -> Exit.exited(0);
+    public boolean failRun;
+    public String logs = "";
     private int counter;
 
-    FakePodman(Clock clock) {
+    public FakePodman(Clock clock) {
         this.clock = clock;
     }
 
     /** A container that exists with no job, for the tests of containers that vanished. */
-    void forget(String name) {
+    public void forget(String name) {
         containers.remove(name);
     }
 
-    boolean exists(String name) {
+    public boolean exists(String name) {
         return containers.containsKey(name);
     }
 
-    static Path mountOf(ContainerSpec spec, String containerPath) {
+    public static Path mountOf(ContainerSpec spec, String containerPath) {
         return spec.mounts().stream()
                 .filter(mount -> mount.containerPath().equals(containerPath))
                 .map(Mount::hostPath)

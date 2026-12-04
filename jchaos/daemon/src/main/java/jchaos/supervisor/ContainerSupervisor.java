@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import jchaos.config.JchaosConfig;
 import jchaos.config.PrivateFiles;
 import jchaos.config.Secrets;
@@ -31,6 +32,7 @@ import jchaos.git.MirrorManager;
 import jchaos.git.Mount;
 import jchaos.git.SafeDelete;
 import jchaos.git.Worktree;
+import jchaos.model.CandidateStatus;
 import jchaos.model.JobKind;
 import jchaos.model.JobState;
 import jchaos.podman.ContainerSpec;
@@ -43,6 +45,7 @@ import jchaos.result.Outcome;
 import jchaos.result.ResultChecker;
 import jchaos.result.ResultContext;
 import jchaos.result.UpstreamCommits;
+import jchaos.store.Candidate;
 import jchaos.store.Durability;
 import jchaos.store.Event;
 import jchaos.store.EventTypes;
@@ -102,6 +105,9 @@ public class ContainerSupervisor {
     static final String BASE_SHA = "base_sha";
     static final String CI_RETRIGGERS_LEFT = "ci_retriggers_left";
 
+    /** How often {@link #drain} looks at the running containers while it waits. */
+    private static final long DRAIN_POLL_NANOS = Duration.ofSeconds(1).toNanos();
+
     private final StateStore store;
     private final MirrorManager mirror;
     private final PodmanClient podman;
@@ -109,6 +115,9 @@ public class ContainerSupervisor {
     private final JchaosConfig config;
     private final Secrets secrets;
     private final Clock clock;
+
+    /** Set by {@link #drain}: no job is launched any more. Cleared by {@link #recover}. */
+    private volatile boolean draining;
 
     @Inject
     public ContainerSupervisor(
@@ -139,6 +148,9 @@ public class ContainerSupervisor {
      *                                  {@code QUEUED} and the dispatcher tries again
      */
     public synchronized LaunchResult launch(LaunchRequest request) {
+        if (draining) {
+            return LaunchResult.NOT_QUEUED;
+        }
         JobInput input = request.input();
         Job job = store.job(input.jobId()).orElseThrow(() -> new IllegalArgumentException("unknown job"));
         if (job.kind() != input.kind() || !job.bugId().equals(input.bugId())) {
@@ -294,6 +306,87 @@ public class ContainerSupervisor {
                 config.limits().pids());
     }
 
+    // ---- graceful shutdown (architecture 3.3 step 4)
+
+    /**
+     * What {@link #drain} did.
+     *
+     * @param finished    the jobs that were {@code RUNNING} when the drain began and are not any more, because their
+     *                    container ended within the grace period (or the job was lost)
+     * @param interrupted the jobs whose container was killed at the end of the grace period: now {@code INTERRUPTED}
+     */
+    public record Drained(int finished, int interrupted) {}
+
+    /**
+     * The graceful shutdown: no job is launched from now on, the running containers get {@code grace} to finish (the
+     * supervisor tick keeps reaping them, so a result that arrives in time is processed as usual), and the containers
+     * that are still running afterwards are killed and removed. Their jobs become {@code INTERRUPTED} with a
+     * {@code job_interrupted} event and keep their attempt number: the next start requeues them without consuming an
+     * attempt. The caller has paused the scheduler, so nothing else ticks meanwhile.
+     */
+    public Drained drain(Duration grace) {
+        draining = true;
+        int before = store.jobsByState(Set.of(JobState.RUNNING)).size();
+        long deadline = System.nanoTime() + grace.toNanos();
+        while (true) {
+            try {
+                tick();
+            } catch (RuntimeException e) {
+                LOG.warnf("shutdown: supervisor tick failed: %s", e.getClass().getSimpleName());
+            }
+            if (store.jobsByState(Set.of(JobState.RUNNING)).isEmpty()) {
+                break;
+            }
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) {
+                break;
+            }
+            try {
+                TimeUnit.NANOSECONDS.sleep(Math.min(remaining, DRAIN_POLL_NANOS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        return interruptRunning(before);
+    }
+
+    private synchronized Drained interruptRunning(int before) {
+        int interrupted = 0;
+        for (Job job : store.jobsByState(Set.of(JobState.RUNNING))) {
+            try {
+                interrupt(job);
+                interrupted++;
+            } catch (RuntimeException e) {
+                LOG.warnf("shutdown: job %s: %s", job.jobId(), e.getClass().getSimpleName());
+            }
+        }
+        return new Drained(Math.max(0, before - interrupted), interrupted);
+    }
+
+    private void interrupt(Job job) {
+        String name = containerName(job.jobId());
+        try {
+            podman.kill(name);
+        } catch (RuntimeException e) {
+            LOG.warnf("shutdown: cannot kill container %s: %s", name, e.getClass().getSimpleName());
+        }
+        removeContainerQuietly(name);
+        store.run(Durability.FULL, writer -> {
+            if (writer.transitionJob(
+                    job.jobId(),
+                    JobState.RUNNING,
+                    JobPatch.to(JobState.INTERRUPTED).clearContainerId().clearLeaseUntil())) {
+                writer.appendEvent(NewEvent.of(EventTypes.JOB_INTERRUPTED)
+                        .bug(job.bugId())
+                        .job(job.jobId())
+                        .with("kind", job.kind().wire())
+                        .with("attempt", job.attempt())
+                        .with("reason", "shutdown"));
+            }
+        });
+    }
+
     // ---- the supervisor loop
 
     /** One pass of the supervisor loop (architecture 7.5.2). Never throws for a single job's failure. */
@@ -418,6 +511,243 @@ public class ContainerSupervisor {
             removeIntakeRef(job);
         }
         removeJobDirectory(job.jobId());
+    }
+
+    // ---- recovery (architecture 3.4.3 steps 1, 3, 4 and 5)
+
+    /**
+     * What {@link #recover} did.
+     *
+     * @param harvested  {@code RUNNING} jobs that ended and were processed as a normal completion
+     * @param reattached {@code RUNNING} jobs whose container still runs: the next tick supervises them
+     * @param lost       {@code RUNNING} jobs without a usable container, now {@code LOST}
+     * @param requeued   {@code LOST} and {@code INTERRUPTED} jobs returned to {@code QUEUED} with the same attempt
+     */
+    public record Recovered(int harvested, int reattached, int lost, int requeued) {
+
+        /** Whether the pass changed a job. */
+        public boolean changedAnything() {
+            return harvested + lost + requeued > 0;
+        }
+    }
+
+    /** What {@link #restoreIntakeRef} found. */
+    public enum Restored {
+        /** The ref is in the mirror, or the job has none to restore. */
+        PRESENT,
+        /** The ref was fetched again from {@code result.bundle}. */
+        RESTORED,
+        /** The bundle is missing or fails the checks: the job runs again, and no attempt is consumed. */
+        REQUEUED
+    }
+
+    /**
+     * Recovery steps 3 to 5 for every {@code RUNNING} job, then for every {@code LOST} and {@code INTERRUPTED} job:
+     * <ul>
+     *   <li>the container exists and runs: the job stays {@code RUNNING} (reattach), its lease is renewed;</li>
+     *   <li>the container exited: it is reaped as in any tick, so a valid {@code result.json} is processed normally;</li>
+     *   <li>the container is gone but {@code result.json} is valid: the job is processed as a normal completion with
+     *       exit code 0 (the container was removed after it finished);</li>
+     *   <li>the container is gone and there is no valid result: the job is {@code LOST} if the machine rebooted, its
+     *       lease expired, or it had a container (so it cannot still be starting); {@code LOST} and
+     *       {@code INTERRUPTED} jobs run again with the same attempt number and a fresh workspace.</li>
+     * </ul>
+     *
+     * @param rebooted whether the kernel boot id changed since the last start: no container survived
+     */
+    public synchronized Recovered recover(boolean rebooted) {
+        draining = false;
+        Instant now = clock.instant();
+        int harvested = 0;
+        int reattached = 0;
+        int lost = 0;
+        for (Job job : store.jobsByState(Set.of(JobState.RUNNING))) {
+            try {
+                Optional<ContainerState> found = rebooted ? Optional.empty() : podman.inspect(containerName(job.jobId()));
+                if (found.isPresent()) {
+                    superviseRunning(job, now);
+                } else if (!reapWithoutContainer(job)) {
+                    boolean leaseExpired = job.leaseUntil().map(until -> !until.isAfter(now)).orElse(true);
+                    if (rebooted || leaseExpired || job.containerId().isPresent()) {
+                        markLost(job.jobId(), job.bugId(), rebooted ? "REBOOT" : job.containerId().isPresent() ? "CONTAINER_MISSING" : "NO_CONTAINER");
+                    }
+                }
+                JobState after = store.job(job.jobId()).map(Job::state).orElse(JobState.RUNNING);
+                switch (after) {
+                    case RUNNING -> reattached++;
+                    case LOST -> lost++;
+                    default -> harvested++;
+                }
+            } catch (RuntimeException e) {
+                LOG.warnf("recovery: job %s (%s): %s", job.jobId(), job.state(), e.getClass().getSimpleName());
+            }
+        }
+        int requeued = 0;
+        for (Job job : store.jobsByState(Set.of(JobState.LOST, JobState.INTERRUPTED))) {
+            try {
+                requeue(job);
+                requeued++;
+            } catch (RuntimeException e) {
+                LOG.warnf("recovery: job %s (%s): %s", job.jobId(), job.state(), e.getClass().getSimpleName());
+            }
+        }
+        return new Recovered(harvested, reattached, lost, requeued);
+    }
+
+    /**
+     * Recovery step 3 for a job whose container is gone: a valid {@code result.json} is processed as a normal
+     * completion (a synthetic container that exited 0). Returns whether the job was processed.
+     */
+    private boolean reapWithoutContainer(Job job) {
+        if (!job.kind().usesAgent()) {
+            return false;
+        }
+        Optional<String> text = readResult(jobDirectory(job.jobId()));
+        if (text.isEmpty()) {
+            return false;
+        }
+        Trusted trusted = trustedInputsOf(job);
+        ResultChecker.Checked checked = ResultChecker.check(
+                text.get(),
+                new ResultContext(job.kind(), job.bugId(), Optional.empty(), trusted.ciRetriggersLeft(), UpstreamCommits.of(mirror)));
+        if (!checked.valid()) {
+            return false;
+        }
+        String name = containerName(job.jobId());
+        reap(job, new ContainerState(
+                job.containerId().orElse(name), name, false, OptionalInt.of(0), false, Optional.empty(), Optional.empty(), Map.of()),
+                false);
+        return true;
+    }
+
+    /**
+     * Recovery step 1, after a mirror that was cloned again lost its {@code refs/jchaos/intake/*} refs: for every
+     * {@code SUCCEEDED} {@code author} or {@code fix} job whose result is not processed yet, fetches the ref again
+     * from {@code jobs/<id>/result.bundle}. A job whose bundle is missing or fails the checks is requeued.
+     *
+     * @return the number of refs restored plus the number of jobs requeued
+     */
+    public synchronized int restoreIntakeRefs() {
+        Set<String> present = Set.copyOf(intake.listIntakeRefs());
+        int changed = 0;
+        for (Job job : unprocessedResults()) {
+            if (!present.contains(job.jobId()) && restoreIntakeRef(job) != Restored.PRESENT) {
+                changed++;
+            }
+        }
+        return changed;
+    }
+
+    /** The newest {@code SUCCEEDED} {@code READY} author job of each {@code AUTHORING} candidate, and fix job of each {@code FIXING} one. */
+    private List<Job> unprocessedResults() {
+        List<Job> jobs = new ArrayList<>();
+        for (Candidate candidate : store.candidatesByStatus(Set.of(CandidateStatus.AUTHORING, CandidateStatus.FIXING))) {
+            JobKind kind = candidate.status() == CandidateStatus.AUTHORING ? JobKind.AUTHOR : JobKind.FIX;
+            store.latestJob(candidate.bugId(), kind)
+                    .filter(job -> job.state() == JobState.SUCCEEDED)
+                    .filter(job -> readyResultOf(job).isPresent())
+                    .ifPresent(jobs::add);
+        }
+        return jobs;
+    }
+
+    private Optional<JobResult> readyResultOf(Job job) {
+        try {
+            return job.resultJson()
+                    .map(JobContract::parseResult)
+                    .filter(result -> result.outcome() == Outcome.READY && result.headSha().isPresent());
+        } catch (RuntimeException e) {
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Makes sure that the mirror holds the intake ref of a {@code SUCCEEDED} {@code READY} author or fix job (3.4.4
+     * rows 1 and 2): present, restored from {@code result.bundle}, or the job is requeued without consuming an attempt.
+     */
+    public synchronized Restored restoreIntakeRef(Job job) {
+        Optional<JobResult> result = readyResultOf(job);
+        if (job.state() != JobState.SUCCEEDED || result.isEmpty()) {
+            return Restored.PRESENT;
+        }
+        if (intake.listIntakeRefs().contains(job.jobId())) {
+            return Restored.PRESENT;
+        }
+        Path bundle = jobDirectory(job.jobId()).resolve("result.bundle");
+        Optional<String> base = trustedInputsOf(job).baseSha();
+        if (base.isPresent() && Files.isRegularFile(bundle, LinkOption.NOFOLLOW_LINKS)) {
+            IntakeRepository.Harvest restored = intake.restoreIntoMirror(
+                    job.jobId(), bundle, base.get(), result.get().headSha().get(),
+                    List.of(secrets.githubApiKey(), secrets.bobApiKey()));
+            if (restored instanceof IntakeRepository.Harvest.Accepted) {
+                return Restored.RESTORED;
+            }
+        }
+        requeueSucceeded(job, "result_bundle_lost");
+        return Restored.REQUEUED;
+    }
+
+    /**
+     * Runs a {@code SUCCEEDED} job again with the same attempt number and a fresh workspace, because its result can no
+     * longer be used (a lost bundle, a stale remote branch). No attempt is consumed.
+     *
+     * @param reason the {@code reason} of the {@code job_queued} event, for example {@code result_bundle_lost}
+     */
+    public synchronized void requeueSucceeded(Job job, String reason) {
+        removeIntakeRef(job);
+        removeWorkspaces(job.jobId());
+        removeJobDirectory(job.jobId());
+        store.run(Durability.FULL, writer -> {
+            if (writer.transitionJob(
+                    job.jobId(),
+                    JobState.SUCCEEDED,
+                    JobPatch.to(JobState.QUEUED)
+                            .clearContainerId()
+                            .clearLeaseUntil()
+                            .clearWorktreePath()
+                            .clearFinishedAt()
+                            .clearResultJson())) {
+                writer.appendEvent(NewEvent.of(EventTypes.JOB_QUEUED)
+                        .bug(job.bugId())
+                        .job(job.jobId())
+                        .with("kind", job.kind().wire())
+                        .with("attempt", job.attempt())
+                        .with("reason", reason));
+            }
+        });
+    }
+
+    /**
+     * Recovery step 5: removes the containers, worktrees and intake refs that belong to no job that needs them. A
+     * container needs a {@code RUNNING} job; a worktree a {@code RUNNING} job, or a {@code FAILED} one that is kept for
+     * {@code retention.failed-worktree}; an intake ref a {@code SUCCEEDED} job.
+     *
+     * @return how many containers, worktrees and refs were removed
+     */
+    public synchronized int sweepOrphans() {
+        int removed = 0;
+        for (ContainerState container : podman.listJobContainers()) {
+            Optional<Job> owner = container.jobId().flatMap(store::job);
+            if (owner.isEmpty() || owner.get().state() != JobState.RUNNING) {
+                removeContainerQuietly(container.name());
+                removed++;
+            }
+        }
+        for (String jobId : mirror.listWorktrees()) {
+            Optional<JobState> state = store.job(jobId).map(Job::state);
+            if (state.isEmpty() || (state.get() != JobState.RUNNING && state.get() != JobState.FAILED)) {
+                removeQuietly(jobId);
+                removed++;
+            }
+        }
+        for (String jobId : intake.listIntakeRefs()) {
+            Optional<JobState> state = store.job(jobId).map(Job::state);
+            if (state.isEmpty() || state.get() != JobState.SUCCEEDED) {
+                intake.deleteMirrorRef(jobId);
+                removed++;
+            }
+        }
+        return removed;
     }
 
     // ---- reaping

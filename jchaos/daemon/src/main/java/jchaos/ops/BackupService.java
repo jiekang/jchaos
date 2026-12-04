@@ -1,5 +1,6 @@
 package jchaos.ops;
 
+import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.io.IOException;
@@ -7,12 +8,14 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.stream.Stream;
 import jchaos.config.JchaosConfig;
 import jchaos.config.PrivateFiles;
@@ -130,6 +133,56 @@ public class BackupService {
         Path backupsDir = config.home().resolve(BACKUPS_DIR_NAME);
         Path target = backupsDir.resolve("state.db." + timestamp + ".bak");
         return performBackup(target);
+    }
+
+    /** The age after which the daily backup is due. */
+    public static final Duration BACKUP_INTERVAL = Duration.ofHours(24);
+
+    /** Checks every hour whether a backup is due; a failure is logged and tried again an hour later. */
+    @Scheduled(every = "1h", identity = "jchaos-backup", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
+    void scheduledBackup() {
+        try {
+            backupIfDue();
+        } catch (RuntimeException e) {
+            LOG.warnf("the daily backup failed: %s", e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * Performs {@link #performDailyBackup} unless a backup newer than {@link #BACKUP_INTERVAL} exists in
+     * {@code $JCHAOS_HOME/backups/}.
+     *
+     * @return the new backup, or empty if none was due
+     */
+    public Optional<Path> backupIfDue() {
+        Instant cutoff = Instant.now(clock).minus(BACKUP_INTERVAL);
+        Optional<Instant> newest = newestBackup();
+        if (newest.isPresent() && newest.get().isAfter(cutoff)) {
+            return Optional.empty();
+        }
+        return Optional.of(performDailyBackup());
+    }
+
+    private Optional<Instant> newestBackup() {
+        Path backupsDir = config.home().resolve(BACKUPS_DIR_NAME).toAbsolutePath().normalize();
+        if (!Files.isDirectory(backupsDir, LinkOption.NOFOLLOW_LINKS)) {
+            return Optional.empty();
+        }
+        try (Stream<Path> stream = Files.list(backupsDir)) {
+            return stream
+                    .filter(p -> !Files.isSymbolicLink(p) && Files.isRegularFile(p) && p.getFileName().toString().endsWith(".bak"))
+                    .map(p -> {
+                        try {
+                            return Files.getLastModifiedTime(p).toInstant();
+                        } catch (IOException e) {
+                            return Instant.EPOCH;
+                        }
+                    })
+                    .max(Comparator.naturalOrder());
+        } catch (IOException e) {
+            LOG.warn("Error while looking for the newest backup", e);
+            return Optional.empty();
+        }
     }
 
     /**
