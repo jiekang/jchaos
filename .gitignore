@@ -19,3 +19,9 @@ NashornProfile.txt
 
 # Local Bob Shell install copied into the agent image (never committed)
 /jchaos/bobshell/
+
+# Operator-supplied inputs of the agent image (jchaos/docker/Dockerfile.agent): never committed. The checksums that pin
+# them are in the tracked jchaos/docker/SHA256SUMS.
+/jchaos/docker/boot-jdk.tar.gz
+/jchaos/docker/jtreg.zip
+/jchaos/docker/ccache.tar.xz

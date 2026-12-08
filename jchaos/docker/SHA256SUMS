@@ -1,0 +1,14 @@
+# Pinned SHA-256 checksums of the operator-supplied inputs of Dockerfile.agent (architecture 7.2.3).
+#
+# The files themselves are untracked (.gitignore). Put them in this directory, and add one line per file, in the format
+# of `sha256sum` (64 hex digits, TWO spaces, the file name), exactly these names:
+#
+#   <sha256>  boot-jdk.tar.gz     a Linux x64 JDK 11 tarball (for example a Temurin or Red Hat OpenJDK 11 build)
+#   <sha256>  jtreg.zip           the jtreg version of the `jtreg` entry in make/conf/jib-profiles.js of the target tree
+#                                 (7.3.1+1 on master on 2026-12-04), from the OpenJDK jtreg builds
+#   <sha256>  ccache.tar.xz       a ccache static Linux x86_64 release (ccache-<version>-linux-x86_64.tar.xz) from
+#                                 https://github.com/ccache/ccache/releases, version 4.x, the latest stable one
+#
+# Take each checksum from the publisher's own checksum or signature file, not from the download you made, and commit
+# this file with the lines. The build refuses to run while a line is missing or does not match. Lines starting with `#`
+# are ignored.

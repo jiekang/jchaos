@@ -1,0 +1,39 @@
+# Reference systemd USER unit of the jchaos daemon (architecture 10.2, jchaos/docs/runbook.md).
+# Install as ~/.config/systemd/user/jchaosd.service of the dedicated service account, then
+#   systemctl --user daemon-reload && systemctl --user enable --now jchaosd.service
+# Adapt before use:
+#   * %h is the home directory of the service account. This unit assumes JCHAOS_HOME is that home (/var/jchaos in the
+#     architecture): the fast-jar is %h/app/quarkus-run.jar and the secrets file is %h/.config/jchaos/jchaos.env. If
+#     JCHAOS_HOME is another directory, change `Environment=JCHAOS_HOME=` and the jar path in ExecStart.
+#   * /usr/bin/java must be a JDK 25 (LTS) or newer. The JVM flag -Duser.timezone=UTC is required: the daemon refuses to
+#     start in any other time zone.
+[Unit]
+Description=jchaos daemon
+# network-online.target and time-sync.target are system targets: a user manager does not know them, so these two
+# lines only take effect if the operator's systemd provides them to user units. The proxy is pulled in when present.
+After=network-online.target time-sync.target jchaos-proxy.service
+Wants=network-online.target time-sync.target jchaos-proxy.service
+# Startup check failures (a proxy or image that is not ready yet) are retried 5 times in 5 minutes, then the unit fails.
+StartLimitIntervalSec=300s
+StartLimitBurst=5
+
+[Service]
+Type=exec
+Environment=JCHAOS_HOME=%h
+ExecStart=/usr/bin/java -Duser.timezone=UTC -Xmx1g -jar %h/app/quarkus-run.jar
+Restart=on-failure
+RestartSec=10s
+# SIGTERM ends the JVM with exit status 143: that is a clean stop.
+SuccessExitStatus=143
+# Longer than jchaos.shutdown.grace (10m).
+TimeoutStopSec=660s
+# Every file the daemon creates (state.db and its WAL, the lock file, jchaos.properties, logs/) is owner-only.
+UMask=0077
+LimitNOFILE=65536
+NoNewPrivileges=yes
+# Mode 0600, with GITHUB_API_KEY and BOB_API_KEY only. ProtectSystem=, ProtectHome=, PrivateUsers= are left out on
+# purpose: they break the user namespaces of rootless Podman.
+EnvironmentFile=%h/.config/jchaos/jchaos.env
+
+[Install]
+WantedBy=default.target

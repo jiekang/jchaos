@@ -7,12 +7,14 @@
 > **Phase 4 (WP4.1 to WP4.7) is complete and verified** (section 5.13). **Phase 5 (WP5.1 to WP5.5) is complete and verified** (section 5.14).
 > All acceptance criteria pass both in-process (967 tests) and rootless Podman e2e (979 tests with `-Pe2e`).
 > **Phase 6 is complete and verified** (section 5.15): WP6.1 to WP6.4 are done (1055 tests with `verify`, 1103 with `-Pe2e`).
+> **Phase 7 is partly done** (section 5.16): WP7.1 (authored, trial-built) and WP7.2 (done, verified) are in; **WP7.3 and WP7.4 are blocked on operator inputs** (real `BOB_API_KEY`, registry login, Boot JDK 11, jtreg, ccache, decision on six `-devel` packages; list in section 9). The Phase 7 gate is not passed.
+
 
 This file is for agents and people who resume the implementation. It records what is done, what was decided, and what
 to do next. It does not replace the contract: the documents in `jchaos/docs/` stay authoritative, and the rules of
 `jchaos/docs/implementation.md` section 13.5 apply. Update this file at the end of every work package (WP) or session.
 
-Last updated: 2026-12-04 (Phase 5 complete; Phase 6 in progress: WP6.1 to WP6.3 done and verified with 1055 tests green; WP6.4 not started). Branch: `jchaos`. Commits made:
+Last updated: 2026-12-04 (Phase 6 complete; Phase 7 stopped as far as possible: WP7.1 authored and trial-built, real build waits for operator inputs; WP7.2 done and verified against real rootless Podman; WP7.3 and WP7.4 blocked on the real key and image, see 5.16 and section 9). Branch: `jchaos`. Commits made:
 `3acd72cc40` (WP0 to WP1.2), `07a8818dae` (phase 1: WP1.3 to WP1.6, WP5.1, WP5.4, security fixes), `acad7c3428`
 (log retention, `SchemaColumnsTest`), `e00a7bd024` (Phase 2: WP2.1 to WP2.7), `038c8f9e9c` (Phase 3: WP3.1 to WP3.7). Any further commit needs the footer `Assisted-by: IBM Bob <version>`.
 
@@ -56,7 +58,9 @@ Last updated: 2026-12-04 (Phase 5 complete; Phase 6 in progress: WP6.1 to WP6.3 
 | 6 | 6.2 GitHub reconciliation (`recovery/reconcile/`), one test per row of 3.4.4 | Done, tested (5.15) |
 | 6 | 6.3 Graceful shutdown, daily backups, disk guard collection | Done, tested (5.15) |
 | 6 | 6.4 Kill-and-restart test | Done, tested (5.15) |
-| 7 | Phase 7: Real agent assets (WP7.1 to WP7.4) | Parallel track / ready after phase 6 |
+| 7 | 7.1 `Dockerfile.agent`, build wrapper `scripts/build-agent-image.sh`, `.gitignore` entries | Authored and trial-built; real build waits for operator inputs (5.16) |
+| 7 | 7.2 Egress proxy (`proxy/`), `systemd/jchaosd.service` and `jchaos-proxy.service`, `docs/runbook.md` | Done, verified with real rootless Podman and the stub image (5.16) |
+| 7 | 7.3 Capture real Bob signatures and 7.4 skill validation on real fixtures | **Blocked on operator inputs** (see 5.16 and section 9): real `BOB_API_KEY`, the real agent image (WP7.1 inputs: registry login, Boot JDK 11, jtreg, ccache, decision on six `-devel` packages) |
 | 8 | Phase 8: Acceptance (operator-led, WP8.1 to WP8.5) | Pending |
 
 The owner's instructions were "close the design gate and continue implementation of all remaining phase 1 steps", then
@@ -1142,6 +1146,115 @@ WP6.4 decisions and deviations (for the owner to review):
    test passes).
 ```
 
+### 5.16 Phase 7 handoff (WP7.1 to WP7.4: Real agent assets), 2026-12-04
+
+**Commit(s):** none (the files are uncommitted). Later WPs of the phase append their handoff blocks below.
+
+```
+WP 7.1 handoff (Dockerfile.agent, build wrapper)
+Commit(s):         none yet
+Files:             created: jchaos/docker/Dockerfile.agent, jchaos/docker/SHA256SUMS (tracked, no checksum lines yet),
+                    jchaos/scripts/build-agent-image.sh (0755), jchaos/.dockerignore
+                  changed: .gitignore (three operator files; `/jchaos/bobshell/` was already there),
+                    jchaos/docs/architecture/agent-containers.md (new 7.2.3, one sentence of 7.2.2),
+                    jchaos/docs/plan.md (Base Image item: finding; Bob Shell install item: closed except the symlink question;
+                    version label item and its checklist line: done)
+                  not touched: anything under jchaos/daemon/ (grep: only the stub build mentions a Dockerfile)
+Provides:          scripts/build-agent-image.sh [--check]: checks the inputs, reads the Bob version, builds and tags
+                    jchaos-agent:<bob-version>-<YYYYMMDD>.<n>; the part after the colon is `image.tag`.
+                    The image: UBI 10 minimal at a pinned digest, UID 1001, JAVA_HOME=/opt/bootjdk, JT_HOME=/opt/jtreg,
+                    bob on PATH, /opt/jchaos/{skills,scripts,prompts}, label jchaos.bob-version, entrypoint as the stub.
+Tests:             bash -n on the three scripts, shellcheck on the wrapper: clean.
+                    Wrapper run with the real inputs missing: 4 problems listed, exit 1 (three files, registry login).
+                    Wrapper failure paths on a trial copy: bad checksum, missing bobshell, two installs, broken install: each
+                    reported, exit 1; no node on the host: falls back to package.json; all good: exit 0 with the tag.
+                    Trial build (details in agent-containers.md 7.2.3): built, bob --version 2.1.0, label 2.1.0, UID 1001
+                    with --read-only and tmpfs, tools present, `release` kind started release.sh, `author` kind reached bob.
+                    Dockerfile failure paths (missing file, wrong checksum, no SHA256SUMS line, empty or missing bobshell,
+                    no BOB_VERSION): each stops stage 1 with a message. Stub image still builds with the new .dockerignore.
+                    cd jchaos/daemon && ./mvnw -B -ntp verify: BUILD SUCCESS, 1055 tests, 0 failures (unchanged).
+Deviations:        (1) ccache arrives as an operator file, not a package (decision 4). (2) The build is the wrapper, not a
+                    bare `podman build` (13.2 says the latter; decision 2). (3) The Dockerfile cannot be built from the public
+                    UBI repositories: six -devel packages are missing there (decision 5).
+Change requests:   none for the daemon. If the owner picks option (b) or (c) of decision 5, Dockerfile.agent and the skills'
+                    `configure` line change.
+Open questions:    decision 5 (the six -devel packages), decision 4 (ccache source), and the digest on registry.redhat.io.
+Follow-ups:        WP7.4: perl, procps-ng, patch if a build or test needs them; GCC 14 against the 11.0.x tree; pids limit,
+                    image scan (Trivy on the image), timing of the real build.
+```
+
+**Decisions and deviations for the owner to review (WP7.1):**
+
+1. **Base image and digest.** `registry.redhat.io/ubi10/ubi-minimal@sha256:aebb7daf...4332` (index of `latest`, 2026-12-04). The digest was resolved from `registry.access.redhat.com` (no `registry.redhat.io` login here) and is **not verified on `registry.redhat.io`**. UBI 10 because UBI 9 has Node 16 as the default `nodejs`; the stub is UBI 10 too. `microdnf upgrade` runs in the build, so patches after the digest are included (the image is not bit-reproducible from the digest alone).
+2. **Wrapper instead of a bare `podman build`.** `COPY` cannot give a readable message, so `scripts/build-agent-image.sh` does the checks, reads the version and passes it as `BOB_VERSION`. A bare `podman build` fails at the first step with a message that names the wrapper. 13.2 and 7.1 still show the bare command: the docs were not changed beyond the 7.2.3 note.
+3. **Operator input names and checksums.** `docker/boot-jdk.tar.gz`, `docker/jtreg.zip`, `docker/ccache.tar.xz`, pinned by lines in the tracked `docker/SHA256SUMS`. The Bob Shell is accepted at `bobshell/bin/bob` or at exactly one `bobshell/<name>/bin/bob` (the existing `bobshell/bob-2.1.0/`). The Dockerfile's first stage verifies, unpacks and checks the content (JDK reports 11, jtreg has `bin/jtreg` and `lib/jtreg.jar`, ccache runs).
+4. **ccache from a tarball.** No UBI or RHEL repository carries it (EPEL does). The static release of the ccache project is pinned like the Boot JDK. Alternative: EPEL 10 in the build (third-party repository, floating version). Decide.
+5. **Six `-devel` packages are missing from the UBI 10 repositories** (also UBI 9): `libXrandr-devel libXtst-devel libXt-devel libXi-devel cups-devel alsa-lib-devel`. `registry.redhat.io` serves the same repositories, so the login does not help. `Dockerfile.agent` assumes option (a), a build on a RHEL host with a subscription (entitlements are mounted by Podman); it fails at `microdnf install` otherwise. **This machine is not such a host**, so unless the owner chooses (b) an approved extra repository such as CentOS Stream 10 AppStream and CRB, or (c) `--disable-headful` with fewer packages (changes the skills), the real image cannot be built here. Option (a) was not tested.
+6. **Package list** is in agent-containers.md 7.2.3. `JAVA_HOME=/opt/bootjdk` is set so that the bare `bash ./configure` of `release.sh` finds the Boot JDK; `JT_HOME=/opt/jtreg` is where `configure` looks for jtreg. `bootjdk/bin` is not on `PATH`.
+7. **Added `jchaos/.dockerignore`** (excludes `daemon/`, `docs/`, the wrapper): the context was the whole `jchaos/` tree including `daemon/target/`. The stub build is unaffected (same image id).
+8. **Trial limits.** The trial used the public UBI 10 image, dummy Boot JDK, jtreg and ccache archives and a Dockerfile copy without the six packages, so the committed `Dockerfile.agent` itself has not been built. The Bob Shell was the real 2.1.0 install, which ran under the image's Node 22.23.5. Trial images and temporary files were removed; `jchaos-agent:stub` is kept.
+
+**Operator inputs still needed to finish the real build (WP7.1):**
+
+1. **`jchaos/docker/boot-jdk.tar.gz`**: a Linux x64 JDK 11 tarball with one top-level directory (for example a Temurin 11 build from adoptium.net, or a Red Hat OpenJDK 11 build). Its checksum from the publisher goes into `jchaos/docker/SHA256SUMS` as `<sha256>  boot-jdk.tar.gz`.
+2. **`jchaos/docker/jtreg.zip`**: the jtreg release that `make/conf/jib-profiles.js` of the target tree names (`jtreg-7.3.1+1.zip` on `master` on 2026-12-04), from the OpenJDK jtreg builds. Line `<sha256>  jtreg.zip`.
+3. **`jchaos/docker/ccache.tar.xz`**: the static `ccache-<version>-linux-x86_64.tar.xz` of the latest stable ccache 4.x from github.com/ccache/ccache/releases (or a decision to use EPEL instead, decision 4). Line `<sha256>  ccache.tar.xz`.
+4. **`jchaos/bobshell/`**: already present locally as `bobshell/bob-2.1.0/`; keep exactly one install there.
+5. **`podman login registry.redhat.io`** with a Red Hat account, and confirmation that the pinned digest exists there (otherwise `BASE_IMAGE=registry.redhat.io/ubi10/ubi-minimal@sha256:<new> jchaos/scripts/build-agent-image.sh`).
+6. **The owner's decision on decision 5**, and a build host that satisfies it.
+7. Then run `jchaos/scripts/build-agent-image.sh`, put the printed tag into `image.tag` in `jchaos.properties`, and run `jchaosctl doctor` (the image check and the egress check use the image).
+
+```
+WP 7.2 handoff (egress proxy, systemd units, runbook)
+Commit(s):         none yet
+Files:             created: jchaos/proxy/{jchaos_proxy.py (0755), test_jchaos_proxy.py, Containerfile, allowed-hosts.txt},
+                    jchaos/systemd/{jchaosd.service, jchaos-proxy.service}, jchaos/docs/runbook.md
+                   changed: jchaos/docs/architecture/agent-containers.md (new 7.2.4 only), jchaos/docs/plan.md (section 1,
+                    Egress Proxy item), jchaos/PROGRESS.md
+                   not touched: anything under jchaos/daemon/ (EgressProxyCheck and CliPodmanClient.checkEgress are right)
+Provides:          the reference proxy (CONNECT-only allowlist, port 443, no TLS interception, global addresses only), run as
+                    a rootless container on `jchaos-agents` (--internal, fixed subnet 10.89.77.0/24, address 10.89.77.2) and
+                    `jchaos-egress`; user units jchaosd.service and jchaos-proxy.service; the runbook (prerequisites, files,
+                    network and proxy, start, doctor, changing the allowlist, stop).
+Tests:             proxy: `python3 -m unittest` in jchaos/proxy, 14 tests, OK on the host (Python 3.14) and in ubi10 (3.12).
+                    Real rootless Podman 5.8.9, stub image, real hosts: allowed hosts exit 0, example.org exits 56, no route
+                    out of the internal network, DNS of the proxy name works, nothing listens on the host, a wildcard-only
+                    list works. `jchaosctl doctor`: egress proxy PASS; FAIL for proxy stopped, bad proxy.url, missing network,
+                    non-internal network, allowed host not on the proxy list, example.org on the proxy list. Startup check:
+                    the real unit with dummy keys and the proxy stopped refuses to start (exit 1), restarts every 10 s and
+                    fails after 5 restarts (StartLimit); it never reached GitHub. `systemd-analyze --user verify`: clean for
+                    both units. `systemctl --user show`: the unit values of 10.2. Details: agent-containers.md 7.2.4.
+                    cd jchaos/daemon && ./mvnw -B -ntp verify: BUILD SUCCESS, 1055 tests, 0 failures (unchanged; only the
+                    accepted "no defined module name" WARN).
+Deviations:        (1) A fixed subnet and `--ip` for the proxy (decision 2). (2) Own proxy script instead of Squid or tinyproxy,
+                    which UBI lacks (decision 3). (3) jchaosd.service uses %h for JCHAOS_HOME and the jar, and adds
+                    jchaos-proxy.service to Wants= and After= (decision 6). (4) The proxy has its own allowlist file besides
+                    jchaos.proxy.allowed-hosts (decision 4).
+Change requests:   none for the daemon or the pom.
+Open questions:    none blocking. Decisions 2 to 6 are for the owner to review.
+Follow-ups:        WP7.3: the egress check with the real agent image, the hosts and telemetry of the real Bob client through
+                    the proxy, whether release.sh needs no network. Root-only steps (linger, boot start) and a full daemon
+                    run through the unit (SuccessExitStatus=143 on a stop). Scan the proxy image (Trivy) like the agent image.
+```
+
+**Decisions and deviations for the owner to review (WP7.2):**
+
+1. **Answer to "how does an internal rootless network reach the proxy": a dual-homed proxy container** (`--network jchaos-agents:ip=10.89.77.2 --network jchaos-egress`), as the architecture already says. Verified (agent-containers.md 7.2.4): agent containers on `jchaos-agents` have no route out and resolve `jchaos-proxy`; nothing is published or bound on the host. The host-side option (b) was not tried.
+2. **Fixed subnet and address.** To make the proxy listen only on its internal address, `jchaos-agents` is created with `--subnet 10.89.77.0/24` and the proxy gets `--ip 10.89.77.2` and `--listen 10.89.77.2:3128`. The subnet is the operator's to change if it collides.
+3. **Proxy software: `jchaos/proxy/jchaos_proxy.py` (about 230 lines, Python standard library) on UBI 10 minimal.** Squid and tinyproxy are not in the UBI 10 repositories, and HAProxy and nginx need a larger configuration to be a CONNECT allowlist proxy. The script is custom code on a security boundary, so it is small, has 14 tests, refuses non-global addresses (so an allowed name cannot reach the host) and logs only host names. A reviewer may prefer a Squid image from a third-party source; the check and the units do not change if the container name and port stay.
+4. **Two allowlists.** The proxy reads `~/.config/jchaos/allowed-hosts.txt`, the daemon reads `jchaos.proxy.allowed-hosts`; the runbook says to keep them equal. The reference file has the five default hosts including `bugs.openjdk.org` (the work order listed four; 10.1 lists five).
+5. **Image base digest.** `Containerfile` uses the same `registry.redhat.io/ubi10/ubi-minimal@sha256:aebb7daf...` as WP7.1; it exists on `registry.access.redhat.com` (the trial build used it through `--build-arg BASE_IMAGE`), not verified on `registry.redhat.io`. The image runs `microdnf upgrade`, so it is not bit-reproducible from the digest.
+6. **`jchaosd.service`.** As specified in 10.2, except `Environment=JCHAOS_HOME=%h` and `%h/app/quarkus-run.jar` instead of `/var/jchaos` (identical when the account's home is `/var/jchaos`), and `jchaos-proxy.service` in `Wants=` and `After=`. `network-online.target` and `time-sync.target` are kept as specified; a user manager does not provide them, so they have no effect. `jchaos-proxy.service` is `Type=exec` (`podman run` in the foreground), `Restart=on-failure`, `RestartSec=10s`, with the same start limit.
+7. **Leftover objects of other tasks:** two networks `jchaos-e2e-1801935` and `jchaos-e2e-422935` existed before this work and were left alone. Everything this work created (units, networks, images, containers, the throwaway home, the test env file) was removed; `localhost/jchaos-agent:stub` is kept.
+
+**Operator inputs still needed (WP7.2):**
+
+1. A host (or the same one) with the service account, subuid/subgid, `loginctl enable-linger jchaos` (root), then the runbook sections 1 to 4. Not run here: the root steps and a reboot.
+2. The two keys in `~/.config/jchaos/jchaos.env` (mode 0600) and `jchaos.properties` with the real `image.tag`.
+3. The real agent image (WP7.1 inputs) and then `jchaosctl doctor`: the egress check must pass with the real image (it needs `curl`, which the Dockerfile installs).
+4. A real stage run through the proxy (WP7.3): the hosts Bob really needs (trim `allowed-hosts.txt` and `jchaos.proxy.allowed-hosts` together), telemetry, MCP and the update check, and a run of the full daemon under the unit (`SuccessExitStatus=143`).
+5. `podman login registry.redhat.io` and the digest check for `proxy/Containerfile`, or `--build-arg BASE_IMAGE=...`.
+
 ---
 
 ## 6. Gotchas learned (save yourself the time)
@@ -1220,6 +1333,7 @@ WP6.4 decisions and deviations (for the owner to review):
    `Restart=on-failure`, `RestartSec=10s`, `StartLimitIntervalSec=300s`, `StartLimitBurst=5`, `UMask=0077`,
    `TimeoutStopSec=660s`, `LimitNOFILE=65536`, `NoNewPrivileges=yes`, `EnvironmentFile=%h/.config/jchaos/jchaos.env`,
    and user linger requirements. Creation of the physical unit file (`jchaos/systemd/jchaosd.service`) is assigned to WP7.2.
+   **Done (WP7.2, 2026-12-04, 5.16):** the unit exists and `systemd-analyze --user verify` is clean.
 8. ~~`java -version` comparison of `release.sh` (plan.md "Version Check Format"): see the WP5.4 handoff. The Bob side of
    the version question (D9, 2026-12-02): `bob --version` prints `2.1.0` and, on a second line, `commit: 8afc0007b`; the
    image label `jchaos.bob-version` should hold the first line (`plan.md` "Version label"); `ImageCheck` only requires a
@@ -1282,10 +1396,11 @@ Phase 1 is done and committed (`07a8818dae`). Phase 2 is committed (`e00a7bd024`
    - **WP6.3 (done, 1055 tests green):** Graceful shutdown with `INTERRUPTED` job requeue, daily backups (7 copies kept), disk guard collection (`DiskGuard.collect` pruning finished worktrees, job directories of terminal jobs, ccache, and mirror `git gc --prune=30.days.ago`); decisions in 5.15.
    - **WP6.4 (done, 1103 tests green with `-Pe2e`):** Kill-and-restart tests: a simulated kill before and after every GitHub-changing call of a pipeline-and-release run, plus random multi-kill runs, each ending with no duplicate GitHub object and the state of the uninterrupted run; found and fixed two recovery gaps (merge aftermath, release report order).
 2. **Phase 7 (Real agent assets - parallel track after phase 2):**
-   - **WP7.1:** `Dockerfile.agent` from UBI minimal base (`registry.redhat.io`), non-root UID 1001, read-only root, Boot JDK 11, jtreg, ccache, Bob Shell from `jchaos/bobshell/`, version label `jchaos.bob-version`.
-   - **WP7.2:** Egress proxy and systemd deployment (`jchaos/systemd/jchaosd.service` user unit with `SuccessExitStatus=143`, `UMask=0077`, lingering).
-   - **WP7.3:** Capture real Bob signatures (invalid key, outage, `--max-turns`, `--max-cost`) and tune timeouts/caps.
-   - **WP7.4:** Skill validation by running each job kind by hand in the container on real `openjdk/jdk` commit fixtures.
+   - **WP7.1:** authored and trial-built (5.16); the real build needs the operator inputs listed there and an owner decision on six `-devel` packages that the UBI repositories lack.
+   - **WP7.2:** DONE (5.16): egress proxy (`jchaos/proxy/`), `jchaos/systemd/jchaosd.service` and `jchaos-proxy.service`, `jchaos/docs/runbook.md`, verified with real rootless Podman and the stub image. Left for the operator: the checks with the real agent image and the real Bob client (WP7.3), lingering and boot start (root).
+   - **WP7.3 (BLOCKED, 2026-12-04):** Capture real Bob signatures (invalid key, outage, `--max-turns`, `--max-cost`) and tune timeouts/caps. Needs a real `BOB_API_KEY` (from the environment only) and the real agent image. Owner said on 2026-12-04 that the inputs are not available yet; Phase 7 is closed as far as possible without them.
+   - **WP7.4 (BLOCKED, 2026-12-04):** Skill validation by running each job kind by hand in the container on real `openjdk/jdk` commit fixtures. Needs WP7.1's real build (inputs in 5.16) and the key, and follows WP7.3.
+   - **To unblock WP7.1 to WP7.4 the owner provides:** `podman login registry.redhat.io`; `jchaos/docker/{boot-jdk.tar.gz,jtreg.zip,ccache.tar.xz}` with their lines in `docker/SHA256SUMS`; a decision on the six `-devel` packages missing from UBI 10; `BOB_API_KEY` exported in the environment. Then: run `scripts/build-agent-image.sh`, set `image.tag`, `jchaosctl doctor`, then WP7.3, WP7.4 and the Phase 7 gate (13.7: reviewers, `-Pe2e`, `scan-deps.sh`).
 3. **Phase 8 (Acceptance - operator-led):**
    - **WP8.1:** Stage smoke (10 steps of section 13.8).
    - **WP8.2:** Production prerequisites and repository settings verification.

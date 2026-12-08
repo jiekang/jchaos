@@ -1,0 +1,11 @@
+# Reference allowlist of the jchaos egress proxy (jchaos/proxy/jchaos_proxy.py). Install it as
+# ~/.config/jchaos/allowed-hosts.txt of the service user and keep it equal to `jchaos.proxy.allowed-hosts` in
+# jchaos.properties: the daemon never runs the proxy, it only probes the exact entries (`jchaosctl doctor`).
+# One entry per line: an exact host name, or `*.` followed by at least two labels (any host below that name, not the
+# name itself). Only port 443 is ever tunnelled. These are the defaults of section 10.1 of the architecture; which Bob
+# hosts `bob run` with an API key really needs is verified in a real run (plan.md, WP7.3).
+*.us-east.bob.ibm.com
+api.us-east.bob.ibm.com
+login.ibm.com
+myibm.ibm.com
+bugs.openjdk.org

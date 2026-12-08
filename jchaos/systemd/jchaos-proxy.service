@@ -1,0 +1,36 @@
+# Reference systemd USER unit of the jchaos egress proxy (architecture 7.2 "Network egress", 7.2.4,
+# jchaos/docs/runbook.md). It runs jchaos/proxy/jchaos_proxy.py as a rootless Podman container that is attached to TWO
+# networks: the internal network of the agent containers (no route out; the proxy has a fixed address there and
+# listens only on it) and a normal network that gives the proxy its route out. No host port is published.
+#
+# One-time setup by the operator (the runbook has the whole sequence):
+#   podman network create --internal --subnet 10.89.77.0/24 jchaos-agents      # = jchaos.network.name
+#   podman network create jchaos-egress
+#   podman build -f jchaos/proxy/Containerfile -t jchaos-proxy:1 jchaos/proxy    # = the image named below
+#   install -m 0644 jchaos/proxy/allowed-hosts.txt ~/.config/jchaos/allowed-hosts.txt
+# Adapt before use: the network names, the subnet and the address 10.89.77.2 (it must be inside the subnet of the
+# internal network and appear in both the --network option and --listen), the container name (jchaos.proxy.url is
+# http://<container name>:3128), and the image tag. Keep ExecStart on one logical line.
+[Unit]
+Description=jchaos egress allowlist proxy
+StartLimitIntervalSec=300s
+StartLimitBurst=5
+
+[Service]
+# `podman run` stays in the foreground, so `exec` is the right type. SIGTERM on stop is passed on by Podman to the
+# container, where the proxy handles it and exits 0.
+Type=exec
+ExecStart=/usr/bin/podman run --rm --replace --pull=never --name jchaos-proxy \
+    --network jchaos-agents:ip=10.89.77.2 --network jchaos-egress \
+    --read-only --cap-drop=ALL --security-opt=no-new-privileges --memory=256m --pids-limit=256 \
+    --volume %h/.config/jchaos/allowed-hosts.txt:/etc/jchaos-proxy/allowed-hosts.txt:ro,z \
+    localhost/jchaos-proxy:1 \
+    --listen 10.89.77.2:3128 --allowed-hosts /etc/jchaos-proxy/allowed-hosts.txt
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=30s
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

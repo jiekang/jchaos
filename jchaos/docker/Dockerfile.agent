@@ -1,0 +1,141 @@
+# The real agent image (architecture 7.1, 7.2, 7.2.3; implementation guide 13.6 WP7.1).
+#
+# Do not call `podman build` on this file by hand: use jchaos/scripts/build-agent-image.sh. It checks the operator's input
+# files (Boot JDK 11, jtreg, ccache, the Bob Shell install), reads the Bob version, builds with the context `jchaos/`,
+# and tags the image. This file also fails early on its own: the first stage verifies the inputs before any package is
+# installed, and the build refuses to run without BOB_VERSION.
+#
+# Inputs, none of them downloaded by this build (all untracked except docker/SHA256SUMS, see .gitignore):
+#   docker/boot-jdk.tar.gz   a Linux x64 JDK 11 (one top-level directory), checked against docker/SHA256SUMS
+#   docker/jtreg.zip         jtreg (top-level directory `jtreg/`), checked against docker/SHA256SUMS
+#   docker/ccache.tar.xz     ccache's static Linux x86_64 release (one top-level directory), checked likewise
+#   bobshell/                the Bob Shell install: bobshell/bin/bob, or exactly one bobshell/<name>/bin/bob
+# The JDK source is never in the image: it arrives as the worktree at /workspace.
+
+# Pinned by digest (the multi-arch index of ubi10/ubi-minimal:latest, resolved on 2026-12-04 from
+# registry.access.redhat.com, which serves the same images as registry.redhat.io). To refresh: `skopeo inspect
+# --no-tags --format '{{.Digest}}' docker://registry.redhat.io/ubi10/ubi-minimal:latest`, then edit the line below or
+# pass BASE_IMAGE to the wrapper.
+ARG BASE_IMAGE=registry.redhat.io/ubi10/ubi-minimal@sha256:aebb7daff686a9f738ef94f0727a933de3280ecece334b0c235bbeffe8824332
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Stage 1: verify and unpack the operator's inputs. Fails here, before any package install, with a message that names
+# the file. Nothing from this stage reaches the final image except the unpacked trees copied by name below.
+# ---------------------------------------------------------------------------------------------------------------------
+FROM ${BASE_IMAGE} AS inputs
+
+ARG BOB_VERSION
+RUN [ -n "${BOB_VERSION}" ] || { echo "ERROR: BOB_VERSION is not set: build with jchaos/scripts/build-agent-image.sh" >&2; exit 1; }
+
+RUN microdnf -y install --setopt=install_weak_deps=0 --nodocs tar gzip xz unzip findutils \
+ && microdnf clean all
+
+COPY docker/ /in/docker/
+COPY bobshell/ /in/bobshell/
+
+# 1. Presence and pinned checksums.
+RUN set -eu; \
+    fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }; \
+    cd /in/docker; \
+    for f in boot-jdk.tar.gz jtreg.zip ccache.tar.xz; do \
+        [ -f "$f" ] || fail "jchaos/docker/$f is missing (architecture 7.2.3 says where to get it)"; \
+        grep -Eq "^[0-9a-f]{64}  $f\$" SHA256SUMS || fail "jchaos/docker/SHA256SUMS has no '<sha256>  $f' line"; \
+    done; \
+    grep -E '^[0-9a-f]{64}  (boot-jdk\.tar\.gz|jtreg\.zip|ccache\.tar\.xz)$' SHA256SUMS | sha256sum --check --strict - \
+        || fail "a checksum in jchaos/docker/SHA256SUMS does not match its file"
+
+# 2. Unpack and check what is inside, so that a wrong archive fails here and not in the first job.
+RUN set -eu; \
+    fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }; \
+    mkdir -p /out/bootjdk /out/ccache /tmp/jtreg-unpack; \
+    tar -xzf /in/docker/boot-jdk.tar.gz -C /out/bootjdk --strip-components=1; \
+    [ -x /out/bootjdk/bin/java ] && [ -x /out/bootjdk/bin/javac ] \
+        || fail "boot-jdk.tar.gz has no bin/java and bin/javac below its top-level directory"; \
+    boot_version="$(/out/bootjdk/bin/java -version 2>&1 | sed -n '1s/^[^"]*"\([^"]*\)".*/\1/p')"; \
+    case "${boot_version}" in 11 | 11.*) ;; *) fail "boot-jdk.tar.gz is JDK '${boot_version}', JDK 11 is required" ;; esac; \
+    unzip -q /in/docker/jtreg.zip -d /tmp/jtreg-unpack; \
+    [ -x /tmp/jtreg-unpack/jtreg/bin/jtreg ] && [ -f /tmp/jtreg-unpack/jtreg/lib/jtreg.jar ] \
+        || fail "jtreg.zip has no jtreg/bin/jtreg and jtreg/lib/jtreg.jar"; \
+    mv /tmp/jtreg-unpack/jtreg /out/jtreg; \
+    tar -xJf /in/docker/ccache.tar.xz -C /out/ccache --strip-components=1; \
+    [ -x /out/ccache/ccache ] || fail "ccache.tar.xz has no executable ccache below its top-level directory"; \
+    /out/ccache/ccache --version | head -n 1
+
+# 3. The Bob Shell install: the directory itself, or exactly one subdirectory, must hold a bin/bob that resolves.
+RUN set -eu; \
+    fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }; \
+    [ -n "$(find /in/bobshell -mindepth 1 -maxdepth 1 -print -quit)" ] \
+        || fail "jchaos/bobshell/ is empty: place the Bob Shell install there"; \
+    found=""; count=0; \
+    for d in /in/bobshell /in/bobshell/*/; do \
+        d="${d%/}"; \
+        if [ -e "${d}/bin/bob" ]; then found="${d}"; count=$((count + 1)); fi; \
+    done; \
+    [ "${count}" -ge 1 ] || fail "jchaos/bobshell/ holds no runnable bin/bob (looked in bobshell/ and bobshell/<name>/)"; \
+    [ "${count}" -eq 1 ] || fail "jchaos/bobshell/ holds ${count} Bob Shell installs, keep exactly one"; \
+    [ -f "$(readlink -f "${found}/bin/bob")" ] || fail "${found}/bin/bob is a dangling link: copy the install with its node_modules"; \
+    mv "${found}" /out/bob
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Stage 2: the image.
+# ---------------------------------------------------------------------------------------------------------------------
+FROM ${BASE_IMAGE}
+
+# The first line of `bob --version`, for example 2.1.0. Set by the wrapper, which reads it from the install; the build
+# below checks that the installed Bob reports the same.
+ARG BOB_VERSION
+
+# Package list (decided in WP7.1, see architecture 7.2.3):
+#   what OpenJDK 11 `configure` and `make images` need: autoconf make gcc gcc-c++ zip unzip file which diffutils
+#     findutils gawk tar gzip, and the development packages freetype fontconfig X11 Xext Xrender Xrandr Xtst Xt Xi cups alsa;
+#   the job tooling: git-core (the bundle), python3 (the entrypoint reads job.json), curl (the egress check of `doctor`),
+#     nodejs (the Bob Shell, `engines.node` >= 22.15; UBI 10 AppStream provides Node 22);
+#   `microdnf upgrade` takes the security fixes that appeared after the pinned base image.
+RUN microdnf -y upgrade --setopt=install_weak_deps=0 --nodocs \
+ && microdnf -y install --setopt=install_weak_deps=0 --nodocs \
+        autoconf make gcc gcc-c++ zip unzip file which diffutils findutils gawk tar gzip \
+        freetype-devel fontconfig-devel libX11-devel libXext-devel libXrender-devel libXrandr-devel \
+        libXtst-devel libXt-devel libXi-devel cups-devel alsa-lib-devel \
+        git-core python3 curl nodejs \
+ && microdnf clean all \
+ && rm -rf /var/cache/dnf /var/cache/yum
+
+# The unprivileged user of the container contract (UID 1001). /home/agent is a tmpfs at run time.
+RUN useradd --uid 1001 --user-group --no-create-home --home-dir /home/agent --shell /sbin/nologin agent \
+ && install -d -o 1001 -g 1001 -m 0755 /home/agent
+
+COPY --from=inputs /out/bootjdk /opt/bootjdk
+COPY --from=inputs /out/jtreg /opt/jtreg
+COPY --from=inputs /out/ccache/ccache /usr/local/bin/ccache
+COPY --from=inputs /out/bob /opt/bob
+RUN ln -s /opt/bob/bin/bob /usr/local/bin/bob
+
+COPY --chmod=0755 scripts/ /opt/jchaos/scripts/
+COPY docker/prompts/ /opt/jchaos/prompts/
+COPY skills/ /opt/jchaos/skills/
+
+# Build-time checks of the finished image. Bob runs with a throwaway HOME so that no file lands in the image.
+RUN set -eu; \
+    fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }; \
+    [ -n "${BOB_VERSION}" ] || fail "BOB_VERSION is not set: build with jchaos/scripts/build-agent-image.sh"; \
+    node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 15) ? 0 : 1)' \
+        || fail "Node $(node --version) is older than 22.15, which the Bob Shell requires"; \
+    reported="$(HOME=/tmp/bob-version-home bob --version | head -n 1)"; \
+    rm -rf /tmp/bob-version-home; \
+    [ "${reported}" = "${BOB_VERSION}" ] || fail "bob --version reports '${reported}', BOB_VERSION is '${BOB_VERSION}'"; \
+    for tool in git python3 curl make gcc g++ autoconf zip unzip ccache bash; do \
+        command -v "${tool}" > /dev/null || fail "${tool} is not in the image"; \
+    done; \
+    /opt/bootjdk/bin/java -version 2>&1 | head -n 1
+
+LABEL jchaos.bob-version="${BOB_VERSION}"
+
+# JAVA_HOME is the Boot JDK (the skills pass --with-boot-jdk=$JAVA_HOME if configure does not find it, and release.sh
+# runs a bare `bash ./configure`); JT_HOME is where configure looks for jtreg. HOME is a tmpfs at run time and the
+# entrypoint links ~/.bob/skills there.
+ENV JAVA_HOME=/opt/bootjdk \
+    JT_HOME=/opt/jtreg \
+    HOME=/home/agent
+WORKDIR /workspace
+USER 1001:1001
+ENTRYPOINT ["/opt/jchaos/scripts/agent-entrypoint.sh"]

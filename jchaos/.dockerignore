@@ -1,0 +1,7 @@
+# Build context of the agent images (podman build ... jchaos/): only docker/, scripts/, skills/ and bobshell/ are used.
+daemon/
+docs/
+LICENSE
+PROGRESS.md
+# Build helper of the host; it has no place in the image.
+scripts/build-agent-image.sh
