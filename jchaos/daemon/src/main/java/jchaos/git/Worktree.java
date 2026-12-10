@@ -6,7 +6,7 @@ import java.util.List;
 /**
  * A provisioned workspace of one job.
  *
- * <p>{@code mounts} lists every bind mount the workspace needs: the workspace at {@code /workspace} and the mirror's
+ * <p>{@code mounts} lists every bind mount the workspace needs: the workspace at {@code /workspace/jdk} and the mirror's
  * object store, read-only, at its host path (the workspace is a reference clone of the mirror, see architecture 9.2).
  *
  * @param jobId   the owning job

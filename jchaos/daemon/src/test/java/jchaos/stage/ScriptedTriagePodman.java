@@ -22,7 +22,7 @@ import jchaos.podman.PodmanClient;
 
 /**
  * A {@link PodmanClient} for the in-process stage test. A container "runs" at once, in the calling thread: it reads
- * the {@code job.json} that the supervisor mounted at {@code /job} and writes the {@code result.json} that the stub
+ * the {@code job.json} that the supervisor mounted at {@code /workspace/job} and writes the {@code result.json} that the stub
  * {@code bob} writes for that bug (see {@code docker/stub/bob}, the table {@code BY_BUG}). It runs <b>triage jobs
  * only</b>: any other kind fails the launch loudly, so a non-triage job that reached a container in stage mode cannot
  * go unnoticed.
@@ -53,7 +53,7 @@ final class ScriptedTriagePodman implements PodmanClient {
     @Override
     public String run(ContainerSpec spec) {
         Path job = spec.mounts().stream()
-                .filter(mount -> mount.containerPath().equals("/job"))
+                .filter(mount -> mount.containerPath().equals("/workspace/job"))
                 .map(Mount::hostPath)
                 .findFirst()
                 .orElseThrow();

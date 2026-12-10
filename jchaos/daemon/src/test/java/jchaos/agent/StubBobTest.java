@@ -25,7 +25,7 @@ import org.junit.jupiter.api.io.TempDir;
 class StubBobTest {
 
     private static final Path STUB = Path.of("..", "docker", "stub", "bob").toAbsolutePath().normalize();
-    private static final String PROMPT = "Activate jchaos-job-contract. Read /job/job.json.\n";
+    private static final String PROMPT = "Activate jchaos-job-contract. Read /workspace/job/job.json.\n";
     private static final List<String> ARGS = List.of(
             "run", "--mode", "agent", "--trust", "--accept-license", "--format", "stream-json", "--max-turns", "5",
             "--max-cost", "1.5");
@@ -33,6 +33,7 @@ class StubBobTest {
     @TempDir
     Path dir;
 
+    private Path workspaceRoot;
     private Path workspace;
     private Path jobDir;
     private String base;
@@ -41,8 +42,9 @@ class StubBobTest {
     void setUp() throws IOException, InterruptedException {
         GitFixture.assumeGit();
         assumeTrue(new ProcessBuilder("python3", "--version").start().waitFor() == 0, "python3 is needed");
-        workspace = Files.createDirectories(dir.resolve("workspace"));
-        jobDir = Files.createDirectories(dir.resolve("job"));
+        workspaceRoot = Files.createDirectories(dir.resolve("workspace"));
+        workspace = Files.createDirectories(workspaceRoot.resolve("jdk"));
+        jobDir = Files.createDirectories(workspaceRoot.resolve("job"));
         git(workspace, "init", "--quiet", "--initial-branch=master");
         git(workspace, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "--allow-empty", "-m", "base");
         base = git(workspace, "rev-parse", "HEAD").strip();
@@ -63,9 +65,8 @@ class StubBobTest {
     private Run run(List<String> args, String prompt, Map<String, String> env) throws Exception {
         List<String> command = new ArrayList<>(List.of("python3", STUB.toString()));
         command.addAll(args);
-        ProcessBuilder builder = new ProcessBuilder(command).directory(workspace.toFile());
-        builder.environment().put("JOB_DIR", jobDir.toString());
-        builder.environment().put("WORKSPACE_DIR", workspace.toString());
+        ProcessBuilder builder = new ProcessBuilder(command).directory(workspaceRoot.toFile());
+        builder.environment().put("WORKSPACE_DIR", workspaceRoot.toString());
         builder.environment().put("HOME", dir.toString());
         builder.environment().remove("STUB_SCENARIO");
         builder.environment().putAll(env);

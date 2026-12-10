@@ -163,7 +163,7 @@ Consequences:
 * Because a release is pinned to its own branch, `master` is never frozen. Backports keep merging while the release is
   built, verified, and tagged, and anything merged after the release branch was cut belongs to the next release.
 * The daemon, the agent image, the skills, and the release script are built and deployed from the `jchaos` branch. Agents
-  read skills from the image (`/opt/jchaos/skills`), never from the JDK tree in `/workspace`, so a change on `master` cannot alter
+  read skills from the image (`/workspace/skills`), never from the JDK tree in `/workspace/jdk`, so a change on `master` cannot alter
   agent instructions.
 * Because the `jchaos` branch has no `.github/workflows`, pushes to it start no CI. Only `backport/*`, `release-prep/*`,
   and `release/*` branches (which inherit the workflows from `master`) run the build and test gate.

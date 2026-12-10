@@ -469,7 +469,7 @@ public class GitMirrorManager implements MirrorManager {
             throw (RuntimeException) e;
         }
         return new Worktree(jobId, workspace, sha, List.of(
-                new Mount(workspace, "/workspace", false),
+                new Mount(workspace, "/workspace/jdk", false),
                 new Mount(objects, objects.toString(), true)));
     }
 

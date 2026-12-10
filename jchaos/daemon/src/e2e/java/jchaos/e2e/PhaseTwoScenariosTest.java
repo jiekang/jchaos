@@ -321,7 +321,7 @@ class PhaseTwoScenariosTest {
     }
 
     /**
-     * The stub plants paths of the container ({@code /workspace/.git/evil.sh}). The test rewrites them to the host
+     * The stub plants paths of the container ({@code /workspace/jdk/.git/evil.sh}). The test rewrites them to the host
      * paths, so that the plant is live for anything on the host that runs git in the workspace. The daemon must not.
      */
     private void makePlantedPathsPointAtTheHost(String id, Path workspace) throws IOException {
@@ -330,11 +330,11 @@ class PhaseTwoScenariosTest {
             for (Path file : files.filter(Files::isRegularFile).toList()) {
                 byte[] bytes = Files.readAllBytes(file);
                 String text = new String(bytes, StandardCharsets.ISO_8859_1);
-                if (text.contains("/workspace/.git") || text.contains("/job/")) {
+                if (text.contains("/workspace/jdk/.git") || text.contains("/workspace/job/")) {
                     Files.writeString(
                             file,
-                            text.replace("/workspace/.git", workspace.resolve(".git").toString())
-                                    .replace("/job/", jobDir + "/"),
+                            text.replace("/workspace/jdk/.git", workspace.resolve(".git").toString())
+                                    .replace("/workspace/job/", jobDir + "/"),
                             StandardCharsets.ISO_8859_1);
                 }
             }

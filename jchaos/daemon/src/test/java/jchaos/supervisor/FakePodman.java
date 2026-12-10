@@ -19,12 +19,12 @@ import jchaos.podman.PodmanClient;
 
 /**
  * A {@link PodmanClient} whose containers run a scripted "agent" in the calling thread, on the real directories that
- * the supervisor mounted: it can commit in {@code /workspace}, write files into {@code /job} and exit with any code.
+ * the supervisor mounted: it can commit in {@code /workspace/jdk}, write files into {@code /workspace/job} and exit with any code.
  * It records what the supervisor asked of it.
  */
 public final class FakePodman implements PodmanClient {
 
-    /** What a scripted container does, given the host paths of {@code /workspace} and {@code /job}. */
+    /** What a scripted container does, given the host paths of {@code /workspace/jdk} and {@code /workspace/job}. */
     @FunctionalInterface
     public interface Script {
         Exit run(ContainerSpec spec, Path workspace, Path job) throws Exception;
@@ -82,7 +82,7 @@ public final class FakePodman implements PodmanClient {
         runs.add(spec);
         Exit exit;
         try {
-            exit = script.run(spec, mountOf(spec, "/workspace"), mountOf(spec, "/job"));
+            exit = script.run(spec, mountOf(spec, "/workspace/jdk"), mountOf(spec, "/workspace/job"));
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {

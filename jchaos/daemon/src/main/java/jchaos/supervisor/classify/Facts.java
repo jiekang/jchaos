@@ -14,8 +14,8 @@ import jchaos.model.JobKind;
  * @param timedOut               whether the supervisor killed the container at the wall-clock timeout
  * @param oomKilled              {@code State.OOMKilled} of {@code podman inspect}
  * @param exitCode               the container's exit code; may be empty only if {@code timedOut}
- * @param result                 the state of {@code /job/result.json} (ignored for {@code release})
- * @param lastEvents             the last non-blank lines of {@code /job/bob.jsonl}, oldest first, as read (they may be
+ * @param result                 the state of {@code /workspace/job/result.json} (ignored for {@code release})
+ * @param lastEvents             the last non-blank lines of {@code /workspace/job/bob.jsonl}, oldest first, as read (they may be
  *                               truncated or not JSON at all)
  * @param containerStderrTail    the tail of the container's own stderr ({@code podman logs}), not of {@code agent.log}
  */

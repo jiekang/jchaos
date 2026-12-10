@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "jchaos.job.v1",
   "title": "jchaos agent job input",
-  "description": "Written by the daemon to /job/job.json before a container starts. Agents ignore unknown fields.",
+  "description": "Written by the daemon to /workspace/job/job.json before a container starts. Agents ignore unknown fields.",
   "type": "object",
   "required": ["schema", "job_id", "kind", "bug_id", "attempt", "build_jobs", "timeout_min", "upstream_commit"],
   "properties": {
@@ -35,7 +35,7 @@
         "required": ["source", "file"],
         "properties": {
           "source": { "enum": ["review", "ci", "conflict"] },
-          "file": { "type": "string", "description": "File name under /job: review-<review_id>.md (review), ci-failure.log (ci), conflict.txt (conflict)." }
+          "file": { "type": "string", "description": "File name under /workspace/job: review-<review_id>.md (review), ci-failure.log (ci), conflict.txt (conflict)." }
         }
       }
     }

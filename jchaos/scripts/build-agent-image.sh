@@ -11,7 +11,7 @@
 # The operator's inputs (see jchaos/docker/SHA256SUMS and architecture 7.2.3):
 #   jchaos/docker/boot-jdk.tar.gz, jchaos/docker/jtreg.zip, jchaos/docker/ccache.tar.xz  with their checksums in SHA256SUMS
 #   jchaos/bobshell/                                       the Bob Shell install (bin/bob, or <name>/bin/bob)
-#   a login to registry.redhat.io (`podman login registry.redhat.io`), unless the base image is already local
+#   registry.access.redhat.com is used by default (no login required); to use registry.redhat.io pass BASE_IMAGE
 # Environment: BASE_IMAGE overrides the pinned base image of Dockerfile.agent (for a trial or after a digest refresh).
 #
 # Bob runs here only for `bob --version`, with a throwaway HOME and no key. It needs Node 22.15 or later on this host;
@@ -119,7 +119,7 @@ if [ -z "${base_image}" ]; then
 elif ! podman image exists "${base_image}" 2> /dev/null; then
     registry="${base_image%%/*}"
     if [ "${registry}" = "registry.redhat.io" ] && ! podman login --get-login registry.redhat.io > /dev/null 2>&1; then
-        problem "not logged in to registry.redhat.io. Run 'podman login registry.redhat.io' with a Red Hat account (the base image ${base_image} is not local)."
+        problem "not logged in to registry.redhat.io. Run 'podman login registry.redhat.io' with a Red Hat account, or use the default registry.access.redhat.com base image (no login required)."
     fi
 fi
 

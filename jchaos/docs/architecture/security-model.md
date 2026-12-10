@@ -30,8 +30,8 @@
   skills instructing agents to ignore embedded instructions (prompt-injection hygiene). The prompt templates contain no
   candidate text. Because `bob run` pre-approves every tool, the container (rootless, no GitHub credentials,
   egress limited to the allowlist proxy, read-only root filesystem) is the sandbox, and a hijacked agent can at worst damage its own
-  worktree and `/job` directory, and spend Bob budget up to its `--max-turns` and `--max-cost` caps.
-* **Skills and prompts are immutable image content**: they are baked into the image (`/opt/jchaos/skills`,
+  worktree and `/workspace/job` directory, and spend Bob budget up to its `--max-turns` and `--max-cost` caps.
+* **Skills and prompts are immutable image content**: they are baked into the image (`/workspace/skills`,
   `/opt/jchaos/prompts`) and mounted from no host directory, so a job cannot change the instructions of a later job, and a
   change to them is a new image tag ([section 7.1](agent-containers.md#71-image)).
 * **Network egress**: agent containers join an internal Podman network with no direct route out. Their only

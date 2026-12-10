@@ -88,7 +88,7 @@ that an agent cannot push or modify issues would not hold. The rules below close
    configuration, hooks, or metadata from it. That includes `git status`, `git rev-parse HEAD`, `git diff`,
    `git worktree remove`, and `git gc`.
 2. **Commits travel as data, through an intake repository.** For `author` and `fix` jobs the entrypoint, after `bob`
-   exits, runs `git bundle create /job/result.bundle <base_sha>..HEAD` inside the container ([section 7.2](agent-containers.md#72-container-contract)).
+   exits, runs `git bundle create /workspace/job/result.bundle <base_sha>..HEAD` inside the container ([section 7.2](agent-containers.md#72-container-contract)).
    The daemon treats the bundle as untrusted bytes:
    * it checks the size of the file against a fixed limit before reading it;
    * it creates `intake/<job_id>.git` with `git init --bare`, writes the configuration of that repository itself (no
@@ -133,7 +133,7 @@ below; where this section and the text above disagree, this section is current.
 1. **Workspaces are reference clones, not git worktrees** (decision of the project owner, after an experiment with rootless
    Podman showed that a real worktree cannot write objects when `mirror.git` is read-only). `worktrees/<job_id>/` is a
    repository of its own whose `objects/info/alternates` names `mirror.git/objects`, checked out detached at the base
-   commit. The container gets `worktrees/<job_id>/` read-write at `/workspace` and `mirror.git/objects` **read-only at the
+   commit. The container gets `worktrees/<job_id>/` read-write at `/workspace/jdk` and `mirror.git/objects` **read-only at the
    same absolute path** (so the alternates entry resolves). No `mirror.git/worktrees/` directory exists, so no
    agent-writable file lives in the mirror. The "fallback" paragraph above is therefore the primary design, and
    `git worktree add/prune` is not used for workspaces (`repair` still runs `git worktree prune` to tidy a mirror of an older layout).

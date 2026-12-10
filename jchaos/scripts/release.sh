@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # Release verification, run by the `release` job in the container (implementation guide 13.3.3, architecture 5.4).
 #
-# Runs in the detached worktree of the release branch (/workspace), with no Bob, no secret and no network. It checks
+# Runs in the detached worktree of the release branch (/workspace/jdk), with no Bob, no secret and no network. It checks
 # that make/autoconf/version-numbers carries the scheduled version and date, runs `configure` and `make images`, and
-# checks that the built java reports the scheduled version. Everything goes to /job/release.log, whose first line is
+# checks that the built java reports the scheduled version. Everything goes to /workspace/job/release.log, whose first line is
 # `RESULT: PASS` or `RESULT: FAIL <reason code>`. Exit status: 0 on pass, 1 on failure.
 #
 # Input (non-secret environment variables, set by the daemon):
 #   RELEASE_VERSION  the scheduled version, 11.0.<update>
 #   RELEASE_DATE     the scheduled date, YYYY-MM-DD
 #   JOBS             optional, the make parallelism (limits.build-jobs)
-# For tests only: WORKSPACE_DIR (default /workspace) and JOB_DIR (default /job).
+# For tests only: WORKSPACE_DIR (default /workspace), JDK_DIR (default ${WORKSPACE_DIR}/jdk) and JOB_DIR (default
+# ${WORKSPACE_DIR}/job).
 #
 # Reason codes: BAD_INPUT, VERSION_MISMATCH, CONFIGURE_FAILED, BUILD_FAILED, JAVA_MISSING, JAVA_VERSION_MISMATCH,
 # SCRIPT_ERROR.
@@ -18,7 +19,8 @@
 set -euo pipefail
 
 workspace="${WORKSPACE_DIR:-/workspace}"
-job_dir="${JOB_DIR:-/job}"
+jdk_dir="${JDK_DIR:-${workspace}/jdk}"
+job_dir="${JOB_DIR:-${workspace}/job}"
 log="${job_dir}/release.log"
 body="$(mktemp)"
 result=""
@@ -66,7 +68,7 @@ update="${version##*.}"
 note "release ${version} dated ${date}"
 
 # 1. The tree must carry the scheduled version and date (the version-bump PR puts them there, architecture 5.4.2).
-numbers="${workspace}/make/autoconf/version-numbers"
+numbers="${jdk_dir}/make/autoconf/version-numbers"
 if [ ! -f "${numbers}" ]; then
     fail VERSION_MISMATCH "${numbers} does not exist"
 fi
@@ -82,7 +84,7 @@ if [ "${tree_update}" != "${update}" ] || [ "${tree_date}" != "${date}" ]; then
 fi
 
 # 2. configure and make images.
-cd "${workspace}"
+cd "${jdk_dir}"
 note "== configure"
 logged bash ./configure || fail CONFIGURE_FAILED "configure failed"
 note "== make images"
@@ -95,7 +97,7 @@ fi
 # 3. The built java must report the scheduled version. `java -version` prints, for example,
 # `openjdk version "11.0.34" 2027-01-19`; a suffix after the version (`-internal`, `+<build>`) is allowed, any other
 # difference is not.
-java_candidates=("${workspace}"/build/*/images/jdk/bin/java)
+java_candidates=("${jdk_dir}"/build/*/images/jdk/bin/java)
 if [ ! -x "${java_candidates[0]}" ] || [ "${#java_candidates[@]}" -ne 1 ]; then
     fail JAVA_MISSING "expected exactly one build/*/images/jdk/bin/java, found ${#java_candidates[@]}"
 fi

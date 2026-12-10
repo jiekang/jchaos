@@ -231,7 +231,7 @@ class JobContractTest {
                 Arguments.of("build log with a space", AUTHOR_READY, (Consumer<ObjectNode>) n ->
                         n.putObject("build").put("status", "pass").put("log", "build log")),
                 Arguments.of("tests log with a path", AUTHOR_READY, (Consumer<ObjectNode>) n ->
-                        n.putObject("tests").put("status", "pass").put("log", "/job/jtreg.log")),
+                        n.putObject("tests").put("status", "pass").put("log", "/workspace/job/jtreg.log")),
                 Arguments.of("long log name", AUTHOR_READY, (Consumer<ObjectNode>) n ->
                         n.putObject("build").put("status", "pass").put("log", "a".repeat(65))),
                 Arguments.of("101 findings", REVIEW_CHANGES, (Consumer<ObjectNode>) n -> {

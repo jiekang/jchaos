@@ -272,11 +272,11 @@ public class ContainerSupervisor {
             Job job, JobInput input, Worktree worktree, Path jobDirectory, LaunchRequest request) throws IOException {
         JobKind kind = job.kind();
         List<Mount> mounts = new ArrayList<>(worktree.mounts());
-        mounts.add(new Mount(jobDirectory, "/job", false));
+        mounts.add(new Mount(jobDirectory, "/workspace/job", false));
         if (kind == JobKind.AUTHOR || kind == JobKind.REVIEW || kind == JobKind.FIX) {
             Path ccache = config.home().resolve("ccache");
             PrivateFiles.createDirectories(ccache);
-            mounts.add(new Mount(ccache, "/ccache", false));
+            mounts.add(new Mount(ccache, "/workspace/ccache", false));
         }
         Map<String, String> env = new LinkedHashMap<>();
         env.put("JOB_KIND", kind.wire());

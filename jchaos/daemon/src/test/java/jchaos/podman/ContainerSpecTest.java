@@ -80,7 +80,7 @@ class ContainerSpecTest {
     @ParameterizedTest
     @ValueSource(strings = {"/a:b", "/a,b", "/a\n:b", "/a\n,b", "/a\tb", "relative/path"})
     void hostPathsOfMountsCannotInjectVolumeOptions(String host) {
-        assertThatThrownBy(() -> spec("jchaos-J1", "jchaos-agent:1", List.of(new Mount(Path.of(host), "/workspace", false)), Map.of()))
+        assertThatThrownBy(() -> spec("jchaos-J1", "jchaos-agent:1", List.of(new Mount(Path.of(host), "/workspace/jdk", false)), Map.of()))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -93,7 +93,7 @@ class ContainerSpecTest {
 
     @Test
     void anOrdinaryMountIsAccepted() {
-        assertThat(spec("jchaos-J1", "jchaos-agent:1", List.of(new Mount(Path.of("/srv/w"), "/workspace", true)), Map.of()).mounts())
+        assertThat(spec("jchaos-J1", "jchaos-agent:1", List.of(new Mount(Path.of("/srv/w"), "/workspace/jdk", true)), Map.of()).mounts())
                 .hasSize(1);
     }
 

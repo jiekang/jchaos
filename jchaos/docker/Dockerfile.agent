@@ -10,13 +10,12 @@
 #   docker/jtreg.zip         jtreg (top-level directory `jtreg/`), checked against docker/SHA256SUMS
 #   docker/ccache.tar.xz     ccache's static Linux x86_64 release (one top-level directory), checked likewise
 #   bobshell/                the Bob Shell install: bobshell/bin/bob, or exactly one bobshell/<name>/bin/bob
-# The JDK source is never in the image: it arrives as the worktree at /workspace.
+# The JDK source is never in the image: it arrives as the workspace at /workspace/jdk.
 
-# Pinned by digest (the multi-arch index of ubi10/ubi-minimal:latest, resolved on 2026-12-04 from
-# registry.access.redhat.com, which serves the same images as registry.redhat.io). To refresh: `skopeo inspect
-# --no-tags --format '{{.Digest}}' docker://registry.redhat.io/ubi10/ubi-minimal:latest`, then edit the line below or
-# pass BASE_IMAGE to the wrapper.
-ARG BASE_IMAGE=registry.redhat.io/ubi10/ubi-minimal@sha256:aebb7daff686a9f738ef94f0727a933de3280ecece334b0c235bbeffe8824332
+# Pinned by digest (fedora-minimal:latest from registry.fedoraproject.org). To refresh:
+# `skopeo inspect --no-tags --format '{{.Digest}}' docker://registry.fedoraproject.org/fedora-minimal:latest`,
+# then edit the line below or pass BASE_IMAGE to the wrapper.
+ARG BASE_IMAGE=registry.fedoraproject.org/fedora-minimal@sha256:c1361ecad8912c2c72e7ec43e92cc42dfd887390683630f5d0fbfd839f372279
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Stage 1: verify and unpack the operator's inputs. Fails here, before any package install, with a message that names
@@ -57,6 +56,7 @@ RUN set -eu; \
     [ -x /tmp/jtreg-unpack/jtreg/bin/jtreg ] && [ -f /tmp/jtreg-unpack/jtreg/lib/jtreg.jar ] \
         || fail "jtreg.zip has no jtreg/bin/jtreg and jtreg/lib/jtreg.jar"; \
     mv /tmp/jtreg-unpack/jtreg /out/jtreg; \
+    chmod -R u=rwX,go=rX /out/jtreg; \
     tar -xJf /in/docker/ccache.tar.xz -C /out/ccache --strip-components=1; \
     [ -x /out/ccache/ccache ] || fail "ccache.tar.xz has no executable ccache below its top-level directory"; \
     /out/ccache/ccache --version | head -n 1
@@ -87,13 +87,13 @@ ARG BOB_VERSION
 
 # Package list (decided in WP7.1, see architecture 7.2.3):
 #   what OpenJDK 11 `configure` and `make images` need: autoconf make gcc gcc-c++ zip unzip file which diffutils
-#     findutils gawk tar gzip, and the development packages freetype fontconfig X11 Xext Xrender Xrandr Xtst Xt Xi cups alsa;
+#     findutils gawk tar gzip xz, and the development packages freetype fontconfig X11 Xext Xrender Xrandr Xtst Xt Xi cups alsa;
 #   the job tooling: git-core (the bundle), python3 (the entrypoint reads job.json), curl (the egress check of `doctor`),
-#     nodejs (the Bob Shell, `engines.node` >= 22.15; UBI 10 AppStream provides Node 22);
+#     nodejs (the Bob Shell, `engines.node` >= 22.15; Fedora provides Node 22);
 #   `microdnf upgrade` takes the security fixes that appeared after the pinned base image.
 RUN microdnf -y upgrade --setopt=install_weak_deps=0 --nodocs \
  && microdnf -y install --setopt=install_weak_deps=0 --nodocs \
-        autoconf make gcc gcc-c++ zip unzip file which diffutils findutils gawk tar gzip \
+        autoconf make gcc gcc-c++ zip unzip file which diffutils findutils gawk tar gzip xz \
         freetype-devel fontconfig-devel libX11-devel libXext-devel libXrender-devel libXrandr-devel \
         libXtst-devel libXt-devel libXi-devel cups-devel alsa-lib-devel \
         git-core python3 curl nodejs \
@@ -112,7 +112,10 @@ RUN ln -s /opt/bob/bin/bob /usr/local/bin/bob
 
 COPY --chmod=0755 scripts/ /opt/jchaos/scripts/
 COPY docker/prompts/ /opt/jchaos/prompts/
-COPY skills/ /opt/jchaos/skills/
+# Everything the agent may touch lives under /workspace, because Bob cannot access files outside of it. The skills are
+# baked in; jdk, job and ccache are empty mount points for the bind mounts of the container contract.
+COPY skills/ /workspace/skills/
+RUN install -d -m 0755 /workspace/jdk /workspace/job /workspace/ccache
 
 # Build-time checks of the finished image. Bob runs with a throwaway HOME so that no file lands in the image.
 RUN set -eu; \

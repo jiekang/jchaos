@@ -9,12 +9,12 @@ import jchaos.result.JobInput;
 
 /**
  * What the dispatcher decided for one launch (architecture 5.3, 7.2): the {@code job.json} content, where the
- * workspace starts, the extra files for {@code /job}, and, for a {@code release} job, the version to verify.
+ * workspace starts, the extra files for {@code /workspace/job}, and, for a {@code release} job, the version to verify.
  *
  * @param input   the job input ({@code release} jobs write no {@code job.json}, the input only carries the ids)
  * @param base    where the workspace starts: the {@code master} tip, the PR branch, or the release branch head
  * @param files   the feedback files of {@code job.json} ({@code review-<id>.md}, {@code ci-failure.log},
- *                {@code conflict.txt}), by name, written to {@code /job} before the container starts
+ *                {@code conflict.txt}), by name, written to {@code /workspace/job} before the container starts
  * @param release {@code release} only
  */
 public record LaunchRequest(JobInput input, WorktreeBase base, Map<String, String> files, Optional<ReleaseVersion> release) {

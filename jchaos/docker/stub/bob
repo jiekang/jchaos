@@ -2,7 +2,7 @@
 """Stub `bob` for the phase 2 end-to-end tests (implementation guide 13.4, WP2.3). TEST ONLY: never part of the real image.
 
 It accepts exactly the command line that agent-entrypoint.sh must use, reads the prompt from stdin, and then replays one
-canned scenario: it writes /job/bob.jsonl (the stream, on stdout), /job/result.json and commits in /workspace as the
+canned scenario: it writes /workspace/job/bob.jsonl (the stream, on stdout), /workspace/job/result.json and commits in /workspace/jdk as the
 scenario requires, and exits with the status that scenario stands for.
 
 The stream-json event shapes are those Bob Shell 2.1.0 emits, read from its source (not run; plan.md section 2, WP7.3
@@ -14,7 +14,7 @@ confirms them with a real run): no `init` event and no error `code`. A limit is 
     {"type": "error", "timestamp": "...", "severity": "error", "message": "The task reached the maximum of 3 turns."}
     {"type": "result", "timestamp": "...", "status": "success", "stats": {"task_id": "stub", "duration_ms": 1, ...}}
 
-Scenario selection, first match wins: the file /job/stub-scenario, the variable STUB_SCENARIO, the bug id of job.json
+Scenario selection, first match wins: the file /workspace/job/stub-scenario, the variable STUB_SCENARIO, the bug id of job.json
 (table BY_BUG below), else `success`. Scenarios: success, limit_turns, limit_cost, auth_error, outage, oom, timeout,
 invalid_result, missing_result, nonzero_exit, hostile, hostile_commondir, triage_exclude, triage_security. The last two
 are triage verdicts for the phase 3 stage tests (WP3.6): `triage_exclude` ends with EXCLUDE, `triage_security` with
@@ -28,8 +28,9 @@ import subprocess
 import sys
 import time
 
-JOB = os.environ.get("JOB_DIR", "/job")
-WORKSPACE = os.environ.get("WORKSPACE_DIR", "/workspace")
+WORKSPACE_ROOT = os.environ.get("WORKSPACE_DIR", "/workspace")
+JOB = os.environ.get("JOB_DIR", os.path.join(WORKSPACE_ROOT, "job"))
+WORKSPACE = os.environ.get("JDK_DIR", os.path.join(WORKSPACE_ROOT, "jdk"))
 
 BY_BUG = {
     "JDK-9000001": "success",
@@ -210,8 +211,8 @@ def memory_limited():
 def main():
     check_arguments(sys.argv[1:])
     prompt = sys.stdin.read()
-    if "/job/job.json" not in prompt or "jchaos-job-contract" not in prompt:
-        fail_usage("the prompt does not name the job contract and /job/job.json")
+    if "/workspace/job/job.json" not in prompt or "jchaos-job-contract" not in prompt:
+        fail_usage("the prompt does not name the job contract and /workspace/job/job.json")
     job = read_job()
     scenario = scenario_of(job)
     emit({"type": "message", "isReasoning": False, "role": "assistant", "content": "stub working on " + job["bug_id"]})

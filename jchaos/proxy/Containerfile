@@ -4,10 +4,9 @@
 # Nothing in the image is configured: the allowlist is mounted at run time (jchaos/systemd/jchaos-proxy.service).
 
 # Same base as docker/Dockerfile.agent: the multi-arch index of ubi10/ubi-minimal:latest of 2026-12-04, resolved from
-# registry.access.redhat.com (the same images as registry.redhat.io, which needs a login). Not verified on
-# registry.redhat.io. To refresh: `skopeo inspect --no-tags --format '{{.Digest}}' docker://registry.redhat.io/ubi10/ubi-minimal:latest`
-# or build with `--build-arg BASE_IMAGE=...`.
-ARG BASE_IMAGE=registry.redhat.io/ubi10/ubi-minimal@sha256:aebb7daff686a9f738ef94f0727a933de3280ecece334b0c235bbeffe8824332
+# registry.access.redhat.com. To refresh: `skopeo inspect --no-tags --format '{{.Digest}}'
+# docker://registry.access.redhat.com/ubi10/ubi-minimal:latest` or build with `--build-arg BASE_IMAGE=...`.
+ARG BASE_IMAGE=registry.access.redhat.com/ubi10/ubi-minimal@sha256:aebb7daff686a9f738ef94f0727a933de3280ecece334b0c235bbeffe8824332
 FROM ${BASE_IMAGE}
 
 RUN microdnf -y upgrade --refresh --nodocs \

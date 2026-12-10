@@ -1,6 +1,6 @@
 package jchaos.supervisor.classify;
 
-/** What the supervisor found at {@code /job/result.json} after the container exited. */
+/** What the supervisor found at {@code /workspace/job/result.json} after the container exited. */
 public enum ResultState {
     /** Present and valid for the job (schema and the checks of {@code ResultChecker}). */
     VALID,

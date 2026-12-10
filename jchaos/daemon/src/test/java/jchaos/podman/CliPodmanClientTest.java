@@ -67,10 +67,10 @@ class CliPodmanClientTest {
         env.put("JOB_KIND", kind.wire());
         env.put("JOBS", "4");
         List<Mount> mounts = List.of(
-                new Mount(Path.of("/srv/jchaos/worktrees/J1"), "/workspace", false),
+                new Mount(Path.of("/srv/jchaos/worktrees/J1"), "/workspace/jdk", false),
                 new Mount(Path.of("/srv/jchaos/mirror.git/objects"), "/srv/jchaos/mirror.git/objects", true),
-                new Mount(Path.of("/srv/jchaos/jobs/J1"), "/job", false),
-                new Mount(Path.of("/srv/jchaos/ccache"), "/ccache", false));
+                new Mount(Path.of("/srv/jchaos/jobs/J1"), "/workspace/job", false),
+                new Mount(Path.of("/srv/jchaos/ccache"), "/workspace/ccache", false));
         if (kind == JobKind.RELEASE) {
             env.put("RELEASE_VERSION", "11.0.34");
             env.put("RELEASE_DATE", "2026-01-20");
@@ -95,10 +95,10 @@ class CliPodmanClientTest {
             "--cpus", "4", "--memory", "9g", "--pids-limit", "4096");
 
     private static final List<String> VOLUMES = List.of(
-            "--volume", "/srv/jchaos/worktrees/J1:/workspace:z",
+            "--volume", "/srv/jchaos/worktrees/J1:/workspace/jdk:z",
             "--volume", "/srv/jchaos/mirror.git/objects:/srv/jchaos/mirror.git/objects:ro,z",
-            "--volume", "/srv/jchaos/jobs/J1:/job:z",
-            "--volume", "/srv/jchaos/ccache:/ccache:z");
+            "--volume", "/srv/jchaos/jobs/J1:/workspace/job:z",
+            "--volume", "/srv/jchaos/ccache:/workspace/ccache:z");
 
     @SafeVarargs
     private static List<String> concat(List<String>... parts) {

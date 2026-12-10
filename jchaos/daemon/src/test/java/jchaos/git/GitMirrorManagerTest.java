@@ -155,7 +155,7 @@ class GitMirrorManagerTest {
         assertThat(Files.readString(workspace.resolve(".git/objects/info/alternates")).strip())
                 .isEqualTo(objects.toString());
         assertThat(worktree.mounts()).containsExactly(
-                new Mount(workspace, "/workspace", false), new Mount(objects, objects.toString(), true));
+                new Mount(workspace, "/workspace/jdk", false), new Mount(objects, objects.toString(), true));
         // No agent-writable file lives in the mirror.
         assertThat(GitCommand.mirrorPath(home).resolve("worktrees")).doesNotExist();
     }

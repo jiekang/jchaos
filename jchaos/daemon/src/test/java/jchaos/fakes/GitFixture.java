@@ -123,7 +123,7 @@ public final class GitFixture {
         return run(worktree, Map.of(), "rev-parse", "HEAD").strip();
     }
 
-    /** What the entrypoint does: {@code git bundle create /job/result.bundle <base>..HEAD}. */
+    /** What the entrypoint does: {@code git bundle create /workspace/job/result.bundle <base>..HEAD}. */
     public Path bundle(Path worktree, String jobId) {
         try {
             Files.createDirectories(jobDir(jobId));

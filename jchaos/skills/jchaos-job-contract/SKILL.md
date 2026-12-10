@@ -20,15 +20,15 @@ through files. Activate this skill first, then follow the skill named for your j
 
 | Path | Access | Contents |
 |------|--------|----------|
-| `/workspace` | read-write | Git worktree for this job. `author` and `triage`: on the current `master` tip. `fix` and `review`: on the PR branch head. |
-| `/job` | read-write | `job.json` (input). You write `result.json`, `agent.log`, `build.log`, `jtreg.log` here. |
-| `/ccache` | read-write | Shared compiler cache. Use it for every build (`--enable-ccache --with-ccache-dir=/ccache`). |
-| `~/.bob/skills` | read-only | These skills (a symlink to `/opt/jchaos/skills`). |
+| `/workspace/jdk` | read-write | Git worktree for this job. `author` and `triage`: on the current `master` tip. `fix` and `review`: on the PR branch head. |
+| `/workspace/job` | read-write | `job.json` (input). You write `result.json`, `agent.log`, `build.log`, `jtreg.log` here. |
+| `/workspace/ccache` | read-write | Shared compiler cache. Use it for every build (`--enable-ccache --with-ccache-dir=/workspace/ccache`). |
+| `/workspace/skills` | read-only | These skills (`~/.bob/skills` is a symlink to it). |
 
-Only `BOB_API_KEY` is in your environment. The network allows HTTPS to the Bob endpoint and to `bugs.openjdk.org`
-only. There is no GitHub access and no git credentials. `/workspace` is a complete git repository of its own (a
+Bob starts in `/workspace`, and every path you need is below it. Only `BOB_API_KEY` is in your environment. The network allows HTTPS to the Bob endpoint and to `bugs.openjdk.org`
+only. There is no GitHub access and no git credentials. `/workspace/jdk` is a complete git repository of its own (a
 reference clone): its object store borrows from a shared mirror that is mounted read-only, and everything you write
-goes into `/workspace/.git`.
+goes into `/workspace/jdk/.git`.
 
 The job runs fully autonomously. There is no human to ask, and no outcome means "wait for a person". Decide, and
 report your decision honestly in `summary`.
@@ -36,7 +36,7 @@ report your decision honestly in `summary`.
 ## 2. Hard rules
 
 1. **Never push, never contact GitHub, never configure git credentials.** Commit locally only. The daemon pushes.
-2. **Never modify `.github/`** or anything outside `/workspace` and `/job`. The daemon rejects a branch that touches
+2. **Never modify `.github/`** or anything outside `/workspace/jdk` and `/workspace/job`. The daemon rejects a branch that touches
    `.github/`, because those workflows are the build and test gate.
 3. **Never rewrite history.** No `git rebase`, `git commit --amend`, or `git reset` below the starting commit.
    `author` mode creates its own new branch from the starting commit. If git reports no identity, pass
@@ -50,8 +50,8 @@ report your decision honestly in `summary`.
 
 ## 3. `job.json` (input)
 
-Read `/job/job.json` before doing anything else. Ignore unknown fields. If a field required for your kind is missing,
-log which one in `/job/agent.log` and exit non-zero without a `result.json`. The daemon treats this as a failed
+Read `/workspace/job/job.json` before doing anything else. Ignore unknown fields. If a field required for your kind is missing,
+log which one in `/workspace/job/agent.log` and exit non-zero without a `result.json`. The daemon treats this as a failed
 attempt and retries.
 
 | Field | Kinds | Meaning |
@@ -66,7 +66,7 @@ attempt and retries.
 | `base_sha` | `author`, `fix`, `review` | The `master` tip the work is based on (`fix` conflict mode: the tip to merge in) |
 | `head_sha` | `fix`, `review` | The PR head you start from |
 | `pr_number` | `fix`, `review` | PR number, for context only |
-| `feedback` | `fix`, `review` | List of `{ "source": "review", "file": "<name under /job>" }` items, where `source` is one of `review`, `ci`, or `conflict` (files `review-<review_id>.md`, `ci-failure.log`, and `conflict.txt`). For `review`, these are findings from an earlier review of this PR that you must confirm were addressed |
+| `feedback` | `fix`, `review` | List of `{ "source": "review", "file": "<name under /workspace/job>" }` items, where `source` is one of `review`, `ci`, or `conflict` (files `review-<review_id>.md`, `ci-failure.log`, and `conflict.txt`). For `review`, these are findings from an earlier review of this PR that you must confirm were addressed |
 | `test_targets` | `review` | The `tests.targets` of the latest `author` or `fix` result. You must re-run them (see `backport-reviewer`) |
 | `ci_retriggers_left` | `fix` | `0` or more: how many times the daemon will still retrigger CI by an empty commit. At `0` you may not return `CI_UNRELATED` |
 
@@ -85,8 +85,8 @@ note it in `summary` (and as a `minor` finding for `review`), and continue with 
 
 ## 5. `result.json` (output)
 
-Write `/job/result.json` once, as the last step, then exit 0. Write to `/job/result.json.tmp` and `mv` it so the
-daemon never reads a partial file. Check it first with `python3 -m json.tool /job/result.json.tmp`, and against
+Write `/workspace/job/result.json` once, as the last step, then exit 0. Write to `/workspace/job/result.json.tmp` and `mv` it so the
+daemon never reads a partial file. Check it first with `python3 -m json.tool /workspace/job/result.json.tmp`, and against
 `result.schema.json` in this skill's directory if a validator is available. A missing or schema-invalid file counts as
 a failed attempt.
 
@@ -123,5 +123,5 @@ and `--max-cost` for your job kind, and reaching either cap before a result is w
 
 ## 6. Logging
 
-Append short progress notes to `/job/agent.log` (decisions, commands run, why). Send build output to
-`/job/build.log` and test output to `/job/jtreg.log`. Do not log secrets or full environment dumps.
+Append short progress notes to `/workspace/job/agent.log` (decisions, commands run, why). Send build output to
+`/workspace/job/build.log` and test output to `/workspace/job/jtreg.log`. Do not log secrets or full environment dumps.

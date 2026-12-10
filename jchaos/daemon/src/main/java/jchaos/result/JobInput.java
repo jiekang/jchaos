@@ -11,7 +11,7 @@ import java.util.OptionalInt;
 import jchaos.model.JobKind;
 
 /**
- * The content of {@code /job/job.json} (schema {@code jchaos.job.v1}, architecture 14.3). The daemon builds one per
+ * The content of {@code /workspace/job/job.json} (schema {@code jchaos.job.v1}, architecture 14.3). The daemon builds one per
  * agent job, validates the JSON with {@link JobContract#validateJob} and only then starts the container.
  *
  * @param jobId             the job's ULID
@@ -27,7 +27,7 @@ import jchaos.model.JobKind;
  * @param prNumber          fix, review
  * @param testTargets       review: {@code tests.targets} of the latest author or fix result
  * @param ciRetriggersLeft  fix: how many CI retriggers remain, 0 makes {@code CI_UNRELATED} unavailable
- * @param feedback          fix: the feedback files under {@code /job}
+ * @param feedback          fix: the feedback files under {@code /workspace/job}
  */
 public record JobInput(
         String jobId,

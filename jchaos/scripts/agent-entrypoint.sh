@@ -1,25 +1,29 @@
 #!/usr/bin/env bash
 # Entrypoint of the agent container (implementation guide 13.3.1, architecture 7.2).
 #
-# Runs as UID 1001 in /workspace. For the `release` kind it runs release.sh and nothing else (no Bob, no secret). For
-# the agent kinds it links the skills, runs `bob run` with the fixed prompt of the kind, and, for `author` and `fix`
-# jobs that made commits, creates /job/result.bundle with `git bundle create <base_sha>..HEAD`. It writes no result.json:
-# only the agent does, and the daemon validates it. The exit status is Bob's (or release.sh's). Bob's stderr goes to
-# /job/agent.log and also to the container's own stderr: Bob reports an expired key or an outage there, not in
-# bob.jsonl, and the daemon's classifier reads the container stderr (architecture 7.2.2, 7.5.4).
+# Runs as UID 1001 in /workspace, which holds everything the agent may touch: /workspace/jdk (the JDK checkout),
+# /workspace/job (job input and output), /workspace/ccache (compiler cache) and /workspace/skills (the skills, read-only). For the `release` kind it runs release.sh
+# and nothing else (no Bob, no secret). For the agent kinds it links the skills, runs `bob run` in /workspace with the
+# fixed prompt of the kind, and, for `author` and `fix` jobs that made commits, creates /workspace/job/result.bundle with
+# `git bundle create <base_sha>..HEAD` in /workspace/jdk. It writes no result.json: only the agent does, and the daemon
+# validates it. The exit status is Bob's (or release.sh's). Bob's stderr goes to /workspace/job/agent.log and also to the
+# container's own stderr: Bob reports an expired key or an outage there, not in bob.jsonl, and the daemon's classifier
+# reads the container stderr (architecture 7.2.2, 7.5.4).
 #
 # Input (non-secret environment variables, set by the daemon):
 #   JOB_KIND        triage | author | review | fix | release
 #   BOB_MAX_TURNS   digits, from bob.max-turns.<kind>        (agent kinds)
 #   BOB_MAX_COST    digits with an optional fraction, bob.max-cost.<kind>   (agent kinds)
 # and the secret BOB_API_KEY (agent kinds), which Bob reads itself. It is never printed and never on a command line.
-# For tests only: JCHAOS_ROOT (default /opt/jchaos), WORKSPACE_DIR (default /workspace), JOB_DIR (default /job).
+# For tests only: JCHAOS_ROOT (default /opt/jchaos), WORKSPACE_DIR (default /workspace), JDK_DIR (default
+# ${WORKSPACE_DIR}/jdk), JOB_DIR (default ${WORKSPACE_DIR}/job).
 
 set -euo pipefail
 
 root="${JCHAOS_ROOT:-/opt/jchaos}"
 workspace="${WORKSPACE_DIR:-/workspace}"
-job_dir="${JOB_DIR:-/job}"
+jdk_dir="${JDK_DIR:-${workspace}/jdk}"
+job_dir="${JOB_DIR:-${workspace}/job}"
 
 die() {
     printf 'agent-entrypoint: %s\n' "$*" >&2
@@ -43,10 +47,10 @@ fi
 prompt="${root}/prompts/${kind}.md"
 [ -f "${prompt}" ] || die "no prompt template for ${kind}"
 
-# HOME is a tmpfs: the skills are linked in, so that the worktree stays clean of agent files.
+# HOME is a tmpfs: the skills (/workspace/skills, baked into the image) are linked in, so that the checkout stays clean of agent files.
 home="${HOME:?HOME is not set}"
 mkdir -p "${home}/.bob"
-ln -sfn "${root}/skills" "${home}/.bob/skills"
+ln -sfn "${workspace}/skills" "${home}/.bob/skills"
 
 cd "${workspace}"
 
@@ -74,7 +78,7 @@ print(value)
 ' "${job_dir}/job.json")" || die "job.json has no valid base_sha"
 
 # The agent owns .git: no hook, no fsmonitor, no external helper may run, even in this container.
-safe_git=(git -c core.hooksPath=/dev/null -c core.fsmonitor=false)
+safe_git=(git -C "${jdk_dir}" -c core.hooksPath=/dev/null -c core.fsmonitor=false)
 
 # CANNOT_BACKPORT and CI_UNRELATED make no commit, and git refuses to bundle an empty range.
 if [ -n "$("${safe_git[@]}" rev-list --max-count=1 "${base_sha}..HEAD")" ]; then

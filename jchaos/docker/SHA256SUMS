@@ -12,3 +12,7 @@
 # Take each checksum from the publisher's own checksum or signature file, not from the download you made, and commit
 # this file with the lines. The build refuses to run while a line is missing or does not match. Lines starting with `#`
 # are ignored.
+
+3119b6dd17543e8e61fd0186f9325414bf2601270bf1edf8a314b9a51c5fb89d  boot-jdk.tar.gz
+c639904d88b15c5ebfd68b2228caa4e9eda335dce4fd6a6eff68c731e696d491  jtreg.zip
+dbc51b98cf6813a9c46b410d1859a010043a20e161f762e483079f87af6f34ba  ccache.tar.xz

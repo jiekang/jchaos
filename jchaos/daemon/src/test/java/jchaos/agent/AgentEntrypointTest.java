@@ -29,7 +29,8 @@ class AgentEntrypointTest {
     Path dir;
 
     private Path root;
-    private Path workspace;
+    private Path workspaceRoot;
+    private Path jdk;
     private Path jobDir;
     private Path home;
     private FakeExecutables fakes;
@@ -39,17 +40,18 @@ class AgentEntrypointTest {
     void setUp() throws IOException {
         GitFixture.assumeGit();
         root = Files.createDirectories(dir.resolve("opt"));
-        Files.createDirectories(root.resolve("skills"));
         Files.createDirectories(root.resolve("prompts"));
         for (String kind : List.of("triage", "author", "review", "fix")) {
             Files.writeString(root.resolve("prompts").resolve(kind + ".md"), "prompt for " + kind + "\n");
         }
-        workspace = Files.createDirectories(dir.resolve("workspace"));
-        jobDir = Files.createDirectories(dir.resolve("job"));
+        workspaceRoot = Files.createDirectories(dir.resolve("workspace"));
+        jdk = Files.createDirectories(workspaceRoot.resolve("jdk"));
+        jobDir = Files.createDirectories(workspaceRoot.resolve("job"));
+        Files.createDirectories(workspaceRoot.resolve("skills"));
         home = Files.createDirectories(dir.resolve("home"));
-        git(workspace, "init", "--quiet", "--initial-branch=master");
-        git(workspace, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "--allow-empty", "-m", "base");
-        base = git(workspace, "rev-parse", "HEAD").strip();
+        git(jdk, "init", "--quiet", "--initial-branch=master");
+        git(jdk, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "--allow-empty", "-m", "base");
+        base = git(jdk, "rev-parse", "HEAD").strip();
         Files.writeString(jobDir.resolve("job.json"), "{\"base_sha\": \"" + base + "\"}");
         fakes = FakeExecutables.in(dir);
         // Records its arguments, stdin and the key it sees, and commits when asked to.
@@ -59,7 +61,7 @@ class AgentEntrypointTest {
                         + "echo \"key=$BOB_API_KEY\" > '" + dir.resolve("seen") + "'\n"
                         + "echo '{\"type\":\"result\"}'\n"
                         + "echo 'to stderr' >&2\n"
-                        + "if [ -n \"${FAKE_COMMIT:-}\" ]; then git -c user.name=t -c user.email=t@t commit --quiet --allow-empty -m change; fi\n"
+                        + "if [ -n \"${FAKE_COMMIT:-}\" ]; then git -C '" + jdk + "' -c user.name=t -c user.email=t@t commit --quiet --allow-empty -m change; fi\n"
                         + "exit \"${FAKE_EXIT:-0}\"");
     }
 
@@ -68,8 +70,7 @@ class AgentEntrypointTest {
     private Run run(Map<String, String> overrides) throws Exception {
         Map<String, String> env = new HashMap<>();
         env.put("JCHAOS_ROOT", root.toString());
-        env.put("WORKSPACE_DIR", workspace.toString());
-        env.put("JOB_DIR", jobDir.toString());
+        env.put("WORKSPACE_DIR", workspaceRoot.toString());
         env.put("HOME", home.toString());
         env.put("PATH", fakes.bin() + ":/usr/bin:/bin");
         env.put("JOB_KIND", "author");
@@ -102,7 +103,7 @@ class AgentEntrypointTest {
         assertThat(fakes.calls("bob").get(0).args())
                 .containsExactly("run", "--mode", "agent", "--trust", "--accept-license", "--format", "stream-json",
                         "--max-turns", "40", "--max-cost", "12.5");
-        assertThat(fakes.calls("bob").get(0).workingDir()).isEqualTo(workspace.toRealPath());
+        assertThat(fakes.calls("bob").get(0).workingDir()).isEqualTo(workspaceRoot.toRealPath());
         assertThat(Files.readString(dir.resolve("stdin"))).isEqualTo("prompt for author\n");
         assertThat(Files.readString(jobDir.resolve("bob.jsonl"))).isEqualTo("{\"type\":\"result\"}\n");
         assertThat(Files.readString(jobDir.resolve("agent.log"))).contains("to stderr");
@@ -110,7 +111,7 @@ class AgentEntrypointTest {
         assertThat(Files.readString(dir.resolve("seen"))).contains(KEY);
         assertThat(result.output()).doesNotContain(KEY);
         assertThat(Files.isSymbolicLink(home.resolve(".bob/skills"))).isTrue();
-        assertThat(Files.readSymbolicLink(home.resolve(".bob/skills"))).isEqualTo(root.resolve("skills"));
+        assertThat(Files.readSymbolicLink(home.resolve(".bob/skills"))).isEqualTo(workspaceRoot.resolve("skills"));
         assertThat(jobDir.resolve("result.json")).doesNotExist();
     }
 
@@ -133,9 +134,9 @@ class AgentEntrypointTest {
         assertThat(result.exit()).isZero();
         Path bundle = jobDir.resolve("result.bundle");
         assertThat(bundle).exists();
-        assertThat(git(workspace, "bundle", "list-heads", bundle.toString()))
-                .contains(git(workspace, "rev-parse", "HEAD").strip());
-        assertThat(git(workspace, "bundle", "list-heads", bundle.toString())).contains("HEAD");
+        assertThat(git(jdk, "bundle", "list-heads", bundle.toString()))
+                .contains(git(jdk, "rev-parse", "HEAD").strip());
+        assertThat(git(jdk, "bundle", "list-heads", bundle.toString())).contains("HEAD");
         assertThat(Files.readString(bundle, java.nio.charset.StandardCharsets.ISO_8859_1).lines().filter(l -> l.startsWith("-")).findFirst().orElse("")).contains(base);
     }
 
@@ -214,16 +215,16 @@ class AgentEntrypointTest {
 
     @Test
     void anAgentHookInTheWorkspaceDoesNotRunDuringTheBundle() throws Exception {
-        Path hooks = Files.createDirectories(workspace.resolve(".git/hooks"));
+        Path hooks = Files.createDirectories(jdk.resolve(".git/hooks"));
         Path marker = dir.resolve("hook-ran");
         Path hook = hooks.resolve("reference-transaction");
         Files.writeString(hook, "#!/bin/sh\ntouch '" + marker + "'\n");
         Files.setPosixFilePermissions(hook, java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
         Files.writeString(
-                workspace.resolve(".git/config"),
-                Files.readString(workspace.resolve(".git/config")) + "[core]\n\tfsmonitor = touch " + marker + "\n");
+                jdk.resolve(".git/config"),
+                Files.readString(jdk.resolve(".git/config")) + "[core]\n\tfsmonitor = touch " + marker + "\n");
         // bob's own commit is made without the hook (its fake uses a hooks-free commit), the entrypoint's git must be too.
-        fakes.script("bob", "cat > /dev/null\ngit -c core.hooksPath=/dev/null -c core.fsmonitor=false -c user.name=t -c user.email=t@t commit --quiet --allow-empty -m c\n");
+        fakes.script("bob", "cat > /dev/null\ngit -C '" + jdk + "' -c core.hooksPath=/dev/null -c core.fsmonitor=false -c user.name=t -c user.email=t@t commit --quiet --allow-empty -m c\n");
 
         assertThat(run(Map.of()).exit()).isZero();
 

@@ -93,7 +93,7 @@ class ReleaseScriptTest {
         ProcessBuilder builder = new ProcessBuilder("/bin/bash", SCRIPT.toString());
         builder.environment().clear();
         builder.environment().put("PATH", fakes.bin() + ":/usr/bin:/bin");
-        builder.environment().put("WORKSPACE_DIR", workspace.toString());
+        builder.environment().put("JDK_DIR", workspace.toString());
         builder.environment().put("JOB_DIR", jobDir.toString());
         builder.environment().put("RELEASE_VERSION", VERSION);
         builder.environment().put("RELEASE_DATE", DATE);

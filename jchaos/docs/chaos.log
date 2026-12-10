@@ -89,3 +89,17 @@ Check if there are additional phase 3 work items and complete them now so that p
 Continue the implementation plan for jchaos, phase 4 onwards
 
 Continue with the next phase of jchaos @jchaos/docs/implementation.md based on @jchaos/PROGRESS.md Stop after one phase. Update progress file for each WP.
+
+Continue with the next phase of jchaos @jchaos/docs/implementation.md based on @jchaos/PROGRESS.md  Use subtasks for each WP item. Stop after one phase. Update progress file for each WP. Delay work that requires real API keys to the end. Request them from me when needed.
+
+Update jchaos implementation and docs as needed to use externally accessible registry: registry.access.redhat.com, not registry.redhat.io
+
+Work with me through Progress.md 5.16 Phase 7 Handoff. Ask me questions as needed.
+
+Propose a solution for jchaos to handle BOB_API_KEY that does not involve this secret being stored in plaintext anywhere. Is Podman secrets an option?
+
+Start the egress proxy and test the real container. Give me instructions for any actions I need to take.
+
+Update jchaos to have all folders under /workspace. Like workspace/jdk, workspace/job, etc. This is because Bob will start in /workspace and cannot access files outside of this directory.Make the changes to the implementation and the documentation
+
+Continue with validation. I updated the agent image to have everything under /workspace 

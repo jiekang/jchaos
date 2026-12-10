@@ -277,7 +277,7 @@ class ContainerSupervisorTest {
         ContainerSpec spec = podman.runs.getFirst();
         assertThat(spec.name()).isEqualTo("jchaos-" + id);
         assertThat(spec.image()).isEqualTo("jchaos-agent:test");
-        assertThat(spec.mounts()).extracting(m -> m.containerPath()).contains("/workspace", "/job", "/ccache");
+        assertThat(spec.mounts()).extracting(m -> m.containerPath()).contains("/workspace/jdk", "/workspace/job", "/workspace/ccache");
         assertThat(spec.env())
                 .containsEntry("JOB_KIND", "author")
                 .containsEntry("BOB_MAX_TURNS", "300")
@@ -308,7 +308,7 @@ class ContainerSupervisorTest {
     void triageGetsNoCcacheAndAFixGetsItsFeedbackFiles() throws IOException {
         String triage = newJob(JobKind.TRIAGE);
         supervisor.launch(triageRequest(triage));
-        assertThat(podman.runs.getFirst().mounts()).extracting(m -> m.containerPath()).doesNotContain("/ccache");
+        assertThat(podman.runs.getFirst().mounts()).extracting(m -> m.containerPath()).doesNotContain("/workspace/ccache");
         assertThat(podman.runs.getFirst().env()).containsEntry("BOB_MAX_TURNS", "60");
 
         String fix = newJob(JobKind.FIX);
@@ -333,7 +333,7 @@ class ContainerSupervisorTest {
                 .doesNotContainKey("BOB_MAX_TURNS")
                 .doesNotContainKey("HTTPS_PROXY");
         assertThat(jobDir(id).resolve("job.json")).doesNotExist();
-        assertThat(spec.mounts()).extracting(m -> m.containerPath()).doesNotContain("/ccache");
+        assertThat(spec.mounts()).extracting(m -> m.containerPath()).doesNotContain("/workspace/ccache");
     }
 
     @Test

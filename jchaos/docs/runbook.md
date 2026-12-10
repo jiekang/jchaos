@@ -104,8 +104,9 @@ systemctl --user status jchaos-proxy.service
 journalctl --user -u jchaos-proxy.service -o cat | grep -E '^(LISTEN|ALLOW|DENY)'
 ```
 
-* The build pulls `registry.redhat.io/ubi10/ubi-minimal@sha256:aebb7daf...`, which needs `podman login registry.redhat.io`.
-  Without a login: `--build-arg BASE_IMAGE=registry.access.redhat.com/ubi10/ubi-minimal@sha256:<same digest>`.
+* The build pulls `registry.access.redhat.com/ubi10/ubi-minimal@sha256:aebb7daf...` (no login required).
+  To use `registry.redhat.io` instead: `--build-arg BASE_IMAGE=registry.redhat.io/ubi10/ubi-minimal@sha256:<digest>`
+  after `podman login registry.redhat.io`.
 * The subnet must be free (`podman network ls`, then `podman network inspect <name> | grep subnet`). If you pick another
   subnet, change the address `10.89.77.2` in **both** the `--network jchaos-agents:ip=` and `--listen` options of
   `jchaos-proxy.service`. A fixed address is how the proxy binds only to its internal interface.
