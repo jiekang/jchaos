@@ -302,11 +302,27 @@ public class DefaultGitHubGateway implements GitHubGateway {
             throw new GitHubUnavailableException("GitHub server error: HTTP " + status, null);
         }
 
+        if (status == 401) {
+            throw new GitHubAuthException("GitHub rejected the API token (HTTP 401"
+                    + githubReason(response.body()) + ") for " + request.method() + " " + request.uri().getPath()
+                    + "; GITHUB_API_KEY may be expired, revoked or malformed, and the daemon reads it only at start");
+        }
+
         if (status == 403 || status == 429) {
             checkRateLimit(response);
         }
 
         return new ApiResponse(status, response.headers(), response.body());
+    }
+
+    /** GitHub's own {@code message} for an error response, as {@code ": <message>"}, or empty when there is none. */
+    private String githubReason(String body) {
+        try {
+            String message = parseJson(body).path("message").asText("");
+            return message.isBlank() ? "" : ": " + redactor.redact(message);
+        } catch (RuntimeException e) {
+            return "";
+        }
     }
 
     private void checkRateLimit(HttpResponse<?> response) {

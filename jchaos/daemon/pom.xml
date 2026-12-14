@@ -15,7 +15,7 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
 
-    <!-- Quarkus: latest stable platform release (4.0.1; migrated from 3.40.2 on 2026-12-03, PROGRESS 5.9). -->
+    <!-- Quarkus: latest stable platform release (4.0.1; migrated from 3.40.2 on 2026-12-03). -->
     <quarkus.platform.group-id>io.quarkus.platform</quarkus.platform.group-id>
     <quarkus.platform.artifact-id>quarkus-bom</quarkus.platform.artifact-id>
     <quarkus.platform.version>4.0.1</quarkus.platform.version>

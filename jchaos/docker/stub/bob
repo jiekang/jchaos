@@ -5,8 +5,8 @@ It accepts exactly the command line that agent-entrypoint.sh must use, reads the
 canned scenario: it writes /workspace/job/bob.jsonl (the stream, on stdout), /workspace/job/result.json and commits in /workspace/jdk as the
 scenario requires, and exits with the status that scenario stands for.
 
-The stream-json event shapes are those Bob Shell 2.1.0 emits, read from its source (not run; plan.md section 2, WP7.3
-confirms them with a real run): no `init` event and no error `code`. A limit is an `error` event followed by the normal
+The stream-json event shapes are those Bob Shell 2.1.0 emits, read from its source (confirmed for the invalid-key and turn-limit
+cases by runs of the real client): no `init` event and no error `code`. A limit is an `error` event followed by the normal
 `result` event, and the process exits 0. An expired key or an outage is NOT an event: Bob prints `Error: <title>.
 <description>` on stderr, exits 1 and writes no `result`. Event shapes used here:
 

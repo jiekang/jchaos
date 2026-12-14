@@ -14,12 +14,15 @@ import java.util.Set;
 import jchaos.config.JchaosConfig;
 import jchaos.config.Mode;
 import jchaos.github.Conditional;
+import jchaos.github.GitHubAuthException;
 import jchaos.github.GitHubGateway;
+import jchaos.github.GitHubUnavailableException;
 import jchaos.github.IssueSnapshot;
 import jchaos.github.Labels;
 import jchaos.github.Markers;
 import jchaos.github.OpContext;
 import jchaos.github.PullSnapshot;
+import jchaos.github.RateLimitedException;
 import jchaos.model.CandidateStatus;
 import jchaos.model.JobKind;
 import jchaos.model.JobState;
@@ -50,7 +53,8 @@ import org.jboss.logging.Logger;
  * 3. Track and evaluate control issue pause labels.
  * 4. Scan candidates and ensure triage jobs (T1) are queued for discovered candidates.
  * 5. Handle completed triage results and transition candidates to staged or excluded.
- * 6. Record the heartbeat.
+ * 6. Record {@code last_watch_ok} once every step has completed; {@code last_heartbeat_at} is written at the start
+ *    of each cycle, so a cycle that fails shows a live daemon but a stale {@code last_watch_ok}.
  */
 @ApplicationScoped
 public class LedgerWatcher {
@@ -137,11 +141,9 @@ public class LedgerWatcher {
             Instant now = clock.instant();
             String nowStr = now.toString();
 
-            // Heartbeat: record sync_state keys last_watch_ok and last_heartbeat_at with current UTC timestamp on every cycle.
-            store.run(Durability.NORMAL, writer -> {
-                writer.putSyncState(SyncKeys.LAST_WATCH_OK, nowStr);
-                writer.putSyncState("last_heartbeat_at", nowStr);
-            });
+            // Liveness: last_heartbeat_at is written on every cycle. last_watch_ok is written only at the end of a
+            // cycle that completed, so a failing cycle (a bad token, GitHub down) leaves it stale for doctor and alerts.
+            store.run(Durability.NORMAL, writer -> writer.putSyncState("last_heartbeat_at", nowStr));
 
             // 1. Check control issue pause/resume via jchaos-paused label
             checkControlIssue();
@@ -178,8 +180,17 @@ public class LedgerWatcher {
                 }
             }
 
+            store.run(Durability.NORMAL, writer -> writer.putSyncState(SyncKeys.LAST_WATCH_OK, nowStr));
+
+        } catch (GitHubAuthException e) {
+            // A credential problem repeats every cycle until the token is fixed: one line, no stack trace.
+            LOG.errorf("watcher cycle failed: %s", e.getMessage());
+        } catch (RateLimitedException e) {
+            LOG.warnf("watcher cycle skipped: %s", e.getMessage());
+        } catch (GitHubUnavailableException e) {
+            LOG.warnf("watcher cycle failed, GitHub unavailable: %s", e.getMessage());
         } catch (Exception e) {
-            LOG.error("watcher cycle failed", e);
+            LOG.errorf(e, "watcher cycle failed (%s): %s", e.getClass().getSimpleName(), e.getMessage());
         }
     }
 

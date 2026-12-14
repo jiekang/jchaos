@@ -18,6 +18,9 @@ public final class SyncKeys {
     public static final String LAST_SCAN_OK = "last_scan_ok";
     public static final String LAST_SCAN_STARTED = "last_scan_started";
 
+    /** Start of the current daily scan failure; absent when the daily scan has succeeded. */
+    public static final String SCAN_FAILED_SINCE = "scan_failed_since";
+
     /** The fixed first-scan start date. */
     public static final String SCAN_SINCE = "scan_since";
 

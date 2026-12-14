@@ -2,7 +2,7 @@
 
 # 6. Daily Scan
 
-Runs at the configured time and after any downtime longer than 24 h. It is deterministic code in the daemon. **It makes
+Runs at the configured time and after any downtime longer than 24 h. If a daily scan fails, a separate scheduled job retries it every 5 minutes until it completes successfully. It is deterministic code in the daemon. **It makes
 no judgement about any commit.** Every commit is decided by an agent in a `triage` job, and the scan only enumerates,
 deduplicates, and publishes. The daemon does not read JBS. The only upstream repository is `openjdk/jdk`: the scan never
 reads `openjdk/jdk11u`, and it does not decide when releases happen (releases follow a fixed schedule,

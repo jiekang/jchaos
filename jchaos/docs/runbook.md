@@ -191,5 +191,6 @@ podman rmi jchaos-proxy:1
 * The proxy refuses names that resolve to private, loopback, link-local or other non-global addresses (so an allowed name
   cannot be pointed at the host). An allowed host that resolves to a private address, for example an internal mirror, is
   therefore refused.
-* Which Bob hosts `bob run` with an API key really reaches, whether Bob's telemetry honours `HTTPS_PROXY`, and whether the
-  real agent image works through the proxy are verified in phase 8 ([`plan.md`](plan.md) section 6).
+* Routing of `bob run` to `api.us-east.bob.ibm.com` through the proxy is verified with the real agent image. Whether
+  Bob's telemetry, MCP and update-check traffic honours `HTTPS_PROXY`, and whether it needs further hosts, has not been
+  verified: watch the proxy log during the stage run.

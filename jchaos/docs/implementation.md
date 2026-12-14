@@ -5,8 +5,7 @@
 This document is the authoritative implementation specification and execution plan for building `jchaos`. It fixes
 the repository layout, the build system, agent invocation contracts, testing strategy, Bob orchestration model,
 agent rules, work packages (WPs), phase gates, stage-mode acceptance procedure, and risk fallbacks. Anything not
-decided here is decided by the corresponding architecture document. Unresolved external items are tracked in
-[`plan.md`](plan.md).
+decided here is decided by the corresponding architecture document.
 
 ---
 
@@ -14,7 +13,7 @@ decided here is decided by the corresponding architecture document. Unresolved e
 
 ```
 jchaos/
-  docs/                          these documents (architecture.md, architecture/, implementation.md, plan.md)
+  docs/                          these documents (architecture.md, architecture/, implementation.md, runbook.md)
   skills/                        jchaos-job-contract, triage-patch, backport-author, backport-reviewer
   scripts/
     agent-entrypoint.sh          container entrypoint for triage, author, review, fix
@@ -95,7 +94,7 @@ timeout.
   of the build (the build stays offline): after `verify`, run `jchaos/scripts/scan-deps.sh` (Trivy over
   `target/quarkus-app`; it exits 1 on a HIGH or CRITICAL finding). Trivy is the accepted equivalent of the Mend scan that
   the security rules name. Handling: CRITICAL fixed or mitigated within 24 hours, HIGH within 30 days, MEDIUM at the next
-  release cycle (90 days), each recorded in `PROGRESS.md` with a due date.
+  release cycle (90 days), each recorded with a due date.
 
 ---
 
@@ -177,11 +176,10 @@ GitHub API or the real Bob service.
 | 3 | Phase 6 recovery depends on the **intent-first** discipline ([3.4.5](architecture/daemon-design.md#345-supporting-requirements)) in code written in phases 3 to 5 | Intent events and idempotent GitHub lookups are a rule for every WP from phase 3 on, not a phase 6 retrofit |
 | 4 | Issue, PR, and release markers (`<!-- jchaos:v1 ... -->`) are parsed by recovery, but their exact format is not specified | WP1.1 defines one `Markers` class with golden tests. Every other WP uses it |
 | 5 | Text templates (issue body, PR body, daily summary, tag message, `jchaosctl` output) are left to the implementer ([14](architecture/data-formats.md)) | WP3.5 owns all templates, with golden-file tests |
-| 6 | The Bob error signatures are unknown until a real run ([`plan.md`](plan.md) section 2) | Classification sits behind `BobOutcomeClassifier` and is fixture driven (WP2.4). Fixtures are replaced in phase 8 |
+| 6 | The Bob error signatures are unknown until a real run | Classification sits behind `BobOutcomeClassifier` and is fixture driven (WP2.4). Fixtures are replaced in phase 8 |
 | 7 | The release job can be built early: schedule parsing, due rule, version bump, and `release.sh` are pure or standalone | Those parts of phase 5 (WP5.1, WP5.2, WP5.4) start as soon as phase 1 is done |
 | 8 | The host has Java 25 and Podman 5.8, but no `jchaos/daemon/`, no `jchaos/bobshell/`, and the `jchaos` branch still carries the JDK tree | Phase 0 covers the checks, the branch reduction (needs operator approval), and the operator inputs |
-| 9 | [`plan.md`](plan.md) section 4 calls `jchaos/` "untracked", but it is tracked | Acknowledge in WP0.2 |
-| 10 | Several open items change code: release-branch CI run lookup, proxy reachability, triage worktree cost | Each is isolated behind an interface or a config value (see [13.9](#139-risks-and-pre-decided-fallbacks)) |
+| 9 | Several open items change code: release-branch CI run lookup, proxy reachability, triage worktree cost | Each is isolated behind an interface or a config value (see [13.9](#139-risks-and-pre-decided-fallbacks)) |
 
 ### 13.5.2 Orchestration model
 
@@ -325,7 +323,7 @@ flowchart LR
 | WP | Deliverable | Notes |
 |----|-------------|-------|
 | 0.1 | **Operator inputs checklist** ([13.10](#1310-operator-inputs-and-kickoff)) confirmed | Phases 1 to 6 need none of the secrets. Phase 7 needs the Bob Shell install and a Bob key. Phase 8 needs the GitHub token |
-| 0.2 | **Reduce the `jchaos` branch** to `jchaos/` only (the operator does this, and it is no longer an open item in [`plan.md`](plan.md)) | Needs **operator approval** (it deletes the JDK tree from this branch, `master` keeps it). Not needed for phases 1 to 6 thanks to sparse worktrees, but it must be done before deployment |
+| 0.2 | **Reduce the `jchaos` branch** to `jchaos/` only (the operator does this) | Needs **operator approval** (it deletes the JDK tree from this branch, `master` keeps it). Not needed for phases 1 to 6 thanks to sparse worktrees, but it must be done before deployment |
 | 0.3 | **Toolchain check**: Java 25, Maven, Podman rootless run (`podman run --rm --userns=keep-id` on a UBI image), `git` version, `.wt/`-style worktrees allowed for subagents | Also confirm that a subagent can edit files in a worktree (otherwise run all workers in the shared tree, one Maven run at a time) |
 | 0.4 | **Orchestrator todo list** created from this catalogue | One item per WP, grouped by phase |
 
@@ -432,12 +430,12 @@ flowchart LR
 
 ### Phase 7: Real agent assets (parallel track after phase 2)
 
-**Phase 7 Acceptance criteria:** The image builds from the UBI minimal base, runs as UID 1001 with a read-only root, and a manual run of each kind in the container produces a schema-valid `result.json`. Open items in [`plan.md`](plan.md) that concern the image are closed.
+**Phase 7 Acceptance criteria:** The image builds from the UBI minimal base, runs as UID 1001 with a read-only root, and a manual run of each kind in the container produces a schema-valid `result.json`.
 
 | WP | Deliverable | Needs |
 |----|-------------|-------|
 | 7.1 | `jchaos/docker/Dockerfile.agent` from a UBI minimal base on `registry.access.redhat.com`, non-root UID 1001, read-only root, Boot JDK 11, `jtreg`, `ccache`, Python, Git, Bob Shell from `jchaos/bobshell/`, clear failure when it is missing, version label and tag | `jchaos/bobshell/` |
-| 7.2 | Egress proxy and systemd deployment: operator runbook, reference proxy configuration, reference systemd user unit `jchaos/systemd/jchaosd.service` (`SuccessExitStatus=143`, `RestartSec=10s`, `StartLimitIntervalSec=300s`, `StartLimitBurst=5`, `UMask=0077`), the answer to "how does an internal rootless network reach the proxy", and the `doctor` and startup checks verified against it. Closes the proxy items of [`plan.md`](plan.md) section 1 | 7.1, 2.2 |
+| 7.2 | Egress proxy and systemd deployment: operator runbook, reference proxy configuration, reference systemd user unit `jchaos/systemd/jchaosd.service` (`SuccessExitStatus=143`, `RestartSec=10s`, `StartLimitIntervalSec=300s`, `StartLimitBurst=5`, `UMask=0077`), the answer to "how does an internal rootless network reach the proxy", and the `doctor` and startup checks verified against it. | 7.1, 2.2 |
 | 7.3 | Capture real Bob signatures (invalid key, outage, `--max-turns`, `--max-cost`: the stream, the stderr and the exit code of each) and replace the fixtures of WP2.4, which follow the Bob Shell 2.1.0 source ([7.2.2](architecture/agent-containers.md#722-implementation-notes-and-deviations-wp23-stub-image-entrypoint-prompts)). Confirm `HTTPS_PROXY` handling (no connection around the proxy), the hosts that `bob run` needs with an API key (trim or confirm `proxy.allowed-hosts`), that a symlinked `~/.bob/skills` is followed, and the cost unit | Bob key, 7.1 |
 | 7.4 | Skill validation: run each kind by hand in the image on prepared fixtures (varied recent `openjdk/jdk` commits) and fix the skills and prompts until each gives a schema-valid `result.json`. Skills are baked into the image ([7.1](architecture/agent-containers.md#71-image)), so each fix is an image rebuild with a new tag. Measure cold and warm ccache review, the `limits.pids` value, and the triage worktree cost | 7.1, 7.3 |
 
@@ -449,15 +447,14 @@ flowchart LR
 
 | WP | Deliverable |
 |----|-------------|
-| 8.1 | Stage smoke, the ten steps of [13.8](#138-stage-mode-acceptance-procedure). Findings update the architecture and [`plan.md`](plan.md) |
-| 8.2 | Production prerequisites: repository settings ([10.2](architecture/configuration-and-operations.md#102-deployment)), the CI gate checks, the version-check format, the release-branch CI run, the CI retrigger ([`plan.md`](plan.md) sections 3 and 4). Each is a short experiment script with a recorded result |
+| 8.1 | Stage smoke, the ten steps of [13.8](#138-stage-mode-acceptance-procedure). Findings update the architecture |
+| 8.2 | Production prerequisites: repository settings ([10.2](architecture/configuration-and-operations.md#102-deployment)), the CI gate checks, the version-check format, the release-branch CI run, the CI retrigger. Each is a short experiment script with a recorded result |
 | 8.3 | **Rehearsal on a scratch fork**: run production mode with `repo.slug` pointing at a throwaway fork (seeded `master`, Actions enabled) with the real Bob key, and a temporary near-term `release.schedule` entry, so that the first merge, the first release, and a kill-and-restart happen away from `jiekang/jchaos` |
 | 8.4 | **Canary promotion** on `jiekang/jchaos` with `limits.max-containers=1` and `limits.max-open-prs=1`, until one backport PR is merged end to end. Then raise the limits step by step |
-| 8.5 | Observe the first scheduled release (branch, CI, tag, report issue), then close the open items of [`plan.md`](plan.md) |
+| 8.5 | Observe the first scheduled release (branch, CI, tag, report issue), then close the remaining open items |
 
 Phases 7 and 8 need a real Bob key, and phase 8 needs the repository settings of
-[section 10.2](architecture/configuration-and-operations.md#102-deployment) and the repository content questions of
-[`plan.md`](plan.md) resolved. Phases 1 to 6 do not.
+[section 10.2](architecture/configuration-and-operations.md#102-deployment) and the repository content questions (the seed content of `master`, the CI gate checks) resolved. Phases 1 to 6 do not.
 
 ---
 
@@ -472,7 +469,7 @@ A phase is done only when **all** of these hold, and the orchestrator records th
 | Tables | Each table the phase owns has one test per row (triggers, dispatch rules, failure classes, reconciliation cases, command schema, event types) |
 | Conformance review | An `explore` reviewer read the phase's architecture sections and the merged code, and its findings are fixed or accepted in writing |
 | Security review | An `explore` reviewer checked: no secret in logs, events, fixtures, or command lines; ref allowlist and stage refusal covered by tests; dependency versions and scan result recorded (`jchaos/scripts/scan-deps.sh` ran and its result, tool version and database dates are recorded; the enforcer check pins versions; and unused dependencies such as the REST client are dropped until used); the daemon runs no git in an agent-writable directory; no listener |
-| Docs | Deviations are folded into the architecture documents (with operator approval) or reverted. [`plan.md`](plan.md) lists only what is still open |
+| Docs | Deviations are folded into the architecture documents (with operator approval) or reverted |
 | Earlier phases | The tests of earlier phases still pass |
 
 ---
@@ -498,12 +495,12 @@ Run by the operator with a real `BOB_API_KEY` and a real `GITHUB_API_KEY` (fine-
 7. Check the `events` table: `stage_blocked` is zero, and the GitHub audit shows no push, PR, ref, or tag created by the
    token.
 8. Check the daily report issue comment (posted for the previous UTC day, on that day's `[jchaos] Daily scan` issue, by the first pass after 00:00 UTC) and that no log contains either key.
-9. Check the open items of [`plan.md`](plan.md) that stage mode can settle (Bob error signatures, Bob caps, triage
+9. Check the open items that stage mode can settle (Bob error signatures, Bob caps, triage
     worktree cost, issue-creation rate limit) and update the architecture with the findings.
 
 Promotion to production is allowed only after all steps pass and the production-only prerequisites of
 [section 10.2](architecture/configuration-and-operations.md#102-deployment) are done (repository settings, content of
-`master`, CI gate checks from [`plan.md`](plan.md)).
+`master`, CI gate checks).
 
 ---
 
@@ -513,8 +510,8 @@ Promotion to production is allowed only after all steps pass and the production-
 |------|-------|----------------------|
 | `--userns=keep-id` or the read-only mirror mount does not work for worktrees | 2.1, 2.2, 2.7, 7.4 | Keep worktree provisioning behind `MirrorManager` so that **reference clones** ([9](architecture/workspaces-and-git.md)) replace worktrees without changing callers. The trust rules of [9.1](architecture/workspaces-and-git.md#91-trust-boundary-the-job-repository-belongs-to-the-agent) apply to either layout |
 | Real Bob error output differs from the fixtures | 2.4, 7.3 | Only `BobOutcomeClassifier` and its fixtures change. An unknown final event is classified as a workload failure, so it consumes an attempt and never loops silently |
-| GitHub starts no run for a release branch created at a known commit | 5.3, 8.2 | Per [`plan.md`](plan.md) section 3: the empty-commit fallback needs an architecture exception, so keep the CI lookup behind a `ReleaseCiLocator` and stop at the experiment result rather than guess |
-| Strict CI is too flaky or too costly | 4.4, 8.2, 8.3 | Restrict `JDK_SUBMIT_PLATFORMS` (configuration only) as already described in [`plan.md`](plan.md) |
+| GitHub starts no run for a release branch created at a known commit | 5.3, 8.2 | The empty-commit fallback needs an architecture exception, so keep the CI lookup behind a `ReleaseCiLocator` and stop at the experiment result rather than guess |
+| Strict CI is too flaky or too costly | 4.4, 8.2, 8.3 | Restrict `JDK_SUBMIT_PLATFORMS` (configuration only) as described in [section 8.3](architecture/pull-request-lifecycle.md#83-review-and-the-merge-gate) |
 | First scan creates hundreds of issues, and GitHub throttles | 3.1, 8.1 | Pacing is already 5 seconds. Add backoff on secondary limits in 3.1 and measure in 8.1 |
 | Triage worktrees (about 700 MB each) are too slow or large | 2.1, 7.4 | Provision worktrees through one method so that a sparse or shared checkout can be added later. Do not build it before it is measured |
 | Parallel agents conflict on shared files | all | Disjoint ownership, a worktree each, change requests for `pom.xml`, and the orchestrator as the only merger |

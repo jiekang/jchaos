@@ -2,8 +2,9 @@
 # ~/.config/jchaos/allowed-hosts.txt of the service user and keep it equal to `jchaos.proxy.allowed-hosts` in
 # jchaos.properties: the daemon never runs the proxy, it only probes the exact entries (`jchaosctl doctor`).
 # One entry per line: an exact host name, or `*.` followed by at least two labels (any host below that name, not the
-# name itself). Only port 443 is ever tunnelled. These are the defaults of section 10.1 of the architecture; which Bob
-# hosts `bob run` with an API key really needs is verified in a real run (plan.md, WP7.3).
+# name itself). Only port 443 is ever tunnelled. These are the defaults of section 10.1 of the architecture. Routing to
+# api.us-east.bob.ibm.com is verified with the real agent image; whether Bob's telemetry, MCP and update-check traffic
+# needs further hosts is not yet known.
 *.us-east.bob.ibm.com
 api.us-east.bob.ibm.com
 login.ibm.com

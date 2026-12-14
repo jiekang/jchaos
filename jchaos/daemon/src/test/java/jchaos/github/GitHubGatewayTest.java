@@ -762,6 +762,31 @@ class GitHubGatewayTest {
                 .isInstanceOf(GitHubUnavailableException.class);
     }
 
+    @Test
+    void unauthorizedThrowsGitHubAuthExceptionWithReasonAndNoRetry() {
+        DefaultGitHubGateway gw = gateway();
+
+        wireMock.stubFor(get(urlEqualTo("/user"))
+                .willReturn(aResponse().withStatus(401).withBody("{\"message\":\"Bad credentials\"}")));
+
+        assertThatThrownBy(gw::authenticatedLogin)
+                .isInstanceOf(GitHubAuthException.class)
+                .hasMessageContaining("HTTP 401: Bad credentials")
+                .hasMessageContaining("GET /user");
+        wireMock.verify(1, getRequestedFor(urlEqualTo("/user")));
+    }
+
+    @Test
+    void unauthorizedWithoutBodyStillThrowsGitHubAuthException() {
+        DefaultGitHubGateway gw = gateway();
+
+        wireMock.stubFor(get(urlEqualTo("/user")).willReturn(aResponse().withStatus(401)));
+
+        assertThatThrownBy(gw::authenticatedLogin)
+                .isInstanceOf(GitHubAuthException.class)
+                .hasMessageContaining("HTTP 401)");
+    }
+
     // ---- Stage Mode Refusal
 
     @Test

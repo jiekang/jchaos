@@ -102,6 +102,7 @@ public class DailyScheduler {
             mirrorManager.fetchUpstream();
         } catch (Exception e) {
             LOG.error("Failed to fetch upstream JDK mirror", e);
+            recordScanFailure();
             return;
         }
 
@@ -109,6 +110,7 @@ public class DailyScheduler {
         Optional<String> newTipOpt = mirrorManager.resolve(MirrorManager.UPSTREAM_MASTER);
         if (newTipOpt.isEmpty()) {
             LOG.error("Could not resolve upstream master tip: refs/remotes/upstream-jdk/master");
+            recordScanFailure();
             return;
         }
         String newTip = newTipOpt.get();
@@ -140,6 +142,7 @@ public class DailyScheduler {
                     String nowStr = Instant.now(clock).toString();
                     writer.putSyncState("last_scan_at", nowStr);
                     writer.putSyncState(SyncKeys.LAST_SCAN_OK, nowStr);
+                    writer.removeSyncState(SyncKeys.SCAN_FAILED_SINCE);
                 });
                 return;
             }
@@ -254,6 +257,7 @@ public class DailyScheduler {
             writer.putSyncState(SyncKeys.UPSTREAM_TIP, newTip);
             writer.putSyncState("last_scan_at", nowStr);
             writer.putSyncState(SyncKeys.LAST_SCAN_OK, nowStr);
+            writer.removeSyncState(SyncKeys.SCAN_FAILED_SINCE);
 
             writer.appendEvent(new NewEvent(
                     EventTypes.SCAN_COMPLETED,
@@ -274,5 +278,13 @@ public class DailyScheduler {
 
             return null;
         });
+    }
+
+    private void recordScanFailure() {
+        if (store.syncState(SyncKeys.SCAN_FAILED_SINCE).isEmpty()) {
+            store.run(Durability.NORMAL, writer -> {
+                writer.putSyncState(SyncKeys.SCAN_FAILED_SINCE, Instant.now(clock).toString());
+            });
+        }
     }
 }

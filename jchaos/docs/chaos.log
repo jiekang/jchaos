@@ -103,3 +103,11 @@ Start the egress proxy and test the real container. Give me instructions for any
 Update jchaos to have all folders under /workspace. Like workspace/jdk, workspace/job, etc. This is because Bob will start in /workspace and cannot access files outside of this directory.Make the changes to the implementation and the documentation
 
 Continue with validation. I updated the agent image to have everything under /workspace 
+
+Begin phase 8 of the implementation plan for jchaos. Use subtasks for each WP. Ask me questions or ask me to act when needed.
+
+In a subtask, update jchaosd to have a separate scheduled job that runs every 5 minutes, only if the daily scan fails, until the daily scan is complete successfully.
+
+Adjust transient error handling to write last_watch_ok at the end of a completed cycle. Improve logging of errors, including 401.
+
+Make @jchaos/PROGRESS.md more clean and concise with one section for the completed phases, and one for the incomplete phases. For completed phases, keep notes as concise as possible. Since they're complete, details are not as important.Consolidate all open questions into one table that notes which phase the question came from.

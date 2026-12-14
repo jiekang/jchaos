@@ -1,7 +1,6 @@
 # jchaos: Autonomous JDK 11 Maintenance Architecture
 
-> This document describes the **target** architecture only. Open implementation questions and unresolved decisions
-> are tracked in [`plan.md`](plan.md).
+> This document describes the **target** architecture only.
 
 ## 1. Executive Summary
 

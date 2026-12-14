@@ -177,6 +177,27 @@ class LedgerWatcherTest {
     }
 
     @Test
+    void testFailedCycleKeepsLastWatchOkStaleButRecordsHeartbeat() {
+        // The first cycle completes and records last_watch_ok at T0.
+        stubControlIssueNotFound();
+        stubIssuesNotModified();
+        stubPullsNotModified();
+        watcher.tick();
+        assertThat(store.syncState(SyncKeys.LAST_WATCH_OK)).contains(T0.toString());
+
+        // The second cycle is rejected with 401: last_watch_ok stays at T0, last_heartbeat_at moves on, tick() does not throw.
+        Instant later = T0.plusSeconds(60);
+        clock.set(later);
+        wireMock.resetAll();
+        wireMock.stubFor(get(urlPathMatching("/repos/jiekang/jchaos/issues.*"))
+                .willReturn(aResponse().withStatus(401).withBody("{\"message\":\"Bad credentials\"}")));
+        watcher.tick();
+
+        assertThat(store.syncState(SyncKeys.LAST_WATCH_OK)).contains(T0.toString());
+        assertThat(store.syncState("last_heartbeat_at")).contains(later.toString());
+    }
+
+    @Test
     void testSystemLabelRevertWhenHumanTampers() {
         store.run(Durability.NORMAL, writer -> {
             writer.insertCandidate(new NewCandidate(

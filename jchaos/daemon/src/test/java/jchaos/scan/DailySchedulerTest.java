@@ -287,4 +287,50 @@ class DailySchedulerTest {
         assertThat(lastScan3).isPresent();
         assertThat(Instant.parse(lastScan3.get())).isBefore(clock.instant()); // unchanged
     }
+
+    @Test
+    void testScanFailureSetsMarkerAndSuccessClearsIt() throws IOException {
+        Path upstreamBak = tmp.resolve("upstream-bak");
+        Files.move(upstream, upstreamBak);
+
+        try {
+            scheduler.scanNow();
+            assertThat(store.syncState(SyncKeys.SCAN_FAILED_SINCE)).isPresent();
+        } finally {
+            Files.move(upstreamBak, upstream);
+        }
+
+        // Running scanNow again with upstream restored succeeds (already up to date path)
+        scheduler.scanNow();
+        assertThat(store.syncState(SyncKeys.SCAN_FAILED_SINCE)).isEmpty();
+    }
+
+    @Test
+    void testScanResolveFailureSetsMarker() {
+        DailyScheduler resolvingScheduler = new DailyScheduler();
+        resolvingScheduler.config = config;
+        resolvingScheduler.store = store;
+        resolvingScheduler.clock = clock;
+        resolvingScheduler.mirrorManager = new GitMirrorManager(
+                home,
+                "master",
+                new GitMirrorManager.Remote(origin.toString(), GitCommand.Protocol.FILE),
+                new GitMirrorManager.Remote(upstream.toString(), GitCommand.Protocol.FILE),
+                Optional::empty,
+                new DefaultProcessRunner(clock),
+                new MirrorLock(),
+                clock) {
+            @Override
+            public Optional<String> resolve(String ref) {
+                return Optional.empty();
+            }
+        };
+
+        resolvingScheduler.scanNow();
+        assertThat(store.syncState(SyncKeys.SCAN_FAILED_SINCE)).isPresent();
+
+        // Successful scan clears it
+        scheduler.scanNow();
+        assertThat(store.syncState(SyncKeys.SCAN_FAILED_SINCE)).isEmpty();
+    }
 }

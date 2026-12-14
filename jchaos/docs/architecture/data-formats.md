@@ -125,7 +125,7 @@ Conventions the schema relies on:
 |-----|-------|
 | `boot_id` | Kernel boot ID at the last startup ([section 3.4.2](daemon-design.md#342-detecting-a-reboot)) |
 | `last_watch_ok` | Timestamp of the last successful watch cycle (heartbeat) |
-| `last_scan_ok`, `last_scan_started` | Timestamps of the daily scan |
+| `last_scan_ok`, `last_scan_started`, `scan_failed_since` | Timestamps of the daily scan and of the current daily scan failure |
 | `scan_since` | The fixed first-scan start date |
 | `upstream_tip` | SHA of `refs/remotes/upstream-jdk/master` at the last scan (the high-water mark, [section 6](daily-scan.md)) |
 | `issues_watermark`, `issues_etag`, `prs_etag` | Watcher watermark and conditional-request validators ([section 4.4](state-model.md#44-watch-cycle-every-60-s)) |

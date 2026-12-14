@@ -203,4 +203,4 @@ the scheduled version **before** the release branch is cut. The version is set b
    tree, creates a new release branch, and runs `jchaosctl release-verify <tag> <branch>` ([section 5.4](#54-release-and-tagging)).
 4. `jchaosctl doctor` checks that `make/autoconf/version-numbers` exists on `master`, that the version values parse,
    and that they are consistent with the first unreleased schedule entry. This is the one-time seed check for the
-   `master` content ([`plan.md`](../plan.md)).
+   `master` content.
