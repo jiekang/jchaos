@@ -790,14 +790,14 @@ JNI_ENTRY_CHECKED(jboolean,
     functionEnterExceptionAllowed(thr);
     IN_VM(
       /* This JNI function can be used to compare weak global references
-       * to NULL objects. If the handles are valid, but contain NULL,
-       * then don't attempt to validate the object.
+       * to NULL objects. Only the handles are validated. Resolving
+       * them would keep the referent alive.
        */
-      if (obj1 != NULL && jniCheck::validate_handle(thr, obj1) != NULL) {
-        jniCheck::validate_object(thr, obj1);
+      if (obj1 != NULL && JNIHandles::handle_type(thr, obj1) == JNIInvalidRefType) {
+        ReportJNIFatalError(thr, fatal_bad_ref_to_jni);
       }
-      if (obj2 != NULL && jniCheck::validate_handle(thr, obj2) != NULL) {
-        jniCheck::validate_object(thr, obj2);
+      if (obj2 != NULL && JNIHandles::handle_type(thr, obj2) == JNIInvalidRefType) {
+        ReportJNIFatalError(thr, fatal_bad_ref_to_jni);
       }
     )
     jboolean result = UNCHECKED()->IsSameObject(env,obj1,obj2);
