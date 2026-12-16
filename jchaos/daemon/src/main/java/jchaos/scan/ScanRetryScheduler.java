@@ -10,7 +10,8 @@ import jchaos.store.SyncKeys;
 import org.jboss.logging.Logger;
 
 /**
- * Retries a failed daily scan every 5 minutes until a scan completes successfully.
+ * Retries a failed daily scan every 5 minutes until a scan completes successfully, and catches up a scan that the
+ * cron missed (the last scan is more than 24 hours old while the daemon runs, for example after a host suspend).
  */
 @ApplicationScoped
 public class ScanRetryScheduler {
@@ -32,11 +33,13 @@ public class ScanRetryScheduler {
     }
 
     /**
-     * Retries the daily scan if the failure marker is present.
+     * Retries the daily scan if the failure marker is present, or runs it if the last scan is more than 24 hours old.
      */
     public void retryIfNeeded() {
         if (store.syncState(SyncKeys.SCAN_FAILED_SINCE).isPresent()) {
             LOG.info("Retrying failed daily scan...");
+            scheduler.scanNow();
+        } else if (scheduler.catchUpDue()) {
             scheduler.scanNow();
         }
     }

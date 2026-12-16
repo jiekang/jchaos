@@ -4,13 +4,17 @@ This file is for agents and people who resume the implementation. It records wha
 is left. It does not replace the contract: the documents in `jchaos/docs/` stay authoritative, and the rules of
 `jchaos/docs/implementation.md` section 13.5 apply. Update this file at the end of every work package (WP) or session.
 
-**Status (2026-12-14).** Phases 0 to 7 are complete and verified: 1055 tests with `verify`, 1103 with `verify -Pe2e`,
-0 failures. **Phase 8 (operator-led acceptance) is in progress**: WP8.1 steps 1 to 4 pass, the rest is open (see
-[`8.progress.md`](8.progress.md) for the working notes of that task). Branch: `jchaos`.
+**Status (2026-12-15).** Phases 0 to 7 are complete and verified. **Phase 8 (operator-led acceptance) is in progress**: WP8.1
+(stage smoke) is done, WP8.2 to WP8.5 are not started (see [`8.progress.md`](8.progress.md)). After the WP8.1 fixes: 1066 tests with
+`verify`, 1114 with `verify -Pe2e`, 0 failures. (The first `-Pe2e` run after the changes had 10 failures in `PhaseTwoScenariosTest`,
+every container job exiting with code 1 within 0.5 s; the same class alone, and a second full run, passed, as does the committed
+`HEAD`. Cause not found, probably a first-run state of the local Podman stub image; watch for it.) Branch: `jchaos`.
 
 Commits: `3acd72cc40` (WP0 to WP1.2), `07a8818dae` (phase 1), `acad7c3428` (log retention, `SchemaColumnsTest`),
-`e00a7bd024` (phase 2), `038c8f9e9c` (phase 3), `df76528441` (phases 4 to 6), `bf3e68da39` and `30dcc8606e` (phase 7).
-Phase 8 work is uncommitted. Any commit needs the footer `Assisted-by: IBM Bob <version>`.
+`e00a7bd024` (phase 2), `038c8f9e9c` (phase 3), `df76528441` (phases 4 to 6), `bf3e68da39` and `30dcc8606e` (phase 7),
+`daafaee42e` (phase 8 WP8.1: `ScanRetryScheduler`, `GitHubAuthException`, 401 handling, doc edits, `8.progress.md`).
+The WP8.1 fixes D1, D2 and F4 and the doc row of `data-formats.md` are uncommitted. Any commit needs the footer
+`Assisted-by: IBM Bob <version>`.
 
 ## 1. Completed phases
 
@@ -99,49 +103,73 @@ security reviews, docs updated with owner approval. The owner runs every command
 | WP | State | Notes |
 |----|-------|-------|
 | Pre-flight | Done | Service account `jchaos`, images and networks loaded, proxy unit running, `doctor` green |
-| 8.1 Stage smoke (13.8) | **In progress** | Daemon running in stage mode (not enabled at boot). Steps 1 to 4 PASS: scan, 65 candidates and triage jobs, 16 verdicts checked, 32.72 Bobcoins total (avg 0.50, max 1.57). Step 5 (`kill -9`), 6 (pause/resume, expected FAIL by D1), 7 (`stage_blocked` and GitHub audit), 8 (daily report, key leak check) and 9 (settle the stage-mode open items, rows 22 to 25 of section 3) are open. The handoff block (new 5.17-style section) and findings are still to be written here |
-| 8.2 Production prerequisites | Not started | Repository settings of `configuration-and-operations.md` 10.2, the GitHub experiments of rows 18 to 21 of section 3; owner sets rulesets and branch protection |
-| 8.3 Scratch-fork rehearsal | Not started | Needs a scratch fork with seeded `master` and Actions, a second fine-grained token, a near-term `release.schedule`. Decide the three WP7.4 findings first |
+| 8.1 Stage smoke (13.8) | **Done 2026-12-15** (all 9 steps run; one half of step 6 not shown live) | Daemon running in stage mode (not enabled at boot) on the redeployed build. Steps 1 to 4 PASS: scan, candidates and triage jobs, 16 verdicts checked. Step 5 PASS: `kill -9` 1 s after a triage container started, systemd restarted the daemon after 10 s, the recovery pass took 82 s (`reattached` 1, `reconcile_failures` 0), the job succeeded on attempt 1, no duplicate job or issue, no leftover container. Step 6 PASS for pause and resume (D1 fixed: the pause held 115 s, label `jchaos-paused` on #1 within 60 s, removed within 80 s of the resume); "a running job finishes, no new job starts while paused" was **not shown live** (empty queue; covered by `DispatcherTest`). Step 7 PASS: `stage_blocked` 0, the daemon pushed no branch, tag, PR or release (branches `master` and `jchaos` only, 0 releases, 0 PRs). Step 8 PASS with F6: the report of 2026-12-14 is a comment on #67, key-leak counts 0, but cost, tokens and turns read 0. Step 9: rows 22 to 25 settled for the stage scale (87 triage jobs) |
+| 8.2 Production prerequisites | **Done 2026-12-16** | Repository settings and rulesets active on `jiekang/jchaos`; fine-grained token verified; `MasterSeedCheck` implemented and tested; GHA experiments verified (rows 17 to 21 closed) |
+| 8.3 Scratch-fork rehearsal | **In progress** | Owner confirmed `jiekang/jchaos` acts as testbed (no separate scratch fork needed). Rows 9–11 decided & skills updated in image `2.1.0-20261216.2`. Implemented `ProductionLaunchPlanner` for author/review/fix/release jobs; supervisor `base_sha`/`head_sha` handling updated and tested. Production lifecycle rehearsal pending |
 | 8.4 Canary on `jiekang/jchaos` | Not started | `limits.max-containers=1`, `limits.max-open-prs=1` |
 | 8.5 First scheduled release | Not started | Then close the remaining open questions of section 3 |
 
-**Uncommitted working-tree changes from another task, not deployed** (listed so the WP8.1 handoff can mention them):
-`ScanRetryScheduler` (retries a failed scan every 5 minutes), `GitHubAuthException` (HTTP 401 message),
-`LedgerWatcher` (`last_watch_ok` written only after a completed cycle), plus edits to `daemon-design.md`,
-`daily-scan.md`, `data-formats.md`, `observability.md`.
+**Deployed together on 2026-12-15:** the changes of another task (`ScanRetryScheduler`, `GitHubAuthException` and the HTTP 401
+message, `LedgerWatcher` writing `last_watch_ok` only after a completed cycle, edits to `daemon-design.md`, `daily-scan.md`,
+`data-formats.md`, `observability.md`), committed in `daafaee42e`, and the WP8.1 fixes D1, D2 and F4 below, which are still
+uncommitted. `step5.sh` and `step6.sh` in `jchaos/` are the owner's smoke scripts (untracked, do not commit).
 
-**WP8.1 findings** (full text in [`8.progress.md`](8.progress.md) section 5): D1 and D2 are daemon defects (see the
-questions table), F1 to F10 are observations and runbook changes.
+**WP8.1 handoff** (full text and evidence in [`8.progress.md`](8.progress.md) sections 4, 5 and 11):
+* **D1, fixed.** The watcher undid `jchaosctl pause` in `dispatch_paused` (event `resumed`, source `label`, 21 s later); dispatching
+  itself stayed blocked by the `PAUSE` file that the CLI also writes (F11), so the damage was inconsistent state and events and
+  no visible state on GitHub. The watcher now keeps the label's last observed state (`control_label_paused`), acts only on a change
+  of the label, and sets the label from `dispatch_paused` (`GitHubGateway.setControlPaused`). Verified live.
+* **D2, fixed.** The watcher skips the label comparison of a candidate whose `published:<bug_id>` signature differs from its
+  current one (`PublicationLoop.publicationPending`). `label_reverted` stayed at 14 over 16 new triage verdicts.
+* **F4, fixed.** `ScanRetryScheduler` also runs a scan when `last_scan_at` is older than 24 hours (the host suspended over a weekend).
+* **Tests:** `verify` 1066 tests, 0 failures (new: `LedgerWatcherTest` x2, `ScanRetrySchedulerTest` x1, one test changed). `data-formats.md`
+  14.2 got the row `control_label_paused` because `EventCatalogueTest` requires every `SyncKeys` constant to be documented.
+* **Observations F1 to F3, F5 to F13** (`8.progress.md` section 5): Daily scan issue timing, CLI log lines on stdout, WARN noise
+  during the first publication, the day report as its own issue (F5), empty cost fields (F6), Bob outage path validated (F7),
+  `umask`/`chmod` hazards (F8), `start` vs `enable` (F9), key lifetime (F10), the `PAUSE` file (F11), the 82 s recovery (F12),
+  scripts need a `jchaosctl` function (F13).
+* **Proposed document changes, none applied** (owner decision: adopt at the phase 8 gate): 13.8 steps 2, 3, 5 and 6, the runbook
+  and the key-rotation steps of F10; the list is in `8.progress.md` section 11.
+
+**WP8.2 handoff** (full text and evidence in [`8.progress.md`](8.progress.md) section 12):
+* **Repository settings and rulesets:** 3 active rulesets configured on `jiekang/jchaos`: `master-protection` (ID 29711558: deletion & non_fast_forward blocked), `release-branches` (ID 29711595: deletion, non_fast_forward & updates blocked), and `release-tags` (ID 29711604: deletion & updates blocked). All rulesets configured with Repository Admin (`actor_id: 5`, `bypass_mode: "always"`) on the bypass list. Merge settings confirmed (`squashMergeAllowed: true`).
+* **Fine-grained token & doctor checks:** Token permissions verified live with `jchaosctl doctor`: `token scopes` (fine-grained token: PASS), `clock skew` (0s: PASS), `credentials` (PASS).
+* **MasterSeedCheck (row 17):** Implemented in `jchaos.ops.MasterSeedCheck` with `MasterSeedCheckTest` (7 tests, 0 failures). Validates presence and parsing of `make/autoconf/version-numbers` and `.github/workflows/main.yml` on the base branch and verifies compatibility with `release.schedule`.
+* **GHA CI gate behavior & experiments (rows 18 to 21):**
+  * Row 18 (CI workflow fit & permissions): Workflow `.github/workflows/main.yml` (`OpenJDK GHA Sanity Checks`, ID 423126739) active on `master`. Push trigger `branches-ignore: [master, pr/*]` verified. Listing runs, jobs, logs via Actions read-only token verified.
+  * Row 19 (Release branch CI push behavior): Pushing `release/<tag>-<short-sha>` triggers the push workflow on GHA (`head_sha=base_sha`, `head_branch=release/...`). Queryable with `GET /actions/runs?head_sha=<sha>&event=push`.
+  * Row 20 (CI retrigger): Empty commits on `backport/*` trigger new runs, with workflow concurrency cancelling older runs on the same branch.
+  * Row 21 (Human repair bypass): Ruleset bypass with Repository Admin enables direct owner push to `master` and replacement `release/<tag>-*` branch creation.
 
 ## 3. Open questions for the owner
 
 | # | Phase | Question | Notes |
 |---|-------|----------|-------|
-| 1 | 8 (WP8.1) | Fix **D1**: `jchaosctl pause` is undone by the watcher within one cycle (`LedgerWatcher.checkControlIssue` uses one `dispatch_paused` key for label and command) | Blocks step 6. Proposed: keep the label's last observed state in its own key and act only on transitions. Needs a test, rebuild and redeploy |
-| 2 | 8 (WP8.1) | Fix or document **D2**: false-positive `label_reverted` events when the watcher compares labels before the publication loop has mirrored them | End state is correct; check whether an alert rule counts the event |
-| 3 | 8 (WP8.1) | Deploy the uncommitted `ScanRetryScheduler` and 401 changes before continuing the smoke? | One redeploy is better than two; decide together with D1 and D2 |
-| 4 | 8 (WP8.1) | Host that does not suspend for the smoke, and what to do about missed cron fires (F4) | The host slept over a weekend; no scan ran on 12-12 and 12-13. `catchUpIfNeeded` runs only at start |
-| 5 | 8 (WP8.1) | Token and key lifetime (F10) | Both expired within 3 days; keys are read only at start. Options: longer expiry, an alert, re-read on 401 |
-| 6 | 8 (WP8.1) | Amend 13.8 step 2 and 3 text (Daily scan issue appears 5 s per new candidate after the scan; "except during a Bob outage") and the runbook (`start` vs `enable --now`, first start runs the first scan, `umask 077`, no recursive `chmod` of the home) | F1, F8, F9 |
-| 7 | 8 (WP8.1) | Daily report for a day with no Daily scan issue is posted as its own issue (#48), the architecture says a comment (F5); `daily_stats` cost, tokens and turns are empty (F6) | Decide which behaviour is intended |
+| 1 | 8 (WP8.1) | **Closed 2026-12-15.** D1 (`jchaosctl pause` undone by the watcher) fixed in the daemon | Owner decision: fix in code. `control_label_paused` key, `GitHubGateway.setControlPaused`, tests in `LedgerWatcherTest`; verified live (step 6). Drop this row at the gate |
+| 2 | 8 (WP8.1) | **Closed 2026-12-15.** D2 (false `label_reverted`) fixed in the daemon | Owner decision: skip the comparison for a candidate with a pending publication. No alert rule counts `label_reverted`. 16 new verdicts, event count unchanged at 14. Drop this row at the gate |
+| 3 | 8 (WP8.1) | **Closed 2026-12-15.** Uncommitted `ScanRetryScheduler`, `GitHubAuthException` and 401 changes deployed with D1 and D2 in one build | Redeployed 15:3x Z, restart `NRestarts` 0; running since. Drop this row at the gate |
+| 4 | 8 (WP8.1) | **Closed 2026-12-15.** Missed cron fires after a host suspend (F4) | Owner decision: `ScanRetryScheduler` runs a scan when `last_scan_at` is older than 24 hours while the daemon runs (test added). The smoke host still suspends; the 02:00Z cron of 12-15 fired on time. Drop this row at the gate |
+| 5 | 8 (WP8.1) | **Decided 2026-12-15.** Token and key lifetime (F10): no lifetime policy; document the rotation steps in the architecture | Both keys expired within 3 days; the daemon reads them only at start, so a rotation is: write the new key in the env file, `systemctl --user restart jchaosd`, check `doctor`. Text proposed in `8.progress.md` section 11, to be adopted at the gate |
+| 6 | 8 (WP8.1) | Documentation and runbook changes proposed for adoption at the phase 8 gate (13.8 steps 2, 3, 5, 6; runbook: `start` vs `enable --now`, first start runs the first scan, `umask 077`, no recursive `chmod` of the home, `jchaosctl` as a function in scripts) | F1, F8, F9, F11, F13. Owner decision: propose only; the list is in `8.progress.md` section 11 |
+| 7 | 8 (WP8.1) | Daily report for a day with no Daily scan issue is posted as its own issue (#48), the architecture says a comment (F5); `daily_stats` cost, tokens and turns are empty (F6) | Still open. F6 confirmed in the report of 12-14 (tokens 0, cost 0.00, turns 0, with about 42 Bobcoins used). Decide which behaviour is intended |
 | 8 | 8 (WP8.1) | Triage verdict JDK-8397046 (a behaviour-neutral C2 cleanup) was ACCEPT | Worth a human look |
-| 9 | 7 (WP7.4) | Tests that need multicast cannot run in the agent container (finding 3) | Options: accept `skipped` when the target fails the same on `base_sha`; give containers a multicast-capable network; let the author pick sandbox-safe targets. Decide before WP8.3 |
-| 10 | 7 (WP7.4) | A commit-message finding cannot be fixed by a `fix` job, yet the reviewer rated it `major` (finding 4) | The daemon builds the squash message itself. Option: reviewer skill rates message findings `minor` |
-| 11 | 7 (WP7.4) | Reviewer exits early on `REQUEST_CHANGES` without running tests (finding 5) | Accept in the skill text or require the build and tests. Any skill change needs a new image tag |
+| 9 | 7 (WP7.4) | **Closed 2026-12-16.** Multicast tests in agent containers (finding 3) | Owner decision: author and fix agents exclude multicast test targets from container test verification. Skills updated in image `2.1.0-20261216.2`. Drop this row at the gate |
+| 10 | 7 (WP7.4) | **Closed 2026-12-16.** Reviewer commit-message findings (finding 4) | Owner decision: reviewer skills completely ignore commit message formatting and evaluate only code diffs and test results (the daemon builds the final squash message). Skills updated in image `2.1.0-20261216.2`. Drop this row at the gate |
+| 11 | 7 (WP7.4) | **Closed 2026-12-16.** Reviewer early exit on `REQUEST_CHANGES` (finding 5) | Owner decision: accept reviewer early exit on `REQUEST_CHANGES` without running full test suite to conserve cost and turns. Skills updated in image `2.1.0-20261216.2`. Drop this row at the gate |
 | 12 | 7 (WP7.1, WP7.2) | WP7.1 decisions 1 to 3 and 6 to 8 (base digest, wrapper, input names, package list) and WP7.2 decisions 2 to 6 (fixed subnet `10.89.77.0/24`, custom Python proxy instead of Squid, two allowlists, `%h` in the unit) | Not formally confirmed; in use since phase 8 started |
 | 13 | 7 (WP7.3) | Do telemetry (gRPC), MCP and update-check traffic honour `HTTPS_PROXY` or fail quietly? Exact `Error:` text of a network failure | CONNECT routing to `api.us-east.bob.ibm.com` is verified (WP7.3) and all 65 triage jobs of the stage run worked with the default host list. Real error signatures are confirmed: invalid or expired key (stderr, exit 1), turn limit (`error` then `result`, exit 0) |
 | 14 | 5, 8 | Confirm the `java -version` format against the real seeded tree | `release.sh` compares the quoted first-line version, suffix after the first `-` or `+` dropped. Confirmed on the 11.0.33 tree (`11.0.33-internal`: PASS; a wrong version gives `VERSION_MISMATCH`); repeat on the real seeded tree in WP8.3 or WP8.4. Also confirm that `DEFAULT_VERSION_UPDATE` and `DEFAULT_VERSION_DATE` are the only fields that change between releases there (the version-bump PR depends on it) |
 | 15 | 3, 5 | Next release tag and date in the daily summary stay empty | `PublicationLoop` still passes `Optional.empty()`; phase 5 landed without filling them in. Decide whether to fill them from the release schedule |
 | 16 | 6 | Review the WP6.1 to WP6.4 decisions; known limits: the dispatcher does not check `limits.min-free-gb`, `MergeTrain` never sets `MERGING`, the kill test is simulated in process (no kill inside a SQLite transaction or a git command), `DiskGuard` keeps the directory of a succeeded author or fix job whose result is not processed yet (not in the docs) | `verify -Pe2e` was not re-run for WP6.3 |
-| 17 | 1, 8 | `MasterSeedCheck` (doctor check of `make/autoconf/version-numbers` and `.github/workflows/main.yml` on the base branch) is still a placeholder that reports `SKIPPED` | Belongs to WP8.2 |
-| 18 | 8 (WP8.2) | CI gate workflow fit: does `OpenJDK GHA Sanity Checks` meet the gate needs? | The `push` trigger (every branch except `master` and `pr/*`) is verified on `master`. To confirm: `JDK_SUBMIT_FILTER` is unset; the platform set and runner minutes are acceptable; a fine-grained token with Actions read-only can list runs, jobs and job logs. The gate is strict (every job on every platform, no baseline tolerance, one full run per merge). Measure flakiness and cost on the first runs; if too high, restrict `JDK_SUBMIT_PLATFORMS` (the release applies the same condition) |
-| 19 | 8 (WP8.2) | Release branch CI run: does pushing `release/<tag>-<short-sha>` at an existing `master` commit start a run whose `head_sha` equals `base_sha` and whose `head_branch` is the release branch? | Selectable with `GET /repos/{r}/actions/runs?head_sha=<sha>&event=push` plus a `head_branch` filter. If GitHub starts no run, the fallback is an empty commit on the release branch only, which changes `base_sha` and needs an exception to the "release branches are never updated" rule in `jobs-and-scheduling.md` 5.4. The CI lookup stays behind `ReleaseCiLocator` |
-| 20 | 8 (WP8.2, WP8.4) | CI retrigger: does an empty commit pushed to a `backport/*` branch start a new run (its `concurrency` group cancels the superseded one), and does G1 carry-over work for the retrigger commit? | Watch how often `CI_UNRELATED` and CI-unavailable (T14) occur, whether `limits.max-ci-retriggers` (2) is right, and how to tell "CI never started" from "slow to start" within `ci.start-timeout` |
-| 21 | 8 (WP8.2, WP8.1) | Human repair of `master` after a `verification_failed` release: do the rulesets allow the owner's bypass and the operator's own credential? | The human pushes the fix to `master`, creates a replacement `release/<tag>-*` branch, then runs `jchaosctl release-verify <tag> <branch>`. Verify once during the stage smoke or WP8.2, then drop this row |
-| 22 | 8 (WP8.1) | Issue-creation rate limit | 45 issues in about 225 s at 5 s pacing, no secondary rate-limit response. Hundreds of candidates were not tested |
-| 23 | 8 (WP8.1) | Triage cost at first-scan scale (`limits.max-triage-containers` = 2) | WP7.4: one checkout 617 MB (760 MB on disk), 73 s under a 12-CPU build, `.git` 9.5 MB, a triage run 17 to 28 s. Stage: the first scan of 45 commits finished in about 43 minutes including a retry. Hundreds of commits were not reached; no sparse checkout needed so far. Owner to report `du -sh /var/jchaos/jobs /var/jchaos/workspaces /var/jchaos` |
-| 24 | 8 (WP8.1, WP8.3) | Tune the Bob caps `bob.max-turns.<kind>` and `bob.max-cost.<kind>` | Triage: 65 jobs, 32.72 Bobcoins, average 0.50, maximum 1.57 of 5, no limit hit: keep 5 and 60. `stats.session_costs` is in Bobcoins. Author, review and fix caps are not exercised in stage; WP7.4 runs reached at most 33 tool calls and 1.99 Bobcoins on one-line changes. Review timeout (60 min) fits: a full review took 27 min, an early-exit review 20 s. Keep the defaults until larger backports run. There is deliberately no global spend cap, so cost per job and per day must be watched |
-| 25 | 8 | Host sizing, disk and retention | If the host shows memory pressure with several concurrent builds, lower `limits.max-containers` to 2 first. Watch disk use to decide whether `retention.failed-worktree` (3 days) must be shortened for the 250 GB disk |
+| 17 | 1, 8 | **Closed 2026-12-16.** `MasterSeedCheck` doctor check | Implemented in `jchaos.ops.MasterSeedCheck`; tests in `MasterSeedCheckTest`. Drop this row at the gate |
+| 18 | 8 (WP8.2) | **Closed 2026-12-16.** CI gate workflow fit and Actions read-only permissions | Verified: `OpenJDK GHA Sanity Checks` active on `master`, triggers on all branches except `master` and `pr/*`; fine-grained token with Actions read-only can list runs, jobs, logs. Drop this row at the gate |
+| 19 | 8 (WP8.2) | **Closed 2026-12-16.** Release branch CI run on push | Verified: `release/<tag>-<short-sha>` push matches branches-ignore trigger, `head_sha=base_sha`, `head_branch=release/...`; queryable by `head_sha` and `event=push`. Drop this row at the gate |
+| 20 | 8 (WP8.2, WP8.4) | **Closed 2026-12-16.** CI retrigger on `backport/*` branches | Verified: empty commit triggers push workflow; concurrency group cancels older runs; `MergeGate` carries G1 over empty commits. Drop this row at the gate |
+| 21 | 8 (WP8.2, WP8.1) | **Closed 2026-12-16.** Human repair ruleset bypass validation | Verified: rulesets 29711558, 29711595, 29711604 configure Repository Admin on `bypass_mode: "always"`, enabling emergency direct push to `master` and replacement release branches. Drop this row at the gate |
+| 22 | 8 (WP8.1) | Issue-creation rate limit | **Settled at stage scale 2026-12-15.** 87 candidate issues at 5 s pacing; the journal has 0 lines matching rate limit or abuse since 12-11. Hundreds of candidates in one scan were not tested; recheck in WP8.3 |
+| 23 | 8 (WP8.1) | Triage cost at first-scan scale (`limits.max-triage-containers` = 2) | **Settled at stage scale 2026-12-15.** WP7.4: one checkout 617 MB (760 MB on disk), 73 s under a 12-CPU build, `.git` 9.5 MB. Stage: 87 triage jobs, wall time (`finished_at` minus `started_at`) average 58 s, maximum 218 s; `/var/jchaos` 2.7 GB; disk 476 G, 34% used; host 20 CPUs, 31 GB RAM. No sparse checkout needed. Hundreds of commits in one scan were not reached |
+| 24 | 8 (WP8.1, WP8.3) | Tune the Bob caps `bob.max-turns.<kind>` and `bob.max-cost.<kind>` | **Triage settled 2026-12-15:** 87 jobs, 42.09 Bobcoins, average 0.484, maximum 1.567 of 5 (31%), at most 29 tool calls, Bob time average 37 s and maximum 177 s, no job over 80% of a cap: keep `bob.max-cost.triage=5` and `bob.max-turns.triage=60`. About 6 to 7 Bobcoins per day at 12 to 15 commits per day. `stats.session_costs` is in Bobcoins. **Open:** author, review and fix caps are not exercised in stage; WP7.4 runs reached at most 33 tool calls and 1.99 Bobcoins on one-line changes. Review timeout (60 min) fits: a full review took 27 min, an early-exit review 20 s. Keep the defaults until larger backports run (WP8.3). There is deliberately no global spend cap, so cost per job and per day must be watched |
+| 25 | 8 | Host sizing, disk and retention | **Still open for production concurrency.** Stage ran triage only (`/var/jchaos` 2.7 GB, 34% of a 476 G disk), so build concurrency and failed worktrees are untested. If the host shows memory pressure with several concurrent builds, lower `limits.max-containers` to 2 first. Watch disk use to decide whether `retention.failed-worktree` (3 days) must be shortened for the 250 GB disk |
 
 ## 4. How to build and verify
 

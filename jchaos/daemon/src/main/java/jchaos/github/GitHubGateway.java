@@ -117,6 +117,12 @@ public interface GitHubGateway {
      */
     void setIssueLabels(OpContext ctx, int number, Set<String> labels);
 
+    /**
+     * Adds or removes the {@link Labels#JCHAOS_PAUSED} label on the control issue so that it shows the dispatch state.
+     * Every other label of the issue stays as it is. Does nothing if the label is there (or absent) already.
+     */
+    void setControlPaused(OpContext ctx, int number, boolean paused);
+
     /** Creates the label if it is missing ({@code POST /labels}, "already exists" is success). */
     Created<String> ensureLabel(OpContext ctx, String name);
 

@@ -702,6 +702,81 @@ class ContainerSupervisorTest {
         assertThat(job(id).failureReason()).contains("INVALID_RESULT");
     }
 
+    // ---- review and fix keep the base the planner chose
+
+    private LaunchRequest reviewRequest(String id, String baseSha) {
+        JobInput input = JobInput.of(id, JobKind.REVIEW, BUG, job(id).attempt(), 2, 45, upstreamSha)
+                .withBranch(BRANCH, baseSha)
+                .withPr(originSha, 12)
+                .withTestTargets(List.of("a.java"));
+        return LaunchRequest.agent(input, new WorktreeBase.Detached(originSha));
+    }
+
+    private static String reviewResult(String headSha) {
+        String head = headSha == null ? "" : "\"head_sha\":\"" + headSha + "\",";
+        return """
+                {"schema":"jchaos.result.v1","kind":"review","bug_id":"%s","outcome":"APPROVE",%s
+                 "summary":"Looks right.","findings":[],"tests":{"status":"pass","targets":["a.java"]}}"""
+                .formatted(BUG, head);
+    }
+
+    @Test
+    void aReviewKeepsTheBaseTheDaemonPlannedAndRecordsItsHead() throws IOException {
+        String planned = "e".repeat(40);
+        String review = newJob(JobKind.REVIEW);
+        supervisor.launch(reviewRequest(review, planned));
+
+        assertThat(Files.readString(jobDir(review).resolve("job.json")))
+                .contains("\"base_sha\":\"" + planned + "\"")
+                .contains("\"head_sha\":\"" + originSha + "\"");
+        String detail = lastEvent(review, EventTypes.JOB_STARTED).detailJson().orElseThrow();
+        assertThat(detail).contains("\"base_sha\":\"" + planned + "\"").contains("\"head_sha\":\"" + originSha + "\"");
+    }
+
+    @Test
+    void aReviewResultGetsTheHeadTheDaemonStartedItAt() throws IOException {
+        podman.script = (spec, workspace, jobDir) -> {
+            Files.writeString(jobDir.resolve("result.json"), reviewResult(null));
+            return Exit.exited(0);
+        };
+        String id = newJob(JobKind.REVIEW);
+        supervisor.launch(reviewRequest(id, originSha));
+
+        tick();
+
+        assertThat(job(id).state()).isEqualTo(JobState.SUCCEEDED);
+        assertThat(JobContract.parseResult(job(id).resultJson().orElseThrow()).headSha()).contains(originSha);
+    }
+
+    @Test
+    void aReviewResultThatNamesTheStartHeadIsKeptAsItIs() throws IOException {
+        podman.script = (spec, workspace, jobDir) -> {
+            Files.writeString(jobDir.resolve("result.json"), reviewResult(originSha));
+            return Exit.exited(0);
+        };
+        String id = newJob(JobKind.REVIEW);
+        supervisor.launch(reviewRequest(id, originSha));
+
+        tick();
+
+        assertThat(job(id).state()).isEqualTo(JobState.SUCCEEDED);
+        assertThat(JobContract.parseResult(job(id).resultJson().orElseThrow()).headSha()).contains(originSha);
+    }
+
+    @Test
+    void aReviewResultThatNamesAnotherHeadIsInvalid() throws IOException {
+        podman.script = (spec, workspace, jobDir) -> {
+            Files.writeString(jobDir.resolve("result.json"), reviewResult("d".repeat(40)));
+            return Exit.exited(0);
+        };
+        String id = newJob(JobKind.REVIEW);
+        supervisor.launch(reviewRequest(id, originSha));
+
+        tick();
+
+        assertThat(job(id).failureReason()).contains("INVALID_RESULT");
+    }
+
     // ---- the daemon's own evidence files
 
     @Test

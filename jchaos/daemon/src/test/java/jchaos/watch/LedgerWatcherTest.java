@@ -282,6 +282,77 @@ class LedgerWatcherTest {
     }
 
     @Test
+    void testCommandPauseIsKeptAndShownOnTheControlIssue() {
+        stubIssuesNotModified();
+        stubPullsNotModified();
+        stubControlIssue(123, false);
+        wireMock.stubFor(put(urlEqualTo("/repos/jiekang/jchaos/issues/123/labels"))
+                .willReturn(aResponse().withStatus(200).withBody("[]")));
+
+        // The operator command `pause` sets dispatch_paused, the control issue has no label.
+        store.run(Durability.NORMAL, writer -> writer.putSyncState(SyncKeys.DISPATCH_PAUSED, "true"));
+        watcher.tick();
+
+        assertThat(store.syncState(SyncKeys.DISPATCH_PAUSED)).contains("true");
+        assertThat(store.eventsByType(EventTypes.RESUMED, 0, 10)).isEmpty();
+        assertThat(store.syncState(SyncKeys.CONTROL_LABEL_PAUSED)).contains("true");
+        wireMock.verify(1, putRequestedFor(urlEqualTo("/repos/jiekang/jchaos/issues/123/labels"))
+                .withRequestBody(matchingJsonPath("$.labels", containing("jchaos-paused"))));
+
+        // The label is there now: nothing changes, no label event, no further call.
+        stubControlIssue(123, true);
+        watcher.tick();
+
+        assertThat(store.syncState(SyncKeys.DISPATCH_PAUSED)).contains("true");
+        assertThat(store.eventsByType(EventTypes.PAUSED, 0, 10)).isEmpty();
+        assertThat(store.eventsByType(EventTypes.RESUMED, 0, 10)).isEmpty();
+        wireMock.verify(1, putRequestedFor(urlEqualTo("/repos/jiekang/jchaos/issues/123/labels")));
+
+        // The operator command `resume` removes the label again.
+        store.run(Durability.NORMAL, writer -> writer.putSyncState(SyncKeys.DISPATCH_PAUSED, "false"));
+        watcher.tick();
+
+        assertThat(store.syncState(SyncKeys.DISPATCH_PAUSED)).contains("false");
+        assertThat(store.syncState(SyncKeys.CONTROL_LABEL_PAUSED)).contains("false");
+        assertThat(store.eventsByType(EventTypes.RESUMED, 0, 10)).isEmpty();
+        wireMock.verify(2, putRequestedFor(urlEqualTo("/repos/jiekang/jchaos/issues/123/labels")));
+    }
+
+    @Test
+    void testNoLabelRevertWhileThePublicationLoopHasAChangeToPublish() {
+        store.run(Durability.NORMAL, writer -> {
+            writer.insertCandidate(new NewCandidate(
+                    "JDK-1234567",
+                    "A cool fix",
+                    "0123456789abcdef0123456789abcdef01234567"
+            ));
+            writer.updateCandidate("JDK-1234567", Optional.empty(), jchaos.store.CandidatePatch.create().setIssueNumber(10));
+            // the loop published an earlier state of the candidate
+            writer.putSyncState(SyncKeys.published("JDK-1234567"), "digest-of-the-earlier-state");
+        });
+
+        stubControlIssueNotFound();
+        stubPullsNotModified();
+        stubIssues("""
+                [
+                  {
+                    "number": 10,
+                    "title": "[backport] JDK-1234567: A cool fix",
+                    "body": "desc",
+                    "state": "open",
+                    "labels": [{"name": "backport"}],
+                    "updated_at": "2026-12-02T10:00:00Z"
+                  }
+                ]
+                """);
+
+        watcher.tick();
+
+        wireMock.verify(0, putRequestedFor(urlEqualTo("/repos/jiekang/jchaos/issues/10/labels")));
+        assertThat(store.eventsByType(EventTypes.LABEL_REVERTED, 0, 10)).isEmpty();
+    }
+
+    @Test
     void testCandidateTriageCompletionProcessingAccept() {
         // Seed candidate in discovered status
         store.run(Durability.NORMAL, writer -> {

@@ -272,6 +272,20 @@ public class RecordingGitHubGateway implements GitHubGateway {
     }
 
     @Override
+    public void setControlPaused(OpContext ctx, int number, boolean paused) {
+        IssueSnapshot current = issues.get(number);
+        if (current != null) {
+            Set<String> labels = new java.util.LinkedHashSet<>(current.labels());
+            if (paused) {
+                labels.add(Labels.JCHAOS_PAUSED);
+            } else {
+                labels.remove(Labels.JCHAOS_PAUSED);
+            }
+            issues.put(number, new IssueSnapshot(number, current.title(), current.body(), current.open(), labels, Instant.now()));
+        }
+    }
+
+    @Override
     public Created<String> ensureLabel(OpContext ctx, String name) {
         boolean added = repositoryLabels.add(name);
         return new Created<>(name, added);

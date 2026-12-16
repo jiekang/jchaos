@@ -1,113 +1,263 @@
 ## History of prompts to IBM Bob
 
+---
+
 Review the chaos plan @chaos/plan.md  and work with me to create an architecture document and implementation plan
+
+---
 
 Write the formal documents in the repository in chaos folder. For Agent execution we will have an IBM Bob API key, and spawn an IBM Bob CLI in Docker container that uses the key and works through prompt and skills/workflows
 
+---
+
 Work through all phases of the chaos implementation plan. Start and/or orchestrate new tasks as necessary. When executing any commands (not writing code to files), give an explanation of what the command is needed for.
+
+---
 
 Update the chaos architecture to be manually run as processes on a machine instead of as GitHub actions.
 
+---
+
 Update the chaos architecture to use a supplied GitHub API Key to perform real PRs, issues, commits, merges, etc. to github.com/jiekang/jchaos repository
+
+---
 
 Update the chaos architecture, do not make implementation changes, that will be a second step. Update the architecture to be a long-running process on Linux x64 machine that will orchestrate JDK11 maintenance. It will spawn Docker containers to run agent tasks. It will generate the list of issues to consider for backporting daily. It will monitor a ledger every minute for changes in order to spawn agents to implement the backport and produce the PR, review opened backport PRs, or fix existing PRs.
 
+---
+
 Ask me questions to address the questions in section 15
+
+---
 
 Update chaos architecture.md to only have the architecture. Put any decisions/contexts/questions/risk into a separate document, plan.md
 
+---
+
 The old implementation of jchaos has been removed. Update the architecture and plan files as needed, removing references.
+
+---
 
 Update chaos plan to only have unresolved issues/decisions. Make sure all resolved items are actually resolved in the architecture
 
+---
+
 Update the chaos architecture for the daemon merge gate to use GitHub actions (existing workflows for OpenJDK) for the build and test gate for PRs.
+
+---
 
 Organize chaos architecture documentation @chaos/docs/architecture.md into multiple files
 
+---
+
 Review the chaos architecture and answer: What happens if the server reboots? Will the system recover and continue to run properly?
+
+---
 
 Update the chaos architecture with a daemon crash recovery subsection
 
+---
+
 Update the chaos architecture with container crash recovery policies. Ask me for any decisions needed.
+
+---
 
 Update the chaos architecture daemon to be Quarkus based
 
+---
+
 Create agent skills in chaos/skills folder to satisfy the chaos architecture needs
+
+---
 
 Update the chaos architecture to do backports and tags to the master branch. The jchaos branch only stores the chaos system docs, scripts, skills, and code.
 
+---
+
 Update the chaos architecture to create release branches and tag commits there so the backporting to the master branch can continue without freezing
+
+---
 
 Update the chaos architecture documents with a feature for the daemon to run in stage mode where only triaging of patches is done so a human can review that part of the system before running in production mode
 
+---
+
 Review the chaos architecture for gaps and work with me to address them by asking questions. Make sure it covers the purpose of the system and has all the information needed for you to implement it in a future task.
+
+---
 
 Work with me to update the chaos architecture to better address backports that require other backports and the overall goal to produce a working JDK. It is imperative that the tagged JDK actually compiles and runs.
 
+---
+
 Update the chaos architecture to remove the feature of backporting from openjdk/jdk11u releases. It will only consider backporting from openjdk/jdk. This is to significantly simplify the project for the purposes of the demo. Ask my questions as needed.
+
+---
 
 Review the chaos architecture for gaps and work with me to address them by asking questions. Make sure it covers the purpose of the system and has all the information needed for you to implement it in a future task.
 
+---
+
 Review the chaos architecture for consistency and completeness and work with me to address them by asking questions. Make sure it covers the purpose of the system and has all the information needed for you to implement it in a future task.
+
+---
 
 Review the chaos architecture and prepare an implementation plan that will be worked on by IBM Bob. Consider separating phases and orchestrating multiple agents as needed.
 
+---
+
 Ask me questions to resolve the open items in plan.md
+
+---
 
 Review the implementation plan and ask me questions for anything that is still needed before starting.
 
+---
+
 Based on the jchaos architecture, what happens if merging of a backport causes other existing backports to have conflicts? How are the other backports resolved?
+
+---
 
 Review the jchaos architecture and help me determine how necessary the SQLite database is. Can it be dropped in favour of relying on GitHub state?
 
+---
+
 Implement jchaos based on the content in folder @jchaos/
+
+---
 
 Close the design gate review and continue implementation of all remaining phase 1 steps for jchaos.
 
+---
+
 Review current jchaos implementation from a security perspective
+
+---
 
 Implement S2, S4, S6, and S9, fold the rest into phase 2 and 3 work packages. Update the jchaos architecture to address S1, and add a work package for that.
 
+---
+
 Review the latest progress on jchaos and determine what work still needs to be done before moving on to Phase 2
+
+---
 
 Work with me to complete the work to finish before phase 2.
 
+---
+
 Begin implementation of phase 2 for jchaos. Ask me questions when decisions are needed
+
+---
 
 What are the current deviations in the jchaos implementation compared to the architecture
 
+---
+
 You are an orchestrator. For the deviations that need to be addressed, orchestrate subtasks that will work with me through question and answer to address the deviation, either changing the architecture, or changing the implementation.
+
+---
 
 Is there anything to resolve before continuing with phase 3 of the jchaos implementation?
 
+---
+
 You are an orchestrator agent. Continue implementation of jchaos with phase 3 onwards. Use subtasks as necessary to keep context sizes smaller. Instruct tasks to ask me questions when needed.
+
+---
 
 You are an orchestrator. For the jchaos progress items that need the owner to address, orchestrate subtasks that will work with me through question and answer to address them, either changing the architecture, or changing the implementation.
 
+---
+
 Check if there are additional phase 3 work items and complete them now so that phase 4 is ready to start after
+
+---
 
 Continue the implementation plan for jchaos, phase 4 onwards
 
+---
+
 Continue with the next phase of jchaos @jchaos/docs/implementation.md based on @jchaos/PROGRESS.md Stop after one phase. Update progress file for each WP.
+
+---
 
 Continue with the next phase of jchaos @jchaos/docs/implementation.md based on @jchaos/PROGRESS.md  Use subtasks for each WP item. Stop after one phase. Update progress file for each WP. Delay work that requires real API keys to the end. Request them from me when needed.
 
+---
+
 Update jchaos implementation and docs as needed to use externally accessible registry: registry.access.redhat.com, not registry.redhat.io
+
+---
 
 Work with me through Progress.md 5.16 Phase 7 Handoff. Ask me questions as needed.
 
+---
+
 Propose a solution for jchaos to handle BOB_API_KEY that does not involve this secret being stored in plaintext anywhere. Is Podman secrets an option?
+
+---
 
 Start the egress proxy and test the real container. Give me instructions for any actions I need to take.
 
+---
+
 Update jchaos to have all folders under /workspace. Like workspace/jdk, workspace/job, etc. This is because Bob will start in /workspace and cannot access files outside of this directory.Make the changes to the implementation and the documentation
+
+---
 
 Continue with validation. I updated the agent image to have everything under /workspace 
 
+---
+
 Begin phase 8 of the implementation plan for jchaos. Use subtasks for each WP. Ask me questions or ask me to act when needed.
+
+---
 
 In a subtask, update jchaosd to have a separate scheduled job that runs every 5 minutes, only if the daily scan fails, until the daily scan is complete successfully.
 
+---
+
 Adjust transient error handling to write last_watch_ok at the end of a completed cycle. Improve logging of errors, including 401.
 
+---
+
 Make @jchaos/PROGRESS.md more clean and concise with one section for the completed phases, and one for the incomplete phases. For completed phases, keep notes as concise as possible. Since they're complete, details are not as important.Consolidate all open questions into one table that notes which phase the question came from.
+
+---
+
+Resume phase 8 of the implementation plan for jchaos, as the orchestrator. Read these first, in this order:
+jchaos/8.progress.md (section 0 is the resume note, sections 1 to 10 the WP8.1 worker's notes), then jchaos/docs/implementation.md
+(section 13.8, 13.7, the phase 8 table), jchaos/docs/runbook.md, and jchaos/PROGRESS.md (sections 2 and 3: phase 8 state and the open-questions table).
+
+State: pre-flight is done (service account jchaos, doctor green). WP8.1 (stage smoke) has steps 1 to 4 PASS and steps 5 to 9 open.
+The daemon is running in stage mode under the jchaos account. I run every command in the jchaos shell (and every gh command as
+jkang) and paste the output; you have no sudo and must not read /var/jchaos or the jchaos account's Podman. Never ask me to print a
+key, never chmod -R /var/jchaos, never open the live state.db (copy it first), and do not use curl against the GitHub API of
+jiekang/jchaos.
+
+First, ask me the open decisions of section 9 of jchaos/8.progress.md (D1 pause fix, D2 label_reverted, redeploy with the
+uncommitted ScanRetryScheduler and 401 changes, host suspend, key lifetime, 13.8 and runbook text changes), one question at a time.
+Then use start_subtask to continue WP8.1 from section 7 of that file (steps 5 to 9, then the WP8.1 handoff paragraph and row under "Phase 8" in
+section 2 of jchaos/PROGRESS.md, and close or update its open-questions rows). Do not repeat steps 1 to 4. Ask for my explicit go-ahead before the kill -9 and before pause/resume.
+When WP8.1 is done, update section 0.1 of jchaos/8.progress.md, report the result, and ask me whether to start WP8.2. Then do
+WP8.2 to WP8.5 the same way: one subtask per WP, ask me to act when something needs my hands (repository settings, the scratch fork
+and its second token, the WP7.4 decisions before WP8.3, a canary go-ahead before WP8.4). Keep this file up to date at the end of
+every WP so that a later task can resume. Do not edit the architecture documents without asking me, do not commit unless
+I ask, and any commit footer is "Assisted-by: IBM Bob <version>". Finish phase 8 with the 13.7 gate record.
+
+---
+
+Give me an example of this issue:* **D2 (false positive).** `label_reverted` x8 events (4 candidates) on 12-11, 61 s after the verdict: the watcher compared the
+  issue labels with the new candidate status before the Publication Loop had mirrored the label (it then called
+  `setIssueLabels` itself, so the end state was right). Not fixed by the working-tree changes. Proposed: skip the comparison for
+  candidates with a pending label intent, or only compare when the issue's `updated_at` is older than the last status change;
+  or document it. Check whether any alert rule counts `label_reverted`.
+
+---
+
+Compare and contrast the two proposed fixes:skip the comparison for candidates with a pending label intent, or only compare when the issue's `updated_at` is older than the last status change;  
+
+Complete the ProductionLaunchPlanner implementation and testing
+
+You are an orchestrator. Resume phase 8 @jchaos/8.progress.md, use subtasks for each WP.

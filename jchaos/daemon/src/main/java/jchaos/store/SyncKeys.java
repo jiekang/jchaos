@@ -55,6 +55,9 @@ public final class SyncKeys {
     /** {@code true} after the operator command {@code pause}, {@code false} after {@code resume}. */
     public static final String DISPATCH_PAUSED = "dispatch_paused";
 
+    /** {@code true} while the watcher last saw the {@code jchaos-paused} label on the control issue. */
+    public static final String CONTROL_LABEL_PAUSED = "control_label_paused";
+
     /** End of a Bob-outage pause, or empty. */
     public static final String DISPATCH_PAUSED_UNTIL = "dispatch_paused_until";
 

@@ -34,6 +34,11 @@ public class LabelMirror {
      * Computes the system-owned labels for a candidate.
      */
     public Set<String> computeLabels(Candidate candidate) {
+        return labelsFor(candidate);
+    }
+
+    /** The system-owned labels of a candidate: {@code backport}, its {@code status:*} label, and {@code cpu-security}. */
+    public static Set<String> labelsFor(Candidate candidate) {
         Set<String> labels = new LinkedHashSet<>();
         labels.add(Labels.BACKPORT);
         labels.add(candidate.status().label());

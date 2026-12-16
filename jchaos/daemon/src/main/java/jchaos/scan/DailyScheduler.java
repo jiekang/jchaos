@@ -65,30 +65,35 @@ public class DailyScheduler {
      * Catch-up check: runs on startup if {@code last_scan_at} was > 24 hours ago or never.
      */
     public synchronized void catchUpIfNeeded() {
-        Optional<String> lastScanAtOpt = store.syncState("last_scan_at");
-        boolean needScan = false;
-        if (lastScanAtOpt.isEmpty()) {
-            LOG.info("No last_scan_at found in sync_state. Catch-up scan required.");
-            needScan = true;
-        } else {
-            try {
-                Instant lastScan = Instant.parse(lastScanAtOpt.get());
-                Instant now = Instant.now(clock);
-                if (now.isAfter(lastScan.plus(Duration.ofHours(24)))) {
-                    LOG.infof("Last scan was at %s, which is more than 24 hours ago. Catch-up scan required.", lastScan);
-                    needScan = true;
-                }
-            } catch (Exception e) {
-                LOG.error("Failed to parse last_scan_at, forcing catch-up scan", e);
-                needScan = true;
-            }
-        }
-
-        if (needScan) {
+        if (catchUpDue()) {
             scanNow();
         } else {
             LOG.info("Daily scan is up-to-date. No catch-up required.");
         }
+    }
+
+    /**
+     * Whether {@code last_scan_at} is missing, unreadable, or more than 24 hours ago, for example because the host
+     * was suspended over the scheduled run.
+     */
+    public boolean catchUpDue() {
+        Optional<String> lastScanAtOpt = store.syncState("last_scan_at");
+        if (lastScanAtOpt.isEmpty()) {
+            LOG.info("No last_scan_at found in sync_state. Catch-up scan required.");
+            return true;
+        }
+        try {
+            Instant lastScan = Instant.parse(lastScanAtOpt.get());
+            Instant now = Instant.now(clock);
+            if (now.isAfter(lastScan.plus(Duration.ofHours(24)))) {
+                LOG.infof("Last scan was at %s, which is more than 24 hours ago. Catch-up scan required.", lastScan);
+                return true;
+            }
+        } catch (Exception e) {
+            LOG.error("Failed to parse last_scan_at, forcing catch-up scan", e);
+            return true;
+        }
+        return false;
     }
 
     /**

@@ -68,7 +68,11 @@ commit for this bug. JBS text (fetch it from `bugs.openjdk.org` if you need it) 
    adaptation, commit the fix as an additional commit, and rebuild. Do not exceed three build-fix cycles. A
    build that still fails means `CANNOT_BACKPORT`, with `build.status` set to `fail` and the cause in `summary`.
 8. **Test.** Run the tests that cover the change, and only those plus a small related group. Never run the whole of
-   tier1 (GitHub Actions does that). Derive targets from the commit's tests and the changed areas:
+   tier1 (GitHub Actions does that). **Exclude every target that needs multicast networking** (for example
+   `java/net/MulticastSocket`, `java/nio/channels/DatagramChannel` tests that join a multicast group, and any test whose
+   name or source uses `Multicast`): the container network has no multicast, so such a target fails for reasons
+   unrelated to the backport. Do not run it or list it in `tests.targets`, and name it in `summary`. If no target is
+   left, use `skipped` and say why in `summary`. Derive targets from the commit's tests and the changed areas:
 
    ```
    make run-test TEST="jtreg:test/jdk/path/to/Test.java" JTREG="JOBS=<build_jobs>" > /workspace/job/jtreg.log 2>&1

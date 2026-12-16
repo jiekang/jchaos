@@ -134,7 +134,8 @@ Conventions the schema relies on:
 | `summarised_scan` | Id of the last `scan_completed` event whose daily summary was posted |
 | `last_report_date` | UTC date (`YYYY-MM-DD`) of the last daily report posted |
 | `github_unreachable_since` | Timestamp of the first failed Publication Loop pass of the current GitHub outage; absent when GitHub is reachable (alert after 15 minutes) |
-| `dispatch_paused` | `true` after the operator command `pause`, `false` after `resume` (the `PAUSE` file and the `jchaos-paused` label are separate kill switches, [section 3.3](daemon-design.md#33-lifecycle-and-recovery)) |
+| `dispatch_paused` | `true` after the operator command `pause` or the appearance of the `jchaos-paused` label, `false` after `resume` or the removal of the label (the `PAUSE` file is a separate kill switch, [section 3.3](daemon-design.md#33-lifecycle-and-recovery)). The watcher mirrors the value onto the control issue label |
+| `control_label_paused` | `true` while the watcher last saw the `jchaos-paused` label on the control issue. Only a change of the label against this value is a human action; otherwise the watcher sets the label to match `dispatch_paused` |
 | `dispatch_paused_until` | End of a Bob-outage pause, or empty |
 | `bob_unavailable_streak` | Consecutive Bob auth or outage failures (alert at 3) |
 | `release:<tag>` | JSON `{"state","release_branch","base_sha","ci_run_id","tag","reason"}`, `state` one of `missed`, `cut`, `verifying`, `tagged`, `verification_failed`, `tag_conflict`. `release-verify` moves `verification_failed` to `verifying` with a new `release_branch` and `base_sha` ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)) |

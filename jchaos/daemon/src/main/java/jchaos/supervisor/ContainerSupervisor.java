@@ -2,6 +2,7 @@ package jchaos.supervisor;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.io.IOException;
@@ -103,6 +104,7 @@ public class ContainerSupervisor {
     static final int MAX_PROBLEMS_IN_EVENT = 5;
     /** The {@code job_started} detail keys: the inputs the daemon trusts when it reaps. */
     static final String BASE_SHA = "base_sha";
+    static final String HEAD_SHA = "head_sha";
     static final String CI_RETRIGGERS_LEFT = "ci_retriggers_left";
 
     /** How often {@link #drain} looks at the running containers while it waits. */
@@ -188,7 +190,10 @@ public class ContainerSupervisor {
                         .job(job.jobId())
                         .with("kind", job.kind().wire())
                         .with("attempt", job.attempt())
-                        .with(BASE_SHA, worktree.baseSha());
+                        .with(BASE_SHA, written.baseSha().orElse(worktree.baseSha()));
+                if (written.headSha().isPresent()) {
+                    started = started.with(HEAD_SHA, written.headSha().get());
+                }
                 if (written.ciRetriggersLeft().isPresent()) {
                     started = started.with(CI_RETRIGGERS_LEFT, written.ciRetriggersLeft().getAsInt());
                 }
@@ -237,11 +242,14 @@ public class ContainerSupervisor {
     }
 
     /**
-     * {@code base_sha} of {@code job.json} is the commit the workspace really starts at: the mirror was fetched just
-     * before, so the tip the dispatcher saw may have moved, and the bundle is checked against the start commit.
+     * For an {@code author} job, {@code base_sha} of {@code job.json} is the commit the workspace really starts at: the
+     * mirror was fetched just before, so the tip the dispatcher saw may have moved, and the bundle is checked against
+     * the start commit. The base of a {@code review} (the {@code master} tip the diff is taken against) and of a
+     * {@code fix} (the PR head, or the {@code master} tip to merge in conflict mode) is a decision of the planner and
+     * stays as planned.
      */
     private static JobInput withDaemonBase(JobInput input, Worktree worktree) {
-        if (input.baseSha().isPresent() && input.branch().isPresent()) {
+        if (input.kind() == JobKind.AUTHOR && input.baseSha().isPresent() && input.branch().isPresent()) {
             return input.withBranch(input.branch().get(), worktree.baseSha());
         }
         return input;
@@ -607,9 +615,7 @@ public class ContainerSupervisor {
             return false;
         }
         Trusted trusted = trustedInputsOf(job);
-        ResultChecker.Checked checked = ResultChecker.check(
-                text.get(),
-                new ResultContext(job.kind(), job.bugId(), Optional.empty(), trusted.ciRetriggersLeft(), UpstreamCommits.of(mirror)));
+        ResultChecker.Checked checked = ResultChecker.check(text.get(), resultContext(job, trusted));
         if (!checked.valid()) {
             return false;
         }
@@ -766,17 +772,14 @@ public class ContainerSupervisor {
         if (job.kind().usesAgent() && exitedCleanly) {
             Optional<String> text = readResult(jobDirectory);
             if (text.isPresent()) {
-                ResultChecker.Checked checked = ResultChecker.check(
-                        text.get(),
-                        new ResultContext(
-                                job.kind(), job.bugId(), Optional.empty(), trusted.ciRetriggersLeft(), UpstreamCommits.of(mirror)));
+                ResultChecker.Checked checked = ResultChecker.check(text.get(), resultContext(job, trusted));
                 if (checked.valid()) {
                     JobResult result = checked.result().get();
                     Optional<String> bundleProblem = harvest(job, result, jobDirectory, trusted);
                     if (bundleProblem.isEmpty()) {
                         resultState = ResultState.VALID;
                         accepted = Optional.of(result);
-                        acceptedJson = text;
+                        acceptedJson = Optional.of(withReviewedHead(job, result, text.get(), trusted));
                     } else {
                         resultState = ResultState.INVALID;
                         rejections.add(bundleProblem.get());
@@ -985,8 +988,40 @@ public class ContainerSupervisor {
         }
     }
 
+    /**
+     * The context of the result checks. For a {@code review} the worktree {@code HEAD} is the head the daemon started
+     * the job at (the worktree is detached there and the reviewer makes no commit), so a result that names another
+     * head is invalid.
+     */
+    private ResultContext resultContext(Job job, Trusted trusted) {
+        Optional<String> worktreeHead = job.kind() == JobKind.REVIEW ? trusted.headSha() : Optional.empty();
+        return new ResultContext(
+                job.kind(), job.bugId(), worktreeHead, trusted.ciRetriggersLeft(), UpstreamCommits.of(mirror));
+    }
+
+    /**
+     * A review result says which head it judged: the reviewer skill leaves {@code head_sha} out, so the daemon adds the
+     * head it started the job at. The review comment, the review trigger and the merge gate (G1) read it from the
+     * stored result.
+     */
+    private static String withReviewedHead(Job job, JobResult result, String json, Trusted trusted) {
+        if (job.kind() != JobKind.REVIEW || result.headSha().isPresent() || trusted.headSha().isEmpty()) {
+            return json;
+        }
+        try {
+            JsonNode node = JSON.readTree(json);
+            if (node instanceof ObjectNode object) {
+                object.put("head_sha", trusted.headSha().get());
+                return JSON.writeValueAsString(object);
+            }
+        } catch (IOException e) {
+            LOG.warnf("cannot add head_sha to the review result of job %s", job.jobId());
+        }
+        return json;
+    }
+
     /** The inputs recorded by the daemon itself in the {@code job_started} event of the latest attempt. */
-    private record Trusted(Optional<String> baseSha, OptionalInt ciRetriggersLeft) {}
+    private record Trusted(Optional<String> baseSha, Optional<String> headSha, OptionalInt ciRetriggersLeft) {}
 
     private Trusted trustedInputsOf(Job job) {
         for (Event event : eventsOfJob(job)) {
@@ -994,16 +1029,17 @@ public class ContainerSupervisor {
                 try {
                     JsonNode detail = JSON.readTree(event.detailJson().get());
                     Optional<String> base = detail.hasNonNull(BASE_SHA) ? Optional.of(detail.get(BASE_SHA).asText()) : Optional.empty();
+                    Optional<String> head = detail.hasNonNull(HEAD_SHA) ? Optional.of(detail.get(HEAD_SHA).asText()) : Optional.empty();
                     OptionalInt left = detail.hasNonNull(CI_RETRIGGERS_LEFT)
                             ? OptionalInt.of(detail.get(CI_RETRIGGERS_LEFT).asInt())
                             : OptionalInt.empty();
-                    return new Trusted(base, left);
+                    return new Trusted(base, head, left);
                 } catch (IOException e) {
                     break;
                 }
             }
         }
-        return new Trusted(Optional.empty(), OptionalInt.empty());
+        return new Trusted(Optional.empty(), Optional.empty(), OptionalInt.empty());
     }
 
     /** The events of one job, newest first. */

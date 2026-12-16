@@ -103,22 +103,40 @@ class ScanRetrySchedulerTest {
         retryScheduler = new ScanRetryScheduler(dailyScheduler, store);
     }
 
-    @Test
-    void retryDoesNothingWhenNoFailureMarker() {
-        AtomicBoolean scanned = new AtomicBoolean(false);
+    private ScanRetryScheduler trackingRetry(AtomicBoolean scanned) {
         DailyScheduler trackingScheduler = new DailyScheduler() {
             @Override
             public synchronized void scanNow() {
                 scanned.set(true);
             }
         };
+        trackingScheduler.store = store;
+        trackingScheduler.clock = clock;
+        return new ScanRetryScheduler(trackingScheduler, store);
+    }
 
-        ScanRetryScheduler retry = new ScanRetryScheduler(trackingScheduler, store);
+    @Test
+    void retryDoesNothingWhenNoFailureMarkerAndLastScanIsRecent() {
+        AtomicBoolean scanned = new AtomicBoolean(false);
+        store.run(Durability.NORMAL, writer ->
+                writer.putSyncState("last_scan_at", clock.instant().minusSeconds(3600).toString()));
         assertThat(store.syncState(SyncKeys.SCAN_FAILED_SINCE)).isEmpty();
 
-        retry.retryIfNeeded();
+        trackingRetry(scanned).retryIfNeeded();
 
         assertThat(scanned).isFalse();
+    }
+
+    @Test
+    void retryCatchesUpWhenLastScanIsOlderThan24Hours() {
+        AtomicBoolean scanned = new AtomicBoolean(false);
+        store.run(Durability.NORMAL, writer ->
+                writer.putSyncState("last_scan_at", clock.instant().minusSeconds(25 * 3600).toString()));
+        assertThat(store.syncState(SyncKeys.SCAN_FAILED_SINCE)).isEmpty();
+
+        trackingRetry(scanned).retryIfNeeded();
+
+        assertThat(scanned).isTrue();
     }
 
     @Test

@@ -28,6 +28,7 @@ import jchaos.model.JobKind;
 import jchaos.model.JobState;
 import jchaos.model.TriageVerdict;
 import jchaos.model.Ulid;
+import jchaos.publish.PublicationLoop;
 import jchaos.result.JobContract;
 import jchaos.result.JobResult;
 import jchaos.result.Outcome;
@@ -216,29 +217,29 @@ public class LedgerWatcher {
         if (controlIssueOpt.isPresent()) {
             IssueSnapshot controlIssue = controlIssueOpt.get();
             boolean hasPauseLabel = controlIssue.labels().contains(Labels.JCHAOS_PAUSED);
-            Optional<String> isPausedStr = store.syncState(SyncKeys.DISPATCH_PAUSED);
-            boolean currentlyPaused = isPausedStr.filter("true"::equals).isPresent();
+            boolean labelSeen = store.syncState(SyncKeys.CONTROL_LABEL_PAUSED).filter("true"::equals).isPresent();
+            boolean currentlyPaused = store.syncState(SyncKeys.DISPATCH_PAUSED).filter("true"::equals).isPresent();
 
-            if (hasPauseLabel && !currentlyPaused) {
+            if (hasPauseLabel != labelSeen) {
+                // The label changed since the last cycle: a human did it, and the label is authoritative.
                 store.run(Durability.NORMAL, writer -> {
-                    writer.putSyncState(SyncKeys.DISPATCH_PAUSED, "true");
-                    writer.appendEvent(new NewEvent(
-                            EventTypes.PAUSED,
-                            Optional.empty(),
-                            Optional.empty(),
-                            Map.of("source", "label")
-                    ));
+                    writer.putSyncState(SyncKeys.CONTROL_LABEL_PAUSED, String.valueOf(hasPauseLabel));
+                    if (hasPauseLabel != currentlyPaused) {
+                        writer.putSyncState(SyncKeys.DISPATCH_PAUSED, String.valueOf(hasPauseLabel));
+                        writer.appendEvent(new NewEvent(
+                                hasPauseLabel ? EventTypes.PAUSED : EventTypes.RESUMED,
+                                Optional.empty(),
+                                Optional.empty(),
+                                Map.of("source", "label")
+                        ));
+                    }
                 });
-            } else if (!hasPauseLabel && currentlyPaused) {
-                store.run(Durability.NORMAL, writer -> {
-                    writer.putSyncState(SyncKeys.DISPATCH_PAUSED, "false");
-                    writer.appendEvent(new NewEvent(
-                            EventTypes.RESUMED,
-                            Optional.empty(),
-                            Optional.empty(),
-                            Map.of("source", "label")
-                    ));
-                });
+            } else if (hasPauseLabel != currentlyPaused) {
+                // The label is as the watcher saw it, so the operator command changed the dispatch state:
+                // show it on the control issue instead of undoing it.
+                gateway.setControlPaused(OpContext.none(), controlIssue.number(), currentlyPaused);
+                store.run(Durability.NORMAL, writer ->
+                        writer.putSyncState(SyncKeys.CONTROL_LABEL_PAUSED, String.valueOf(currentlyPaused)));
             }
         }
     }
@@ -288,6 +289,12 @@ public class LedgerWatcher {
         }
 
         Candidate candidate = candidateOpt.get();
+
+        // The Publication Loop has a change of this candidate to publish and sets the labels itself: the issue still
+        // shows the previous status, which is not a human edit.
+        if (PublicationLoop.publicationPending(store, candidate)) {
+            return;
+        }
 
         Set<String> expectedSystemLabels = new HashSet<>();
         expectedSystemLabels.add(Labels.BACKPORT);

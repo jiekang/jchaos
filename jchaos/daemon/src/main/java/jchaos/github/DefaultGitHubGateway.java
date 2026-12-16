@@ -1048,7 +1048,28 @@ public class DefaultGitHubGateway implements GitHubGateway {
             return;
         }
 
-        Intent intent = Intent.begin(store, "set_issue_labels", String.valueOf(number), ctx.bugId(), ctx.jobId());
+        putIssueLabels(ctx, "set_issue_labels", String.valueOf(number), number, target);
+    }
+
+    @Override
+    public void setControlPaused(OpContext ctx, int number, boolean paused) {
+        Set<String> currentLabels = issue(number).map(IssueSnapshot::labels).orElse(Set.of());
+        Set<String> target = new LinkedHashSet<>(currentLabels);
+        if (paused) {
+            target.add(Labels.JCHAOS_PAUSED);
+        } else {
+            target.remove(Labels.JCHAOS_PAUSED);
+        }
+
+        if (currentLabels.equals(target)) {
+            return;
+        }
+
+        putIssueLabels(ctx, "set_control_paused", number + ":" + paused, number, target);
+    }
+
+    private void putIssueLabels(OpContext ctx, String action, String intentTarget, int number, Set<String> target) {
+        Intent intent = Intent.begin(store, action, intentTarget, ctx.bugId(), ctx.jobId());
 
         Map<String, Object> payload = Map.of("labels", List.copyOf(target));
         ApiResponse resp;

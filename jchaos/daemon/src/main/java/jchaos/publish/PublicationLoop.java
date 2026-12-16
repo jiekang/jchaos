@@ -37,6 +37,7 @@ import jchaos.store.Durability;
 import jchaos.store.Event;
 import jchaos.store.EventTypes;
 import jchaos.store.NewEvent;
+import jchaos.store.StateReader;
 import jchaos.store.StateStore;
 import jchaos.store.SyncKeys;
 import org.jboss.logging.Logger;
@@ -191,10 +192,25 @@ public class PublicationLoop {
 
     /** A digest of everything the loop publishes for the candidate: title, body, labels, and open or closed state. */
     String signature(Candidate candidate) {
+        return signature(candidate, labelMirror.computeLabels(candidate));
+    }
+
+    /**
+     * Whether the loop still has to publish a change of the candidate: it published the issue before
+     * ({@code published:<bug_id>} exists) and what it published differs from the candidate now. The ledger watcher does
+     * not compare the labels of such an issue, because the loop is about to set them.
+     */
+    public static boolean publicationPending(StateReader store, Candidate candidate) {
+        return store.syncState(SyncKeys.published(candidate.bugId()))
+                .filter(published -> !published.equals(signature(candidate, LabelMirror.labelsFor(candidate))))
+                .isPresent();
+    }
+
+    private static String signature(Candidate candidate, Set<String> labels) {
         StringBuilder text = new StringBuilder();
         text.append(Templates.candidateIssueTitle(candidate.bugId(), candidate.title())).append('\n');
         text.append(Templates.candidateIssueBody(candidate)).append('\n');
-        text.append(new TreeSet<>(labelMirror.computeLabels(candidate))).append('\n');
+        text.append(new TreeSet<>(labels)).append('\n');
         text.append(candidate.status().isTerminal());
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.toString().getBytes(StandardCharsets.UTF_8));
