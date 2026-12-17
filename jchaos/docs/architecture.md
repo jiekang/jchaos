@@ -37,7 +37,7 @@ backports is the mainline repository `openjdk/jdk`. On each date of a configured
 of the month, following the upstream OpenJDK critical patch update dates), the system cuts a release branch at the
 `master` tip, verifies it, and tags the commit there if the verification succeeds, while backports continue to merge
 into `master` ([section 5.4](architecture/jobs-and-scheduling.md#54-release-and-tagging)). The build and test gate is
-delegated to the repository's existing OpenJDK GitHub Actions workflows.
+delegated to the repository's existing OpenJDK GitHub Actions workflows. When only tests fail on a PR the reviewer has approved, a **CI assessor agent** reviews the failed test results and judges whether they are related to the PR. If it is sufficiently sure they are not, and the daemon's own checks agree, the daemon records a waiver and may merge that head despite the failure ([section 8.3.1](architecture/pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver)).
 
 ### 1.1 Purpose, goals, and non-goals
 
@@ -50,8 +50,10 @@ consumers**, and its tags carry **no support or quality guarantees**.
 **Goals.**
 
 * Show the full pipeline working unattended in production mode: scan, triage, author, review, fix, gate, merge, release.
-* **Every release tag is a JDK that compiles and runs.** The Merge Gate and the release use the same strict CI
-  condition (no baseline tolerance), and a tag is created only when the full CI run of the release branch and the
+* **Every release tag is a JDK that compiles and runs.** The Merge Gate and the release use the same CI
+  condition (no baseline tolerance), except that the gate may waive failed *tests* a CI assessor agent judges
+  unrelated to the PR ([section 8.3.1](architecture/pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver)). Builds are never waived, a release
+  gets no waiver, and a tag is created only when the full CI run of the release branch and the
   `release.sh` build and version check all pass ([section 5.4](architecture/jobs-and-scheduling.md#54-release-and-tagging)). A failed
   verification creates no tag, and a human repairs `master`, creates a new release branch, and has the daemon verify and tag it with
   `jchaosctl release-verify`.
@@ -107,6 +109,7 @@ flowchart TD
         AuthorC["author agent"]
         ReviewC["reviewer agent"]
         FixC["fixer agent"]
+        CiC["CI assessor agent"]
     end
 
     GitHub[("GitHub: Issues = ledger, PRs, backport branches, master (merges), release branches (release tags)")]
@@ -119,8 +122,8 @@ flowchart TD
     Watch <-->|"poll issues, PRs, reviews (ETag)"| GH
     GH <--> GitHub
     GitHub -->|"push triggers CI"| Actions
-    Actions -->|"run and job results (poll)"| GH
-    Watch --> Disp
+    Actions -->|"run and job results, failed-job logs (poll)"| GH
+    Watch -->|"jobs, incl. ci-assess for failed tests on an approved PR (T15)"| Disp
     Disp --> Sup
     Sup --> Podman
     Podman --> Containers
@@ -129,7 +132,7 @@ flowchart TD
     Containers -->|"result.json + commits in worktree"| Sup
     Sup --> Gate
     Gate --> GH
-    Gate --> DB
+    Gate -->|"merge state, CI waivers"| DB
 ```
 
 Key property: **containers never write to GitHub, and the daemon never reads JBS.** Containers produce commits in their

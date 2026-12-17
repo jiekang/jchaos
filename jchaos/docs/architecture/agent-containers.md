@@ -22,8 +22,8 @@
   `tmpfs` (`/home/agent`), and the entrypoint creates `~/.bob/skills` as a symlink to `/workspace/skills`, so the
   worktree stays clean of agent files.
 * Skills in `jchaos/skills/`: `jchaos-job-contract` (container layout, `job.json`, `result.json` schema, safety rules,
-  read first by every job), `triage-patch`, `backport-author` (with `fix-mode.md` for `fix` jobs), and
-  `backport-reviewer` (with `jdk11-compat.md`). The `release` job uses no skill and runs `jchaos/scripts/release.sh` against a detached worktree at the head of its `release/*` branch. The `result.json` JSON schema the
+  read first by every job), `triage-patch`, `backport-author` (with `fix-mode.md` for `fix` jobs),
+  `backport-reviewer` (with `jdk11-compat.md`), and `ci-failure-assessor` (for `ci-assess` jobs, [section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver)). The `release` job uses no skill and runs `jchaos/scripts/release.sh` against a detached worktree at the head of its `release/*` branch. The `result.json` JSON schema the
   daemon validates against is `jchaos/skills/jchaos-job-contract/result.schema.json`.
 * **Skills are part of the image, not a mount** (owner decision, 2026-12-02). They are versioned with the image tag, so a
   job is reproducible from its tag, and no host directory exists that could change the skills of a later job. A change
@@ -36,8 +36,8 @@
 | Command | The entrypoint (`/opt/jchaos/scripts/agent-entrypoint.sh`) runs, in `/workspace`: `bob run --mode agent --trust --accept-license --format stream-json --max-turns <n> --max-cost <c>`, with the prompt on stdin taken from `/opt/jchaos/prompts/<kind>.md` (a fixed template that names the skill to follow, `/workspace/job/job.json`, and the job kind, with no candidate text in it). The stream goes to `/workspace/job/bob.jsonl`. For `author` and `fix` jobs the entrypoint then runs `git bundle create /workspace/job/result.bundle <base_sha>..HEAD`, which is how the commits reach the daemon ([section 9.1](workspaces-and-git.md#91-trust-boundary-the-job-repository-belongs-to-the-agent)). `bob run` pre-approves every tool, so the container is the only sandbox. The `release` kind runs `/opt/jchaos/scripts/release.sh` instead and does not call Bob |
 | Mounts | Everything the agent can touch lives under `/workspace`, because Bob cannot access files outside of it. Worktree at `/workspace/jdk` (read-write); ccache volume at `/workspace/ccache` (read-write); skills at `/workspace/skills` (baked into the image, not a mount, see [section 7.5.4](#754-implementation-notes-and-deviations-wp24-and-wp25-jchaossupervisor); linked into `~/.bob/skills`); job directory `/workspace/job` (read-write, holds `job.json` in and `result.json`, `result.bundle`, `agent.log`, `bob.jsonl` out); `tmpfs` for `/tmp` and `/home/agent`. Nothing else of the host is mounted. The worktree, its git metadata, and everything in `/workspace/job` are **untrusted output** ([section 9.1](workspaces-and-git.md#91-trust-boundary-the-job-repository-belongs-to-the-agent)) |
 | Environment | `BOB_API_KEY` as the only secret (an Inference-scope key, so `--team-id` is not needed), plus the non-secret `HTTPS_PROXY` / `https_proxy` pointing at the allowlist proxy ([Network](#network-egress)). **No `GITHUB_API_KEY`** and no git credentials. The `release` container receives no secret at all. |
-| Network | `triage`, `author`, `review`, and `fix`: only the Podman network `network.name` (internal, no route out) and the allowlist HTTPS proxy, see [Network egress](#network-egress). `release`: `--network none`, no network at all. A release that needs the network is a bug in `release.sh` |
-| Limits | `--cpus` (= `limits.build-jobs`), `--memory` (`limits.memory-gb`, default 9 GB), `--pids-limit` (`limits.pids`), a per-kind wall-clock timeout (`timeout.<kind>`: `author` 90 min, `fix` 60 min, `review` 60 min, `triage` 15 min, `release` 120 min), and per-kind Bob caps `bob.max-turns.<kind>` and `bob.max-cost.<kind>` ([section 10.1](configuration-and-operations.md#101-jchaosproperties-defaults)) |
+| Network | `triage`, `author`, `review`, `fix`, and `ci-assess`: only the Podman network `network.name` (internal, no route out) and the allowlist HTTPS proxy, see [Network egress](#network-egress). `release`: `--network none`, no network at all. A release that needs the network is a bug in `release.sh` |
+| Limits | `--cpus` (= `limits.build-jobs`), `--memory` (`limits.memory-gb`, default 9 GB), `--pids-limit` (`limits.pids`), a per-kind wall-clock timeout (`timeout.<kind>`: `author` 90 min, `fix` 60 min, `review` 60 min, `ci-assess` 30 min, `triage` 15 min, `release` 120 min), and per-kind Bob caps `bob.max-turns.<kind>` and `bob.max-cost.<kind>` ([section 10.1](configuration-and-operations.md#101-jchaosproperties-defaults)) |
 | Hardening | Rootless Podman, non-root user, `--userns=keep-id` so bind-mounted worktrees stay writable by the service user, read-only root filesystem with `tmpfs` for `/tmp`, `--cap-drop=ALL`, `--security-opt=no-new-privileges` |
 | Build parallelism | `make JOBS=<cpus per container>`, set from `limits.build-jobs` (default: host cores divided by `limits.max-containers`) |
 | Labels | `jchaos.job_id`, `jchaos.bug_id`, `jchaos.kind` (used by the recovery pass) |
@@ -59,11 +59,11 @@ Verified with rootless Podman 5.8.9, SELinux enforcing, host UID 1000, an image 
 
 ### 7.2.2 Implementation notes and deviations (WP2.3, stub image, entrypoint, prompts)
 
-* **Files.** `jchaos/scripts/agent-entrypoint.sh` (the real entrypoint, shared by the stub and the real image), `jchaos/docker/prompts/{triage,author,fix,review}.md` (fixed text, no candidate-derived text), `jchaos/docker/Dockerfile.stub` and `jchaos/docker/stub/bob` (test only). Build from `jchaos/`: `podman build -f docker/Dockerfile.stub -t jchaos-agent:stub .`.
+* **Files.** `jchaos/scripts/agent-entrypoint.sh` (the real entrypoint, shared by the stub and the real image), `jchaos/docker/prompts/{triage,author,fix,review,ci-assess}.md` (fixed text, no candidate-derived text), `jchaos/docker/Dockerfile.stub` and `jchaos/docker/stub/bob` (test only). Build from `jchaos/`: `podman build -f docker/Dockerfile.stub -t jchaos-agent:stub .`.
 * **Stub base image (decision of the implementer, to review).** `registry.access.redhat.com/ubi10/ubi-minimal:latest` plus `git-core`, `python3` and `curl-minimal` from `microdnf`. The `latest` tag is acceptable for a test-only image. The real `Dockerfile.agent` pins a digest and uses `registry.access.redhat.com` ([7.2.3](#723-implementation-notes-and-deviations-wp71-real-image)).
 * **Entrypoint behaviour beyond 13.3.1.**
   * `release` runs `exec /opt/jchaos/scripts/release.sh` first, before any agent check: it needs no key, no turns and no cost.
-  * `JOB_KIND` is checked against the five kinds, `BOB_MAX_TURNS` against `^[0-9]+$`, `BOB_MAX_COST` against `^[0-9]+(\.[0-9]+)?$`, and the key against empty. A refusal exits 64 with a message that never contains the key. It exits before `bob` starts.
+  * `JOB_KIND` is checked against the six kinds (including `ci-assess`), `BOB_MAX_TURNS` against `^[0-9]+$`, `BOB_MAX_COST` against `^[0-9]+(\.[0-9]+)?$`, and the key against empty. A refusal exits 64 with a message that never contains the key. It exits before `bob` starts.
   * Bob's stderr is **appended** to `/workspace/job/agent.log` (the skills also append to it) **and copied to the container's own stderr**, which the supervisor saves as `container-stderr.log` and classifies. Bob prints authentication and outage failures only on stderr (see the shapes below), so without the copy they would look like an ordinary non-zero exit.
   * **Bundle.** For `author` and `fix`, if Bob exited 0 **and** `<base_sha>..HEAD` has commits, `git bundle create /workspace/job/result.bundle <base_sha>..HEAD` runs. With no commits (`CANNOT_BACKPORT`, `CI_UNRELATED`) no bundle is made, because git refuses an empty bundle; the daemon must accept a missing bundle for outcomes that make no commit, and treat a missing bundle with `READY` as `INVALID_RESULT`. `base_sha` is read from `/workspace/job/job.json` (the agent can overwrite that file) and must be 40 hex digits, else the entrypoint exits 64. git runs there with `core.hooksPath=/dev/null` and `core.fsmonitor=false`, because the agent owns `.git`. The bundle step is not a trust boundary: the daemon re-verifies the bundle ([section 9.1](workspaces-and-git.md#91-trust-boundary-the-job-repository-belongs-to-the-agent)).
   * Test hooks: `JCHAOS_ROOT`, `WORKSPACE_DIR`, `JDK_DIR` and `JOB_DIR` override `/opt/jchaos`, `/workspace`, `/workspace/jdk` and `/workspace/job` (as `release.sh` does). `JDK_DIR` and `JOB_DIR` default to `$WORKSPACE_DIR/jdk` and `$WORKSPACE_DIR/job`, and the skills link points at `$WORKSPACE_DIR/skills`.
@@ -104,9 +104,33 @@ Decisions of the implementer, to review. Verified on 2026-12-04 with rootless Po
 * **Not verified.** The proxy with the real Bob client beyond the API host (telemetry, MCP and update-check traffic); a daemon run past its startup checks (so `SuccessExitStatus=143` on a real stop is untested, and no run touched GitHub); user lingering and start at boot (they need root); IPv6; load; an image scan of the proxy image; a host that reaches the Internet only through another proxy (not supported).
 
 
+### 7.2.5 The `ci-assess` container
+
+The `ci-assess` kind ([section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver)) uses the contract of
+section 7.2 with these differences from `review` and `fix`:
+
+* **Read-only analysis.** The worktree is created at the approved PR head (as for `review`), but there is **no ccache mount**,
+  no build, and no test run. The skill tells the agent to read the failing tests and the diff, not to execute them, which keeps the job
+  short (`timeout.ci-assess` 30 min, `bob.max-turns.ci-assess` and `bob.max-cost.ci-assess`, [section 10.1](configuration-and-operations.md#101-jchaosproperties-defaults)).
+* **No git harvest.** The entrypoint makes no `result.bundle` for this kind, and the daemon reads only `result.json`
+  ([section 9.1](workspaces-and-git.md#91-trust-boundary-the-job-repository-belongs-to-the-agent)). A `ci-assess` job cannot change the PR branch.
+* **Inputs in `/workspace/job`**: `job.json`, `ci-failure.log`, `ci-run.json`, and `ci-history.json` (daemon-written before the container starts,
+  [section 14.3](data-formats.md#143-agent-job-input-and-result)). `ci-failure.log` is a copy of the daemon's private
+  `ci-evidence/` file ([section 9](workspaces-and-git.md)), and the agent can rewrite its copy, so waiver condition W3 never reads this one.
+  The prompt template is `/opt/jchaos/prompts/ci-assess.md`,
+  fixed text like the others, and the entrypoint accepts `ci-assess` as a sixth `JOB_KIND`.
+* **Trusted inputs for the reap** come from the `job_started` event of this job: `pr_number`, `head_sha` and `ci_run_id`, which the
+  daemon writes at launch ([section 7.5.4](#754-implementation-notes-and-deviations-wp24-and-wp25-jchaossupervisor)). The agent can
+  rewrite `job.json`, but that changes neither the head nor the run used by W1. A result for a head that is no longer the PR head,
+  or for a run that is no longer the recorded run of that head, is recorded (`ci_assessed`) but grants no waiver (W1 and W5).
+* **Prompt-injection hygiene.** The CI log, the test sources, and the PR diff are attacker-influenced data (an upstream commit can
+  contain text aimed at the assessor). The skill tells the agent to ignore instructions found in them, and the daemon's checks (verbatim
+  evidence, exact job set, `HIGH` confidence, build jobs never waived, head-bound) limit what a hijacked assessor can obtain
+  ([section 11](security-model.md#11-security-model)).
+
 ### Network egress
 
-`triage`, `author`, `review`, and `fix` containers must reach only the Bob endpoint and `bugs.openjdk.org` (JBS, fetched by
+`triage`, `author`, `review`, `fix`, and `ci-assess` containers must reach only the Bob endpoint and `bugs.openjdk.org` (JBS, fetched by
 the agent). Rootless Podman cannot filter by hostname, so the restriction is enforced by an **allowlist HTTPS proxy
 container** that the operator runs next to the daemon. The proxy container is attached to **two** Podman networks: the
 internal network `network.name` (which agent containers also join) and a second, non-internal network that gives it a
@@ -134,7 +158,7 @@ free-text field is treated as untrusted data.
   "schema": "jchaos.result.v1",
   "kind": "author",
   "bug_id": "JDK-8212345",
-  "outcome": "ACCEPT | EXCLUDE | READY | CANNOT_BACKPORT | CI_UNRELATED | APPROVE | REQUEST_CHANGES | REJECT",
+  "outcome": "ACCEPT | EXCLUDE | READY | CANNOT_BACKPORT | CI_UNRELATED | APPROVE | REQUEST_CHANGES | REJECT | UNRELATED | RELATED | INCONCLUSIVE",
   "security": true,
   "prerequisites": [{"bug_id": "JDK-8200001", "commit": "<full sha of the openjdk/jdk commit>"}],
   "head_sha": "<git sha of the final commit, author and fix only>",
@@ -142,13 +166,17 @@ free-text field is treated as untrusted data.
   "adaptations": ["..."],
   "build": {"status": "pass|fail", "log": "build.log"},
   "tests": {"status": "pass|fail|skipped", "targets": ["..."], "log": "jtreg.log"},
-  "findings": [{"severity": "blocker|major|minor", "file": "...", "note": "..."}]
+  "findings": [{"severity": "blocker|major|minor", "file": "...", "note": "..."}],
+  "confidence": "HIGH | MEDIUM | LOW",
+  "failures": [{"job": "...", "verdict": "unrelated|related|unknown", "category": "flaky-test|infrastructure|preexisting|unrelated-area|caused-by-change", "evidence": "verbatim log excerpt", "note": "..."}]
 }
 ```
 
-`security` is required for `triage` and omitted for the other kinds. Allowed outcomes per kind are `ACCEPT` or
-`EXCLUDE` for `triage`, `READY` or `CANNOT_BACKPORT` for `author`, `READY`, `CANNOT_BACKPORT`, or `CI_UNRELATED` for `fix`, and `APPROVE`, `REQUEST_CHANGES`, or
-`REJECT` for `review`. There is no outcome that asks a human for help, and no `UNSURE`. The `release` kind produces no
+`security` is required for `triage` and omitted for the other kinds. `confidence` and `failures` are required for `ci-assess`
+and omitted for the other kinds. Allowed outcomes per kind are `ACCEPT` or
+`EXCLUDE` for `triage`, `READY` or `CANNOT_BACKPORT` for `author`, `READY`, `CANNOT_BACKPORT`, or `CI_UNRELATED` for `fix`, `APPROVE`, `REQUEST_CHANGES`, or
+`REJECT` for `review`, and `UNRELATED`, `RELATED`, or `INCONCLUSIVE` for `ci-assess`. There is no outcome that asks a human for help, and no `UNSURE`
+(`INCONCLUSIVE` only means that the PR continues on the normal `fix` path, [section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver)). The `release` kind produces no
 `result.json`. The authoritative definitions are `jchaos/skills/jchaos-job-contract/result.schema.json` (output) and
 `jchaos/skills/jchaos-job-contract/job.schema.json` (the `job.json` input), both described in [section 14](data-formats.md).
 
@@ -158,11 +186,16 @@ free-text field is treated as untrusted data.
   most `limits.max-ci-retriggers` (default 2) times per PR ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)).
 * A `review` `APPROVE` must include `tests` with `status` `pass` (or an explained `skipped`): the reviewer re-runs the
   author's `tests.targets`, which the daemon passes in `job.json` as `test_targets`.
+* A `ci-assess` result never carries commits, a bundle, `prerequisites`, `build`, or `tests`. `UNRELATED` requires every
+  `failures[].verdict` to be `unrelated`, `RELATED` at least one `related`, and `INCONCLUSIVE` at least one `unknown` and none `related`. It is **only a recommendation**: the daemon grants a CI waiver only if the
+  conditions W1 to W6 of [section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver) hold, including that each `evidence` string occurs
+  verbatim in the CI log it cites.
 
 The daemon never believes the agent's `build` or `tests` claims for merging. It uses them as hints and
 re-checks with the gate ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)). The one test
 evidence the gate does rely on beyond CI is the reviewer's re-run of the backport's own test targets (G1), because those
-tests may not be part of the workflow's tier1 groups.
+tests may not be part of the workflow's tier1 groups. The one other agent claim that can change a gate is the CI assessor's
+classification of failed tests, and it counts only after the daemon's own checks W1 to W6 ([section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver)).
 
 ## 7.4 Why a container per job
 
@@ -214,8 +247,8 @@ Decisions of the implementer for the owner's review. Code: `ContainerSupervisor`
 * **Order of the classification** (`BobOutcomeClassifier`): timeout, then the `release` rule (exit 0 passes, no `result.json`), then exit 0 with a valid result, then `OOM_KILLED` (`OOMKilled` or exit 137), then the tail of `bob.jsonl` and, for `BOB_UNAVAILABLE`, the tail of the container's stderr: `BOB_UNAVAILABLE`, `LIMIT_REACHED`, `NON_ZERO_EXIT_<code>`, `INVALID_RESULT`. Only the last event that is not a final `result` counts, and only when it is an `error`: an error Bob recovered from says nothing. A limit is recognised from the message of that event (`code`, absent in Bob 2.1.0, is read if present). Authentication and outage failures are recognised from the stderr lines `Error: Request Failed. Invalid or expired API key.`, `Error: Connection Failed…`, `Error: Server Error…`, `Error: Rate Limit Exceeded…` and the plain transport errors (`ECONNREFUSED`, `ENOTFOUND` and the like); the line must start with `Error:`. Only the last 20 events of the last 64 KiB are read.
 * **Bob outage handling and alerting.** Every `BOB_UNAVAILABLE` pauses the dispatcher for `bob.outage-pause` (default 15 minutes) and increments `bob_unavailable_streak` in `sync_state`. The "third consecutive occurrence raises an alert" rule of 7.5.1 is the global counter `bob_unavailable_streak` (reset by any `SUCCEEDED` job); the supervisor records it and the `bob_unavailable` event carries `streak`. **Opening the alert issue is not done by the supervisor**: it is handled by the central alerting subsystem (WP3.5 / Phase 4 Gateway), which reads `bob_unavailable_streak`. No `alert_raised` event is written by the supervisor, because that event means that the issue was opened.
 * **Bob shapes** are those of section 7.2.2, read from the Bob Shell 2.1.0 source; the fixtures of `src/test/resources/bob-fixtures` follow them and are replaced by real captures in phase 8.
-* **`launch` order.** (1) the job must be `QUEUED`, with the request's attempt and `not_before` elapsed, else `NOT_QUEUED`; (2) `createWorktree`, an empty `jobs/<job_id>/` (mode 0700, a leftover is deleted first), `job.json` (validated; absent for `release`) and the feedback files; (3) **one `FULL` transaction**: `QUEUED -> RUNNING` with `started_at`, `lease_until`, `worktree_path`, the `job_started` event and the daily counter; (4) `podman run`, then `container_id` is recorded. A crash between (3) and (4) leaves a `RUNNING` job without a container, which the first tick after the lease turns into `LOST`. If `podman run` fails the container is removed and the job becomes `LOST` (no attempt consumed), which the next tick requeues. A mirror or file system error before (3) leaves the job `QUEUED` and is thrown to the dispatcher.
-* **Trusted inputs for the reap come from the daemon's own `job_started` event**, never from files in `/workspace/job`: `base_sha` (the commit the workspace was really created at, which also replaces `base_sha` in `job.json`, because the mirror was fetched just before and the tip the dispatcher saw may have moved) and `ci_retriggers_left`. An agent that rewrites `job.json` cannot give itself a CI retrigger or move the base the bundle is checked against.
+* **`launch` order.** (1) the job must be `QUEUED`, with the request's attempt and `not_before` elapsed, else `NOT_QUEUED`; (2) `createWorktree`, an empty `jobs/<job_id>/` (mode 0700, a leftover is deleted first), `job.json` (validated; absent for `release`) and the feedback files (for `ci-assess`, `ci-failure.log` is copied from the private `ci-evidence/` file, which is never mounted); (3) **one `FULL` transaction**: `QUEUED -> RUNNING` with `started_at`, `lease_until`, `worktree_path`, the `job_started` event (for `ci-assess` with `pr_number`, `head_sha` and `ci_run_id`) and the daily counter; (4) `podman run`, then `container_id` is recorded. A crash between (3) and (4) leaves a `RUNNING` job without a container, which the first tick after the lease turns into `LOST`. If `podman run` fails the container is removed and the job becomes `LOST` (no attempt consumed), which the next tick requeues. A mirror or file system error before (3) leaves the job `QUEUED` and is thrown to the dispatcher.
+* **Trusted inputs for the reap come from the daemon's own `job_started` event**, never from files in `/workspace/job`: `base_sha` (the commit the workspace was really created at, which also replaces `base_sha` in `job.json`, because the mirror was fetched just before and the tip the dispatcher saw may have moved) and `ci_retriggers_left`. For a `ci-assess` job they are `pr_number`, `head_sha` and `ci_run_id`, taken from the PR row and the recorded CI run at launch. An agent that rewrites `job.json` cannot give itself a CI retrigger, move the base the bundle is checked against, or change the head or run used by waiver condition W1.
 * **Container.** Name `jchaos-<job_id>`. Mounts: the workspace mounts of `createWorktree`, `/workspace/job` read-write, and `/workspace/ccache` (`$JCHAOS_HOME/ccache`) read-write **for `author`, `review` and `fix` only** (not `triage`, not `release`). **No skills mount**: the skills are baked into the image at `/workspace/skills` (section 7.2.2), so a skills change needs a new image tag. Environment: `JOB_KIND`, `JOBS` (= `build_jobs`), and for agent kinds `BOB_MAX_TURNS`, `BOB_MAX_COST` (from `bob.max-turns.<kind>`, `bob.max-cost.<kind>`) and the proxy variables; `RELEASE_VERSION` and `RELEASE_DATE` for `release`. CPUs = `build_jobs`; memory and pids from `limits.*`.
 * **Reaping** (`tick`, every `supervisor.interval`, one job at a time under `synchronized`; a failure of one job is logged by class name and leaves that job `RUNNING` for the next tick, so a reap is idempotent): evidence first (`container-stderr.log` and `inspect.json`, written by replacing the file, so a symlink planted in `/workspace/job` is not followed), then `result.json` (agent kinds, only on exit 0, at most 1 MiB, read without following links), the schema and `ResultChecker`, then for a `READY` `author` or `fix` result the intake bundle check and the fetch into the mirror (`refs/jchaos/intake/<job_id>`, deleted later with the job directory, section 9), then the classification, then the transition and `podman rm`.
   * `SUCCEEDED`: `FULL` transition with `result_json`, events `job_succeeded` and `result_accepted`, the outage streak is reset, the worktree and intake repository are removed, **the job directory is kept** (logs, `result.json`) for `retention.job-logs` and then deleted by the retention sweep below. The mirror ref `refs/jchaos/intake/<job_id>` of an `author` or `fix` job is kept too, and goes with the job directory.

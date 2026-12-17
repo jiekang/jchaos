@@ -7,6 +7,10 @@ the repository layout, the build system, agent invocation contracts, testing str
 agent rules, work packages (WPs), phase gates, stage-mode acceptance procedure, and risk fallbacks. Anything not
 decided here is decided by the corresponding architecture document.
 
+This document covers the **initial implementation** (phases 1 to 6). Later features are planned in their own files,
+which extend this guide and follow its layout and rules: the CI assessment and CI waiver (`ci-assess`, trigger T15) is in
+[test-review.implementation.md](test-review.implementation.md).
+
 ---
 
 ## 13.1 Repository layout (`jchaos` branch)

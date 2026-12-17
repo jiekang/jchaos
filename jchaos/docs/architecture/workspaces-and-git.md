@@ -19,6 +19,7 @@ $JCHAOS_HOME/
 ├── worktrees/<job_id>/      # per-job git worktree, bind-mounted into the container (UNTRUSTED, see the trust boundary below)
 ├── intake/<job_id>.git/     # daemon-owned bare repository that receives the agent's commits (author and fix jobs)
 ├── jobs/<job_id>/           # job.json, result.json, result.bundle, agent.log, bob.jsonl, build.log, jtreg.log, release.log (UNTRUSTED output)
+├── ci-evidence/<pr>-<sha>-<run_id>/  # daemon-private ci-failure.log for the CI waiver check (0700, file 0600, never mounted)
 ├── ccache/                  # shared compiler cache volume
 ├── backups/                 # daily state.db copies (7 kept)
 └── logs/                    # daemon JSON logs, daily files; files older than 90 days are removed (observability.md)
@@ -26,7 +27,7 @@ $JCHAOS_HOME/
 
 * The daemon refreshes `mirror.git` before creating each worktree (`git worktree add` from the up-to-date
   `origin/master` ref), so the author always starts from the current `master` tip.
-* Worktrees for `fix` and `review` jobs are created from the PR branch tip. A `release` job's worktree is created
+* Worktrees for `fix`, `review`, and `ci-assess` jobs are created from the PR branch tip. A `release` job's worktree is created
   detached at the head of its `release/*` branch, which is the exact `master` commit (`base_sha`) that is to be tagged.
   Because that commit is pinned by the branch, the `master` tip may advance while the release job runs.
 * **Ref namespaces in the mirror.** `origin` heads are fetched normally (`master`, `backport/*`, `release-prep/*`, `release/*`, `jchaos`).
@@ -47,6 +48,7 @@ $JCHAOS_HOME/
   `origin` pointing at a different commit, the daemon raises an alert and does nothing.
 * Worktrees are deleted after a job reaches a terminal state, except failed jobs which keep their worktree and logs for `retention.failed-worktree` (default 3 days) for diagnosis. The daemon deletes `worktrees/<job_id>/` itself, at the path it recorded when it created it, without following symbolic links, and then runs `git worktree prune` on the mirror.
 * **Job directories.** `jobs/<job_id>/` is kept for a `SUCCEEDED` job for `retention.job-logs` (default 14 days), counted from `finished_at`, and then deleted by the supervisor's retention sweep. The worktree and intake repository of a succeeded job are removed at once. A job that is retried (a failed attempt with attempts left, `LOST` or `INTERRUPTED`, or a Bob outage) loses its job directory: the next launch starts with an empty one, so only the last attempt's logs exist. The `events` keep the reasons of the earlier attempts (`failure_reason`, `exit_code`, up to 5 rejection errors). A job that ends `FAILED` keeps worktree, intake repository and job directory for `retention.failed-worktree`.
+* **CI evidence copies.** `ci-evidence/<pr_number>-<head_sha>-<run_id>/ci-failure.log` is the daemon's own copy of the failed-job logs of a CI run (one section of at most 200 KiB per failed job, one directory per head SHA assessed). The watch cycle writes it (atomically, directory 0700, file 0600) when T15 applies, the launch of a `ci-assess` job copies it into `jobs/<job_id>/`, and waiver condition W3 ([section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver)) reads only this copy, because the job directory is writable by the agent. It is never bind-mounted. The daemon deletes the directory when the PR is merged or closed, and the periodic retention sweep deletes every directory whose head SHA is no longer the PR head, whose PR is not open, or that is older than `retention.job-logs` (a backstop). Deletion is by recorded path, without following symbolic links.
 * **Intake refs.** `refs/jchaos/intake/<job_id>` in `mirror.git` ([section 9.1](#91-trust-boundary-the-job-repository-belongs-to-the-agent) rule 2) exists only for a `SUCCEEDED` `author` or `fix` job, and it is the only anchor of the harvested commits between the harvest and the push (the push takes the commit from the mirror, and so does the re-push of the recovery pass); once the branch is pushed and fetched, `refs/remotes/origin/<branch>` is the source of truth. The ref is deleted **with the job directory**: the retention sweep deletes it before it deletes `jobs/<job_id>/` (after `retention.job-logs`), the disk guard deletes it whenever it prunes a job directory early, and a retry (`LOST` or `INTERRUPTED` requeue) or the failed-job sweep deletes the stale ref of an earlier, interrupted reap. So the ref and the `result.bundle` copy expire together. The push step (WP4.5) may delete the ref earlier, after a verified push, but does not have to. The recovery pass also deletes every intake ref whose job row is missing or whose job is not `SUCCEEDED` (WP6.1).
 * **Git identity.** Every commit made by an agent or by the daemon uses `jchaos <jchaos@users.noreply.github.com>`.
   The agent gets it through `git -c user.name=... -c user.email=...` on its commands when git has no identity, and the
@@ -106,7 +108,7 @@ that an agent cannot push or modify issues would not hold. The rules below close
 
    The intake repository is deleted with the job, and kept with a failed job for `retention.failed-worktree`. The ref
    that the fetch creates in the mirror is deleted later, with the job directory (see "Intake refs" in section 9).
-   `triage`, `review`, and `release` jobs have no git harvest: the daemon reads only `result.json` (or `release.log`)
+   `triage`, `review`, `ci-assess`, and `release` jobs have no git harvest: the daemon reads only `result.json` (or `release.log`)
    and the exit code. The `release` container has no network and no secret, so there is nothing to harvest from it.
 3. **Hardened git for every daemon-side call.** All `git` processes of the daemon are built by one factory in the
    `jchaos.git` package (`GitCommand`, work package 2.7). It sets `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`,

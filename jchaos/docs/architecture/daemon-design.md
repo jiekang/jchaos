@@ -56,7 +56,7 @@
 | **Alert Evaluator** | Every 5 minutes, evaluates the alert rules of [section 12](observability.md#12-observability) and opens or comments on the `[jchaos] ALERT` issue. Independent of the Publication Loop, so a stuck publication cannot silence alerts. |
 | **Dispatcher** | Picks queued jobs in priority order while respecting the operating mode ([section 3.5](#35-operating-modes)), the concurrency cap, per-bug exclusivity, the open-PR ceiling, and the pause flag. |
 | **Container Supervisor** | Creates, monitors, times out, and reaps containers. Implements crash detection (OOM, SEGV, timeouts, runtime errors), collects `result.json` and logs, reaps containers, and enforces attempt accounting and retry backoff ([section 7.5](agent-containers.md#75-container-failure-modes-and-crash-recovery-policies)). |
-| **Merge Gate** | Evaluates the deterministic merge conditions on the daemon side before any merge, including the GitHub Actions build and test results for the PR head ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)). |
+| **Merge Gate** | Evaluates the deterministic merge conditions on the daemon side before any merge, including the GitHub Actions build and test results for the PR head ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)). It also owns the **CI waiver check**: it validates the result of a `ci-assess` agent against conditions W1 to W6 and, only if all hold, records the waiver that lets G4 pass for one head SHA and run ([section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver)). The agent never marks a PR itself. |
 | **GitHub Gateway** | The only code that holds `GITHUB_API_KEY`. Wraps REST and authenticated git push with conditional requests, rate-limit handling, and idempotent operations. It paces content-creating calls (issues, comments) to at most one every 5 seconds and backs off on GitHub's secondary rate limits, because the first scan can create hundreds of candidate issues. In stage mode it refuses every operation that changes code, PRs, or refs ([section 3.5](#35-operating-modes)). |
 
 ## 3.3 Lifecycle and recovery
@@ -136,6 +136,8 @@ The steps run in this order, before the dispatcher and watcher start.
 | `release_bump:<tag>` intent recorded | Branch exists, no PR | Verify the branch head holds the expected commit, then open the PR and record `bump_pr`. |
 | `release_bump:<tag>` intent recorded | Branch and PR exist | Record them and skip creation. |
 | `fix` result `CI_UNRELATED` processed | Retrigger commit not on the PR branch | Verify the branch head still equals the head the job started from, push the empty commit, and increment `ci_retriggers` (the `intent` event is the guard against pushing twice). |
+| `ci-assess` result accepted, `ci_waiver_granted` recorded in `ci_runs` | PR comment `ci-waiver:<head_sha>` or label `ci:safe-to-merge` missing | Post the comment (found by its hidden key line, so never twice) and set the label, provided the PR head still equals `head_sha`. If the head moved, set neither and leave the waiver row, which no longer applies (G5). |
+| `ci-assess` job `RUNNING` or result harvested, no waiver decision yet | PR head differs from the job's `head_sha` | Record the result as `ci_assessed`, decide no waiver (W5), and let the trigger table apply to the new head. |
 | Label mismatch | `status:*` differs from SQLite | SQLite wins and the label is rewritten, as in [section 4.3](state-model.md#43-label-vocabulary). |
 
 ### 3.4.5 Supporting requirements
@@ -182,7 +184,7 @@ must be chosen explicitly.
 | `triage` jobs (T1) in agent containers | Runs as in production mode |
 | Ledger watcher | Runs. It reads issues and labels (the control issue for `jchaos-paused`, and system labels so that human edits are reverted) and applies only trigger T1 |
 | Supervisor, backups, disk guard, recovery pass, alerting, `jchaosctl` | Runs as in production mode |
-| `author`, `review`, `fix`, and `release` jobs (T2 to T9), and the triggers T11 to T13 (merge, version-bump PR) | Never created and never dispatched |
+| `author`, `review`, `fix`, `ci-assess`, and `release` jobs (T2 to T9 and T15), and the triggers T11 to T13 (merge, version-bump PR) | Never created and never dispatched |
 | Merge train and Merge Gate | Does not run |
 | Pushes of `backport/*`, `release-prep/*`, and `release/*` branches, PRs, reviews, merges, and release tags | Refused by the Gateway |
 
@@ -223,7 +225,7 @@ all of them resume when production mode is restored.
 
 Stage mode is enforced in three independent places, so that a bug in one of them cannot cause a side effect:
 
-* **Watcher**: it does not insert jobs for triggers T2 to T9, does not act on T11 to T13, and does not promote `staged` candidates.
+* **Watcher**: it does not insert jobs for triggers T2 to T9 and T15, does not act on T11 to T13, and does not promote `staged` candidates.
 * **Dispatcher**: it starts only jobs of kind `triage`, whatever is in the queue.
 * **GitHub Gateway**: it allows only reads and the ledger writes, namely creating and updating candidate issues,
   labels, and comments, and the daily summary. It refuses `git push`, PR creation and update, reviews, merges,

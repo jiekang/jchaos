@@ -50,6 +50,18 @@
 * **Single identity**: the daemon uses one GitHub identity. GitHub does not allow a token owner to approve its own PR, so the
   reviewer verdict is recorded as a PR review comment plus the `review:approved` label, and branch protection on `master`
   must **not** require an approving review from a second account. The Merge Gate ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)) is the enforcement point.
+* **CI waiver (the one place an agent can loosen a gate)**: the `ci-assess` agent can only *recommend* that failed tests are unrelated to a
+  PR. The daemon decides ([section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver)), and the effect of a wrong decision is
+  bounded by construction: only `test-*` jobs can be waived (a build failure never is), only at `HIGH` confidence by default, only when
+  the agent's job list equals the failed jobs reported by GitHub and each quoted log excerpt occurs verbatim in the log the Gateway
+  downloaded (an invented quotation is refused), checked against a private daemon-owned copy under `$JCHAOS_HOME/ci-evidence/` and never against the
+  `ci-failure.log` in the agent-writable job directory, only for at most `ci.waiver.max-failed-jobs` jobs, only for the one head SHA and CI run
+  assessed (any new push voids it), and only on a PR that the reviewer already approved (G1). The agent has no GitHub access and cannot set the
+  `ci:safe-to-merge` label. The label is a mirror that the Merge Gate never reads, since human labels are ignored. The inputs it reads
+  (CI logs, test sources, the diff, the upstream commit) are untrusted and may try to inject instructions, so the skill tells the agent to ignore them, and the daemon
+  checks above do not depend on the agent being uncompromised. The residual risk is a PR that merges with a real regression that a
+  test would have caught. It is accepted for this experiment, and a later release still has to pass CI with **no** waiver
+  ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)). `ci.waiver.enabled=false` removes the feature.
 * **CI trust boundary**: the build and test gate runs on GitHub-hosted ephemeral runners, never on the daemon host. The
   workflow definition executed for a PR is the one in the PR branch, so the path check in [section 8.2](pull-request-lifecycle.md#82-opening-a-pr) (no `.github/`
   changes) is what keeps the gate untampered. `release/*` branches point at existing `master` commits, so they run the

@@ -119,6 +119,25 @@ Conventions the schema relies on:
 * The **order of status mirror**: the candidate row is updated first, the label afterwards ([section 4.3](state-model.md#43-label-vocabulary)).
 * No foreign keys point at `jobs.bug_id`, because release jobs store a tag name there.
 
+### 14.1.1 Migration `V2__ci_assess.sql` (CI assessment and waiver)
+
+Added for [section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver). `V1__schema.sql` is never edited. SQLite cannot
+alter a `CHECK`, so the migration rebuilds `jobs` (create the new table, copy the rows, drop the old table, rename, recreate
+the indexes of V1) with the kind list extended, and adds two nullable columns to `ci_runs`:
+
+```sql
+-- jobs: same columns, constraints, UNIQUE and indexes as V1, with
+--   kind TEXT NOT NULL CHECK (kind IN ('triage', 'author', 'review', 'fix', 'ci-assess', 'release'))
+
+ALTER TABLE ci_runs ADD COLUMN waiver_job_id    TEXT;   -- the ci-assess job whose verdict was accepted (W1 to W6), NULL if no waiver
+ALTER TABLE ci_runs ADD COLUMN waived_jobs_json TEXT;   -- JSON array of the failed test-* job names the waiver covers
+```
+
+G4 holds for a head SHA when the run's `test-*` jobs all succeeded, or when `waiver_job_id` is set and `waived_jobs_json`
+equals the set of failed jobs of `failed_jobs_json`. The row is keyed by `(pr_number, head_sha)`, so a waiver cannot apply
+to any other head. The number of assessments of a PR is derived from the `jobs` rows (`kind = 'ci-assess'`), so no counter
+column is added.
+
 ## 14.2 `sync_state` keys
 
 | Key | Value |
@@ -168,11 +187,61 @@ Conventions the schema relies on:
 * **`result.json`** is validated against `jchaos/skills/jchaos-job-contract/result.schema.json` (`jchaos.result.v1`,
   [section 7.3](agent-containers.md#73-resultjson-contract)). Both schemas use JSON Schema draft 2020-12 and are copied onto the
   daemon's classpath at build time ([implementation guide](../implementation.md#1311-java-package-layout)).
+* **`job.json` for a `ci-assess` job** carries `kind`, `bug_id`, `attempt`, `timeout_min`, `upstream_commit`, `branch`, `head_sha` (the approved PR head), `base_sha`, `pr_number`, and `ci_run_id`, and no `build_jobs` or `test_targets`. Its `feedback` entries are the daemon-written `ci-failure.log` (untrusted), `ci-run.json`, and `ci-history.json` (GitHub-reported). The daemon never trusts these copies for its decision: it re-reads the failed job set from `ci_runs`, and it checks `evidence` against its own private copy of the log (`$JCHAOS_HOME/ci-evidence/<pr_number>-<head_sha>-<run_id>/ci-failure.log`, [section 9](workspaces-and-git.md)), from which the job-directory file is copied at launch.
+
+```json
+{
+  "schema": "jchaos.job.v1",
+  "job_id": "01JABCDEF0123456789XYZ0456",
+  "kind": "ci-assess",
+  "bug_id": "JDK-8212345",
+  "attempt": 1,
+  "timeout_min": 30,
+  "upstream_commit": "0123456789abcdef0123456789abcdef01234567",
+  "branch": "backport/JDK-8212345-fix-npe",
+  "base_sha": "89abcdef0123456789abcdef0123456789abcdef",
+  "head_sha": "fedcba9876543210fedcba9876543210fedcba98",
+  "pr_number": 12,
+  "ci_run_id": 987654321,
+  "feedback": [
+    { "source": "ci", "file": "ci-failure.log" },
+    { "source": "ci", "file": "ci-run.json" },
+    { "source": "ci", "file": "ci-history.json" }
+  ]
+}
+```
+
+* **`result.json` of a `ci-assess` job** (`kind` `ci-assess`, outcome `UNRELATED` / `RELATED` / `INCONCLUSIVE`) adds two
+  fields, `confidence` (`HIGH` / `MEDIUM` / `LOW`) and `failures`, an array with one entry per failed job:
+
+```json
+{
+  "schema": "jchaos.result.v1",
+  "kind": "ci-assess",
+  "bug_id": "JDK-8212345",
+  "outcome": "UNRELATED",
+  "confidence": "HIGH",
+  "summary": "Both failures are a runner timeout in an unrelated jtreg group; the same jobs fail on two other refs.",
+  "failures": [
+    { "job": "test (linux-x64, jdk/tier1 part 2)", "verdict": "unrelated", "category": "infrastructure",
+      "evidence": "java.net.SocketTimeoutException: Read timed out", "note": "Fails the same way on backport/JDK-8200001-x." }
+  ]
+}
+```
+
+  The schema requires `confidence` and a non-empty `failures` for this kind, forbids `head_sha`, `prerequisites`, `build`, and `tests`, and ties
+  `outcome` to `failures[].verdict` (`unrelated`, `related`, or `unknown`): `UNRELATED` only when every verdict is `unrelated`, `RELATED` only when at least one is `related`, and `INCONCLUSIVE` only when at least one is `unknown` and none is `related`. `category` is one of `flaky-test`,
+  `infrastructure`, `preexisting`, `unrelated-area`, `caused-by-change`, and is not tied to `verdict` (the daemon takes no decision from it). `evidence` is at most 500 characters.
 * The daemon applies checks the schemas cannot express: `head_sha` equals the tip of the delivered `result.bundle` (and descends from `base_sha`), `bug_id` and `kind`
   equal the job's, `prerequisites[].commit` exists upstream and its subject starts with the bug ID
   ([section 5.3.1](jobs-and-scheduling.md#531-prerequisite-sequencing-and-cascading-failures)), and a `fix` result of
-  `CI_UNRELATED` is accepted only while `ci_retriggers_left` was above 0. Feedback files are named
-  `review-<review_id>.md`, `ci-failure.log`, and `conflict.txt`.
+  `CI_UNRELATED` is accepted only while `ci_retriggers_left` was above 0, and, for a `ci-assess` result, the waiver
+  conditions W1 to W6 of [section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver) (the `failures[].job` set equals the failed jobs
+  in `ci_runs`, and every `evidence` string occurs verbatim in the daemon's private copy of `ci-failure.log`, never the job-directory file). A `ci-assess` result that fails these checks is
+  still a valid result (it is recorded and shown to the next `fix` job as `ci-assessment.md`), it just grants no waiver. Feedback files are named
+  `review-<review_id>.md`, `ci-failure.log`, `ci-run.json`, `ci-history.json`, `ci-assessment.md`, and `conflict.txt`.
+  The `feedback[].source` of a file is `review`, `ci` (`ci-failure.log`, `ci-run.json`, `ci-history.json`), `conflict`, or
+  `ci-assessment` (`ci-assessment.md`), so a `fix` agent can tell untrusted assessor output from CI logs.
 
 ## 14.4 Operator command files
 
@@ -251,7 +320,7 @@ object. Fields marked in the table are the minimum, and more may be added.
 | | `status_changed` | Any status transition | `from`, `to`, `reason` |
 | | `triage_verdict` | Triage result accepted | `outcome`, `security` |
 | | `prerequisite_added`, `prerequisite_unresolved` | Prerequisite recorded, or failed to resolve | `prerequisite_bug_id`, `commit` |
-| Job | `job_queued`, `job_started`, `job_succeeded`, `job_failed`, `job_lost`, `job_interrupted`, `job_cancelled` | Job state transitions | `kind`, `attempt`, `failure_reason` (failed), `exit_code` |
+| Job | `job_queued`, `job_started`, `job_succeeded`, `job_failed`, `job_lost`, `job_interrupted`, `job_cancelled` | Job state transitions | `kind`, `attempt`, `failure_reason` (failed), `exit_code`; `job_started` of a `ci-assess` job also `pr_number`, `head_sha`, `ci_run_id` (the trusted inputs of waiver condition W1, [section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver)) |
 | | `container_crash` | Abnormal container end | `exit_code`, `oom_killed`, `failure_reason` |
 | | `bob_unavailable` | Bob authentication or outage error | `streak` |
 | | `result_accepted`, `result_rejected` | `result.json` checked | `outcome`, or `errors` |
@@ -263,6 +332,9 @@ object. Fields marked in the table are the minimum, and more may be added.
 | | `ci_run_observed` | CI results recorded | `head_sha`, `run_id`, `conclusion`, `failed_jobs` |
 | | `gate_evaluated` | Merge Gate evaluated | `head_sha`, per gate `G1` to `G5` pass or fail |
 | | `ci_retrigger` | Empty retrigger commit pushed | `head_sha`, `count`, `cause` (`ci_unrelated`, `ci_unavailable`) |
+| | `ci_assessed` | A `ci-assess` result was accepted as valid | `head_sha`, `run_id`, `outcome`, `confidence`, `failed_jobs` |
+| | `ci_waiver_granted`, `ci_waiver_refused` | The daemon applied W1 to W6 to an assessment | `head_sha`, `run_id`, `jobs` (granted), or `condition` (`W1` to `W6`, refused) |
+| | `ci_assess_unavailable` | A `ci-assess` job exhausted its attempts, so T8 proceeds | `head_sha`, `run_id`, `failure_reason` |
 | | `branch_updated`, `pr_merged`, `pr_closed` | Train update, merge, closure | `merge_commit` or `reason` |
 | | `janitor` | The stale-PR pass acted | `action`, `pr` |
 | Release | `release_missed` | A due entry was superseded | `tag` |
