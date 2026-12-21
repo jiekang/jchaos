@@ -15,6 +15,8 @@ import java.util.OptionalLong;
  * @param conclusion     the GitHub run conclusion
  * @param failedJobsJson JSON array of the failed {@code build-*} and {@code test-*} jobs
  * @param observedAt     when the daemon last read the run
+ * @param waiverJobId    the {@code ci-assess} job whose verdict was accepted (W1 to W6), empty if no waiver (V2)
+ * @param waivedJobsJson JSON array of the failed {@code test-*} job names the waiver covers, empty if no waiver (V2)
  */
 public record CiRun(
         int prNumber,
@@ -24,7 +26,23 @@ public record CiRun(
         Optional<String> status,
         Optional<String> conclusion,
         Optional<String> failedJobsJson,
-        Instant observedAt) {
+        Instant observedAt,
+        Optional<String> waiverJobId,
+        Optional<String> waivedJobsJson) {
+
+    /** A row with no waiver, which is what every observation of a CI run writes. */
+    public CiRun(
+            int prNumber,
+            String headSha,
+            OptionalLong runId,
+            Optional<String> baseSha,
+            Optional<String> status,
+            Optional<String> conclusion,
+            Optional<String> failedJobsJson,
+            Instant observedAt) {
+        this(prNumber, headSha, runId, baseSha, status, conclusion, failedJobsJson, observedAt, Optional.empty(),
+                Optional.empty());
+    }
 
     /** Daemon-set {@code status} of a head for which no run appeared within {@code ci.start-timeout} (T14). */
     public static final String STATUS_NOT_STARTED = "not_started";

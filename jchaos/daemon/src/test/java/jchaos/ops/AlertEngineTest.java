@@ -204,6 +204,79 @@ class AlertEngineTest {
         assertThat(store.countEvents(EventTypes.ALERT_RAISED, NOW.minusSeconds(60))).isEqualTo(1);
     }
 
+    private void ciAssessUnavailable(Instant at, int pr) {
+        SqliteStateStore writerStore =
+                SqliteStateStore.open(home.resolve(StoreBeans.DATABASE_FILE), Clock.fixed(at, ZoneOffset.UTC));
+        writerStore.appendEvent(NewEvent.of(EventTypes.CI_ASSESS_UNAVAILABLE)
+                .bug("JDK-" + (8000000 + pr))
+                .with("head_sha", "0123456789abcdef0123456789abcdef01234567")
+                .with("run_id", 99)
+                .with("pr_number", pr)
+                .with("failure_reason", "RESULT_INVALID"));
+        writerStore.close();
+    }
+
+    private void evaluateCiAssessUnavailable() {
+        store = SqliteStateStore.open(home.resolve(StoreBeans.DATABASE_FILE), CLOCK);
+        alertEngine = new AlertEngine(gateway, store, TestConfig.of(home), CLOCK);
+        alertEngine.evaluateAll(ctx);
+    }
+
+    private long ciAssessUnavailableAlerts() {
+        return store.eventsByType(EventTypes.ALERT_RAISED, 0, 100).stream()
+                .filter(e -> e.detailJson().orElse("").contains("\"rule\":\"ci_assess_unavailable\""))
+                .count();
+    }
+
+    @Test
+    void ciAssessUnavailableForTwoPrsRaisesNoAlert() {
+        store.close();
+        ciAssessUnavailable(NOW.minus(Duration.ofHours(2)), 11);
+        ciAssessUnavailable(NOW.minus(Duration.ofHours(1)), 12);
+
+        evaluateCiAssessUnavailable();
+
+        assertThat(ciAssessUnavailableAlerts()).isZero();
+    }
+
+    @Test
+    void ciAssessUnavailableForThreePrsRaisesOneAlertOnTheTick() {
+        store.close();
+        ciAssessUnavailable(NOW.minus(Duration.ofHours(3)), 11);
+        ciAssessUnavailable(NOW.minus(Duration.ofHours(2)), 12);
+        ciAssessUnavailable(NOW.minus(Duration.ofHours(1)), 13);
+
+        evaluateCiAssessUnavailable();
+        alertEngine.evaluateAll(ctx);
+
+        assertThat(ciAssessUnavailableAlerts()).isEqualTo(1);
+        assertThat(gateway.issues()).hasSize(1);
+    }
+
+    @Test
+    void ciAssessUnavailableThreeTimesForTheSamePrRaisesNoAlert() {
+        store.close();
+        ciAssessUnavailable(NOW.minus(Duration.ofHours(3)), 11);
+        ciAssessUnavailable(NOW.minus(Duration.ofHours(2)), 11);
+        ciAssessUnavailable(NOW.minus(Duration.ofHours(1)), 11);
+
+        evaluateCiAssessUnavailable();
+
+        assertThat(ciAssessUnavailableAlerts()).isZero();
+    }
+
+    @Test
+    void ciAssessUnavailableOlderThan24HoursDoesNotCount() {
+        store.close();
+        ciAssessUnavailable(NOW.minus(Duration.ofHours(25)), 11);
+        ciAssessUnavailable(NOW.minus(Duration.ofHours(2)), 12);
+        ciAssessUnavailable(NOW.minus(Duration.ofHours(1)), 13);
+
+        evaluateCiAssessUnavailable();
+
+        assertThat(ciAssessUnavailableAlerts()).isZero();
+    }
+
     @Test
     void dbRebuiltTriggersAlert() {
         store.appendEvent(NewEvent.of(EventTypes.DB_REBUILT).with("reason", "corruption"));

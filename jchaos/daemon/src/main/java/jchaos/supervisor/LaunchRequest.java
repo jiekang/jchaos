@@ -14,7 +14,9 @@ import jchaos.result.JobInput;
  * @param input   the job input ({@code release} jobs write no {@code job.json}, the input only carries the ids)
  * @param base    where the workspace starts: the {@code master} tip, the PR branch, or the release branch head
  * @param files   the feedback files of {@code job.json} ({@code review-<id>.md}, {@code ci-failure.log},
- *                {@code conflict.txt}), by name, written to {@code /workspace/job} before the container starts
+ *                {@code ci-run.json}, {@code ci-history.json}, {@code ci-assessment.md}, {@code conflict.txt}), by name, written to
+ *                {@code /workspace/job} before the container starts. For a {@code ci-assess} job the three CI files
+ *                are {@code CiEvidenceStore.launchFiles}, a copy of the daemon-private evidence
  * @param release {@code release} only
  */
 public record LaunchRequest(JobInput input, WorktreeBase base, Map<String, String> files, Optional<ReleaseVersion> release) {
@@ -32,7 +34,7 @@ public record LaunchRequest(JobInput input, WorktreeBase base, Map<String, Strin
         }
     }
 
-    static final Pattern FILE_NAME = Pattern.compile("review-[A-Za-z0-9_-]{1,64}\\.md|ci-failure\\.log|conflict\\.txt");
+    static final Pattern FILE_NAME = Pattern.compile("review-[A-Za-z0-9_-]{1,64}\\.md|ci-failure\\.log|ci-run\\.json|ci-history\\.json|ci-assessment\\.md|conflict\\.txt");
     static final int MAX_FILE_BYTES = 1 << 20;
 
     public LaunchRequest {

@@ -358,6 +358,42 @@ class SqliteStateStoreTest {
         assertThat(store.ciRun(12, SHA_B)).isEmpty();
     }
 
+    @Test
+    void recordsAndClearsACiWaiverForOneRunOnly() {
+        CiRun failed = new CiRun(12, SHA_A, OptionalLong.of(99), Optional.empty(), Optional.of("completed"), Optional.of("failure"), Optional.of("[\"test-linux\"]"), T0);
+        store.run(Durability.NORMAL, w -> w.upsertCiRun(failed));
+        assertThat(store.ciRun(12, SHA_A)).hasValueSatisfying(r -> {
+            assertThat(r.waiverJobId()).isEmpty();
+            assertThat(r.waivedJobsJson()).isEmpty();
+        });
+
+        assertThat(flag(Durability.FULL, w -> w.recordCiWaiver(12, SHA_A, 98, "J1", "[\"test-linux\"]"))).as("another run").isFalse();
+        assertThat(flag(Durability.FULL, w -> w.recordCiWaiver(12, SHA_B, 99, "J1", "[\"test-linux\"]"))).as("another head").isFalse();
+        assertThat(flag(Durability.FULL, w -> w.recordCiWaiver(12, SHA_A, 99, "J1", "[\"test-linux\"]"))).isTrue();
+        assertThat(store.ciRun(12, SHA_A)).hasValueSatisfying(r -> {
+            assertThat(r.waiverJobId()).contains("J1");
+            assertThat(r.waivedJobsJson()).contains("[\"test-linux\"]");
+        });
+
+        // observing the same run again keeps the waiver
+        store.run(Durability.NORMAL, w -> w.upsertCiRun(failed));
+        assertThat(store.ciRun(12, SHA_A).orElseThrow().waiverJobId()).contains("J1");
+
+        // a different run (retrigger) or a different failed set drops it
+        store.run(Durability.NORMAL, w -> w.upsertCiRun(new CiRun(12, SHA_A, OptionalLong.of(100), Optional.empty(), Optional.of("completed"), Optional.of("failure"), Optional.of("[\"test-linux\"]"), T0)));
+        assertThat(store.ciRun(12, SHA_A).orElseThrow().waiverJobId()).isEmpty();
+        assertThat(store.ciRun(12, SHA_A).orElseThrow().waivedJobsJson()).isEmpty();
+
+        assertThat(flag(Durability.FULL, w -> w.recordCiWaiver(12, SHA_A, 100, "J2", "[\"test-linux\"]"))).isTrue();
+        store.run(Durability.NORMAL, w -> w.upsertCiRun(new CiRun(12, SHA_A, OptionalLong.of(100), Optional.empty(), Optional.of("completed"), Optional.of("failure"), Optional.of("[\"test-linux\",\"test-mac\"]"), T0)));
+        assertThat(store.ciRun(12, SHA_A).orElseThrow().waiverJobId()).isEmpty();
+
+        assertThat(flag(Durability.FULL, w -> w.recordCiWaiver(12, SHA_A, 100, "J3", "[\"test-linux\"]"))).isTrue();
+        assertThat(flag(Durability.FULL, w -> w.clearCiWaiver(12, SHA_A))).isTrue();
+        assertThat(flag(Durability.FULL, w -> w.clearCiWaiver(12, SHA_A))).as("nothing left to clear").isFalse();
+        assertThat(store.ciRun(12, SHA_A).orElseThrow().waiverJobId()).isEmpty();
+    }
+
     // ---- events, intents
 
     @Test
@@ -615,7 +651,7 @@ class SqliteStateStoreTest {
         store.close();
         // reopening runs Flyway again: a no-op
         open();
-        assertThat(store.first("SELECT count(*) FROM flyway_schema_history WHERE success = 1", rs -> rs.getInt(1))).contains(1);
+        assertThat(store.first("SELECT count(*) FROM flyway_schema_history WHERE success = 1", rs -> rs.getInt(1))).contains(2);
     }
 
     @Test

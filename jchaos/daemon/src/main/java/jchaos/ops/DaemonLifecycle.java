@@ -116,6 +116,7 @@ public class DaemonLifecycle {
         } catch (EnvSecrets.InvalidSecretsException e) {
             throw new StartupException("invalid credentials: " + e.getMessage(), e);
         }
+        jchaos.config.JchaosConfigValidator.warnings(config).forEach(LOG::warn);
         for (DoctorCheck check : startupChecks) {
             runStartupCheck(check);
         }

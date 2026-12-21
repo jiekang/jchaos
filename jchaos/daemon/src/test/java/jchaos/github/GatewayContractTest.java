@@ -28,6 +28,7 @@ class GatewayContractTest {
                         "status:closed",
                         "status:failed",
                         "review:approved",
+                        "ci:safe-to-merge",
                         "cpu-security",
                         "jchaos-paused");
     }
@@ -35,6 +36,7 @@ class GatewayContractTest {
     @Test
     void humanLabelsAreNotSystemOwned() {
         assertThat(Labels.isSystemOwned("status:merged")).isTrue();
+        assertThat(Labels.isSystemOwned("ci:safe-to-merge")).isTrue();
         assertThat(Labels.isSystemOwned("cpu-security")).isTrue();
         assertThat(Labels.isSystemOwned("some-human-label")).isFalse();
         assertThat(Labels.isSystemOwned("jchaos-paused")).isFalse();

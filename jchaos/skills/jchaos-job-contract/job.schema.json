@@ -4,14 +4,18 @@
   "title": "jchaos agent job input",
   "description": "Written by the daemon to /workspace/job/job.json before a container starts. Agents ignore unknown fields.",
   "type": "object",
-  "required": ["schema", "job_id", "kind", "bug_id", "attempt", "build_jobs", "timeout_min", "upstream_commit"],
+  "required": ["schema", "job_id", "kind", "bug_id", "attempt", "timeout_min", "upstream_commit"],
   "properties": {
     "schema": { "const": "jchaos.job.v1" },
     "job_id": { "type": "string", "minLength": 1 },
-    "kind": { "enum": ["triage", "author", "review", "fix"] },
+    "kind": { "enum": ["triage", "author", "review", "fix", "ci-assess"] },
     "bug_id": { "type": "string", "pattern": "^JDK-[0-9]{7,}$" },
     "attempt": { "type": "integer", "minimum": 1 },
-    "build_jobs": { "type": "integer", "minimum": 1 },
+    "build_jobs": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Required for every kind except ci-assess, which runs no build."
+    },
     "timeout_min": { "type": "integer", "minimum": 1 },
     "upstream_commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "branch": { "type": "string" },
@@ -28,25 +32,35 @@
       "minimum": 0,
       "description": "fix only: how many empty-commit CI retriggers the daemon will still make for this PR (limits.max-ci-retriggers minus those used). At 0 the outcome CI_UNRELATED is not available."
     },
+    "ci_run_id": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "ci-assess only: the id of the GitHub Actions run whose failed test-* jobs are assessed."
+    },
     "feedback": {
       "type": "array",
       "items": {
         "type": "object",
         "required": ["source", "file"],
         "properties": {
-          "source": { "enum": ["review", "ci", "conflict"] },
-          "file": { "type": "string", "description": "File name under /workspace/job: review-<review_id>.md (review), ci-failure.log (ci), conflict.txt (conflict)." }
+          "source": { "enum": ["review", "ci", "conflict", "ci-assessment"] },
+          "file": { "type": "string", "description": "File name under /workspace/job: review-<review_id>.md (review), ci-failure.log, ci-run.json or ci-history.json (ci), conflict.txt (conflict), ci-assessment.md (ci-assessment: untrusted output of a ci-assess job, not a CI log)." }
         }
       }
     }
   },
   "allOf": [
     {
-      "if": { "properties": { "kind": { "enum": ["author", "fix", "review"] } }, "required": ["kind"] },
+      "if": { "properties": { "kind": { "const": "ci-assess" } }, "required": ["kind"] },
+      "then": { "required": ["ci_run_id"] },
+      "else": { "required": ["build_jobs"] }
+    },
+    {
+      "if": { "properties": { "kind": { "enum": ["author", "fix", "review", "ci-assess"] } }, "required": ["kind"] },
       "then": { "required": ["branch", "base_sha"] }
     },
     {
-      "if": { "properties": { "kind": { "enum": ["fix", "review"] } }, "required": ["kind"] },
+      "if": { "properties": { "kind": { "enum": ["fix", "review", "ci-assess"] } }, "required": ["kind"] },
       "then": { "required": ["head_sha", "pr_number"] }
     },
     {

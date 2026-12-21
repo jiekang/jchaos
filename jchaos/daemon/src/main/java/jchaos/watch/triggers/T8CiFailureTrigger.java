@@ -58,6 +58,21 @@ public final class T8CiFailureTrigger {
             Optional<CiRun> ciRun,
             int fixCount,
             int maxFixAttempts) {
+        return evaluate(jobId, candidate, prNumber, headSha, ciRun, fixCount, maxFixAttempts, false);
+    }
+
+    /**
+     * Evaluates CI run outcome for a PR head, with T8 suppression while a ci-assess job for the head is active.
+     */
+    public static Decision evaluate(
+            String jobId,
+            Candidate candidate,
+            int prNumber,
+            String headSha,
+            Optional<CiRun> ciRun,
+            int fixCount,
+            int maxFixAttempts,
+            boolean assessActive) {
         if (candidate.status() != CandidateStatus.PR_OPEN &&
                 candidate.status() != CandidateStatus.REVIEWING &&
                 candidate.status() != CandidateStatus.FIXING) {
@@ -75,6 +90,14 @@ public final class T8CiFailureTrigger {
 
         String conclusion = run.conclusion().orElse("");
         if ("success".equalsIgnoreCase(conclusion)) {
+            return Decision.none();
+        }
+
+        if (run.waiverJobId().isPresent()) {
+            return Decision.none();
+        }
+
+        if (assessActive) {
             return Decision.none();
         }
 

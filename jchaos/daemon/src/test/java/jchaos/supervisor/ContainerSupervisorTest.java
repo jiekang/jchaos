@@ -39,6 +39,8 @@ import jchaos.store.NewJob;
 import jchaos.store.SqliteStateStore;
 import jchaos.store.SyncKeys;
 import jchaos.supervisor.FakePodman.Exit;
+import jchaos.watch.CiEvidence;
+import jchaos.watch.CiEvidenceStore;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -316,6 +318,73 @@ class ContainerSupervisorTest {
         assertThat(jobDir(fix).resolve("ci-failure.log")).hasContent("boom\n");
         assertThat(Files.readString(jobDir(fix).resolve("job.json"))).contains("\"ci_retriggers_left\":2");
         assertThat(lastEvent(fix, EventTypes.JOB_STARTED).detailJson().orElseThrow()).contains("\"ci_retriggers_left\":2");
+    }
+
+    @Test
+    void aLaunchCopiesThePrivateCiEvidenceIntoTheJobDirectoryAndNeverMountsIt() throws IOException {
+        CiEvidenceStore evidence = new CiEvidenceStore(config);
+        evidence.write(12, originSha, 987, new CiEvidence("failure log\n", "{\"run_id\":987}\n", "{\"jobs\":[]}\n"));
+        Map<String, String> files = evidence.launchFiles(12, originSha, 987).orElseThrow();
+        String fix = newJob(JobKind.FIX);
+        JobInput input = JobInput.of(fix, JobKind.FIX, BUG, job(fix).attempt(), 2, 60, upstreamSha)
+                .withBranch(BRANCH, originSha)
+                .withPr(originSha, 12)
+                .withFix(0, List.of(
+                        new JobInput.Feedback("ci", "ci-failure.log"),
+                        new JobInput.Feedback("ci", "ci-run.json"),
+                        new JobInput.Feedback("ci", "ci-history.json")));
+
+        assertThat(supervisor.launch(new LaunchRequest(input, new WorktreeBase.Branch(BRANCH), files, Optional.empty())))
+                .isEqualTo(LaunchResult.STARTED);
+
+        Path privateDirectory = evidence.directory(12, originSha, 987);
+        for (String name : List.of("ci-failure.log", "ci-run.json", "ci-history.json")) {
+            assertThat(Files.readAllBytes(jobDir(fix).resolve(name)))
+                    .isEqualTo(Files.readAllBytes(privateDirectory.resolve(name)));
+            assertThat(java.nio.file.attribute.PosixFilePermissions.toString(
+                            Files.getPosixFilePermissions(jobDir(fix).resolve(name))))
+                    .isEqualTo("rw-------");
+            assertThat(Files.isSameFile(jobDir(fix).resolve(name), privateDirectory.resolve(name))).isFalse();
+        }
+        assertThat(podman.runs.getFirst().mounts())
+                .extracting(m -> m.hostPath().toString())
+                .noneMatch(path -> path.contains("ci-evidence"));
+        assertThat(Files.readString(jobDir(fix).resolve("job.json")))
+                .contains("ci-failure.log")
+                .contains("ci-run.json")
+                .contains("ci-history.json");
+    }
+
+    @Test
+    void theTickRunsTheCiEvidenceSweepAtMostEveryFiveMinutes() {
+        int[] runs = {0};
+        CiEvidenceSweep counting = new CiEvidenceSweep(new CiEvidenceStore(config), null, config) {
+            @Override
+            public int run(Instant now) {
+                runs[0]++;
+                return 0;
+            }
+        };
+        supervisor = new ContainerSupervisor(store, mirror, podman, intake, config, new Secrets() {
+            @Override
+            public String githubApiKey() {
+                return GITHUB_KEY;
+            }
+
+            @Override
+            public String bobApiKey() {
+                return BOB_KEY;
+            }
+        }, clock, counting);
+
+        tick();
+        clock.advance(Duration.ofMinutes(4));
+        tick();
+        assertThat(runs[0]).isEqualTo(1);
+
+        clock.advance(Duration.ofMinutes(1));
+        tick();
+        assertThat(runs[0]).isEqualTo(2);
     }
 
     @Test
@@ -774,6 +843,231 @@ class ContainerSupervisorTest {
 
         tick();
 
+        assertThat(job(id).failureReason()).contains("INVALID_RESULT");
+    }
+
+    // ---- ci-assess
+
+    private static final int PR = 12;
+    private static final long RUN = 987654321L;
+
+    /** A queued {@code ci-assess} job for the PR head {@link #originSha} and run {@link #RUN}, with its evidence. */
+    private String newCiAssess() throws IOException {
+        return newCiAssess(RUN);
+    }
+
+    private String newCiAssess(long run) throws IOException {
+        String id = "01HZ0000000000000000000" + String.format("%03d", ++seq);
+        store.run(Durability.NORMAL, w -> w.insertJob(jchaos.store.CiAssessJob.newJob(
+                id, BUG, new jchaos.store.CiAssessJob.Target(PR, originSha, run))));
+        new CiEvidenceStore(config)
+                .write(PR, originSha, run, new CiEvidence("failure log\n", "{\"run_id\":" + run + "}\n", "{\"jobs\":[]}\n"));
+        return id;
+    }
+
+    private LaunchRequest ciAssessRequest(String id) {
+        long run = jchaos.store.CiAssessJob.targetOf(job(id)).orElseThrow().runId();
+        JobInput input = JobInput.of(id, JobKind.CI_ASSESS, BUG, job(id).attempt(), 2, 30, upstreamSha)
+                .withBranch(BRANCH, originSha)
+                .withPr(originSha, PR)
+                .withCiRun(
+                        run,
+                        List.of(
+                                new JobInput.Feedback("ci", "ci-failure.log"),
+                                new JobInput.Feedback("ci", "ci-run.json"),
+                                new JobInput.Feedback("ci", "ci-history.json")));
+        Map<String, String> files = new CiEvidenceStore(config).launchFiles(PR, originSha, run).orElseThrow();
+        return new LaunchRequest(input, new WorktreeBase.Detached(originSha), files, Optional.empty());
+    }
+
+    private static String ciAssessResult(String outcome, String verdict, String extra) {
+        return """
+                {"schema":"jchaos.result.v1","kind":"ci-assess","bug_id":"%s","outcome":"%s","confidence":"HIGH",
+                 "summary":"Assessed.","failures":[{"job":"test (linux-x64, tier1)","verdict":"%s",
+                 "category":"infrastructure","evidence":"Read timed out","note":"n"}]%s}"""
+                .formatted(BUG, outcome, verdict, extra);
+    }
+
+    private String launchCiAssess() throws IOException {
+        String id = newCiAssess();
+        assertThat(supervisor.launch(ciAssessRequest(id))).isEqualTo(LaunchResult.STARTED);
+        return id;
+    }
+
+    @Test
+    void aCiAssessLaunchRecordsThePrHeadAndRunInTheJobStartedEvent() throws IOException {
+        String id = launchCiAssess();
+
+        String detail = lastEvent(id, EventTypes.JOB_STARTED).detailJson().orElseThrow();
+        assertThat(detail)
+                .contains("\"kind\":\"ci-assess\"")
+                .contains("\"pr_number\":" + PR)
+                .contains("\"head_sha\":\"" + originSha + "\"")
+                .contains("\"ci_run_id\":" + RUN)
+                .contains("\"base_sha\":\"" + originSha + "\"");
+        assertThat(job(id).state()).isEqualTo(JobState.RUNNING);
+    }
+
+    @Test
+    void aCiAssessJobHasAWorktreeAtThePrHeadNoCcacheAndNoBuildJobs() throws IOException {
+        String id = launchCiAssess();
+
+        assertThat(git(worktree(id), "rev-parse", "HEAD").strip()).isEqualTo(originSha);
+        ContainerSpec spec = podman.runs.getFirst();
+        assertThat(spec.mounts()).extracting(m -> m.containerPath()).doesNotContain("/workspace/ccache");
+        assertThat(spec.mounts()).extracting(m -> m.hostPath().toString()).noneMatch(path -> path.contains("ci-evidence"));
+        assertThat(spec.env())
+                .containsEntry("JOB_KIND", "ci-assess")
+                .containsEntry("BOB_MAX_TURNS", "80")
+                .containsEntry("BOB_MAX_COST", "8.0");
+        String jobJson = Files.readString(jobDir(id).resolve("job.json"));
+        assertThat(JobContract.validateJob(jobJson)).isEmpty();
+        assertThat(jobJson)
+                .doesNotContain("build_jobs")
+                .contains("\"ci_run_id\":" + RUN)
+                .contains("\"pr_number\":" + PR);
+        for (String name : List.of("ci-failure.log", "ci-run.json", "ci-history.json")) {
+            assertThat(java.nio.file.attribute.PosixFilePermissions.toString(
+                            Files.getPosixFilePermissions(jobDir(id).resolve(name))))
+                    .isEqualTo("rw-------");
+        }
+        assertThat(jobDir(id).resolve("ci-failure.log")).hasContent("failure log\n");
+    }
+
+    @Test
+    void everyOutcomeIsAcceptedAndRecordedWithoutABundle() throws IOException {
+        long run = RUN;
+        for (String[] row : new String[][] {
+            {"UNRELATED", "unrelated"}, {"RELATED", "related"}, {"INCONCLUSIVE", "unknown"}
+        }) {
+            long thisRun = ++run;
+            podman.script = (spec, workspace, jobDir) -> {
+                Files.writeString(jobDir.resolve("result.json"), ciAssessResult(row[0], row[1], ""));
+                return Exit.exited(0);
+            };
+            String id = newCiAssess(thisRun);
+            assertThat(supervisor.launch(ciAssessRequest(id))).isEqualTo(LaunchResult.STARTED);
+
+            tick();
+
+            assertThat(job(id).state()).as(row[0]).isEqualTo(JobState.SUCCEEDED);
+            assertThat(JobContract.parseResult(job(id).resultJson().orElseThrow()).outcome().name()).isEqualTo(row[0]);
+            assertThat(intake.path(id)).doesNotExist();
+            assertThat(eventTypes(id))
+                    .containsSubsequence(
+                            EventTypes.JOB_STARTED,
+                            EventTypes.JOB_SUCCEEDED,
+                            EventTypes.RESULT_ACCEPTED,
+                            EventTypes.CI_ASSESSED);
+            String detail = lastEvent(id, EventTypes.CI_ASSESSED).detailJson().orElseThrow();
+            assertThat(detail)
+                    .contains("\"head_sha\":\"" + originSha + "\"")
+                    .contains("\"run_id\":" + thisRun)
+                    .contains("\"pr_number\":" + PR)
+                    .contains("\"outcome\":\"" + row[0] + "\"")
+                    .contains("\"confidence\":\"HIGH\"")
+                    .contains("\"failed_jobs\":[\"test (linux-x64, tier1)\"]");
+        }
+    }
+
+    @Test
+    void aJobJsonTheAgentRewroteCannotChangeTheHeadOrTheRunOfTheReap() throws IOException {
+        String other = "d".repeat(40);
+        podman.script = (spec, workspace, jobDir) -> {
+            Path jobJson = jobDir.resolve("job.json");
+            Files.writeString(
+                    jobJson,
+                    Files.readString(jobJson)
+                            .replace(originSha, other)
+                            .replace("\"ci_run_id\":" + RUN, "\"ci_run_id\":1")
+                            .replace("\"pr_number\":" + PR, "\"pr_number\":99"));
+            Files.writeString(jobDir.resolve("result.json"), ciAssessResult("UNRELATED", "unrelated", ""));
+            return Exit.exited(0);
+        };
+        String id = launchCiAssess();
+
+        tick();
+
+        assertThat(job(id).state()).isEqualTo(JobState.SUCCEEDED);
+        String detail = lastEvent(id, EventTypes.CI_ASSESSED).detailJson().orElseThrow();
+        assertThat(detail)
+                .contains("\"head_sha\":\"" + originSha + "\"")
+                .contains("\"run_id\":" + RUN)
+                .contains("\"pr_number\":" + PR)
+                .doesNotContain(other);
+    }
+
+    @Test
+    void aCiAssessResultThatClaimsAHeadIsInvalid() throws IOException {
+        podman.script = (spec, workspace, jobDir) -> {
+            Files.writeString(
+                    jobDir.resolve("result.json"),
+                    ciAssessResult("UNRELATED", "unrelated", ",\"head_sha\":\"" + originSha + "\""));
+            return Exit.exited(0);
+        };
+        String id = launchCiAssess();
+
+        tick();
+
+        assertThat(job(id).failureReason()).contains("INVALID_RESULT");
+        assertThat(eventTypes(id)).doesNotContain(EventTypes.CI_ASSESSED);
+    }
+
+    @Test
+    void anInvalidCiAssessResultIsRetriedAndThenTheAssessmentIsUnavailableWithoutTouchingTheCandidate()
+            throws IOException {
+        build(Map.of("jchaos.limits.max-attempts", "2"));
+        store.run(Durability.NORMAL, w -> w.insertCandidate(new jchaos.store.NewCandidate(BUG, "title", upstreamSha)));
+        var candidateBefore = store.candidate(BUG).orElseThrow();
+        podman.script = (spec, workspace, jobDir) -> {
+            Files.writeString(jobDir.resolve("result.json"), "{\"schema\":\"jchaos.result.v1\"}");
+            return Exit.exited(0);
+        };
+        String id = launchCiAssess();
+
+        tick();
+
+        // the first failure is retried: no verdict yet
+        assertThat(job(id).state()).isEqualTo(JobState.QUEUED);
+        assertThat(job(id).failureReason()).contains("INVALID_RESULT");
+        assertThat(eventTypes(id)).doesNotContain(EventTypes.CI_ASSESS_UNAVAILABLE, EventTypes.CI_ASSESSED);
+
+        clock.advance(Duration.ofMinutes(6));
+        assertThat(supervisor.launch(ciAssessRequest(id))).isEqualTo(LaunchResult.STARTED);
+        assertThat(job(id).attempt()).isEqualTo(2);
+        tick();
+
+        assertThat(job(id).state()).isEqualTo(JobState.FAILED);
+        assertThat(eventTypes(id)).doesNotContain(EventTypes.CI_ASSESSED);
+        String detail = lastEvent(id, EventTypes.CI_ASSESS_UNAVAILABLE).detailJson().orElseThrow();
+        assertThat(detail)
+                .contains("\"head_sha\":\"" + originSha + "\"")
+                .contains("\"run_id\":" + RUN)
+                .contains("\"pr_number\":" + PR)
+                .contains("\"failure_reason\":\"INVALID_RESULT");
+        // never fails the candidate, and is not a fix attempt
+        assertThat(store.candidate(BUG).orElseThrow()).isEqualTo(candidateBefore);
+        assertThat(store.countJobs(BUG, JobKind.FIX)).isZero();
+        assertThat(store.countJobs(BUG, JobKind.CI_ASSESS)).isEqualTo(1);
+    }
+
+    @Test
+    void aCiAssessResultWithoutTheRecordedInputsIsInvalid() throws IOException {
+        podman.script = (spec, workspace, jobDir) -> {
+            Files.writeString(jobDir.resolve("result.json"), ciAssessResult("UNRELATED", "unrelated", ""));
+            return Exit.exited(0);
+        };
+        String id = launchCiAssess();
+        // the job_started event of the attempt is the only source of the head, run and PR: without it nothing is accepted
+        store.run(Durability.FULL, w -> w.appendEvent(jchaos.store.NewEvent.of(EventTypes.JOB_STARTED)
+                .bug(BUG)
+                .job(id)
+                .with("kind", "ci-assess")
+                .with("attempt", 1)));
+
+        tick();
+
+        assertThat(eventTypes(id)).doesNotContain(EventTypes.CI_ASSESSED);
         assertThat(job(id).failureReason()).contains("INVALID_RESULT");
     }
 

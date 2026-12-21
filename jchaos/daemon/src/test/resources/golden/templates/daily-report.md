@@ -20,6 +20,12 @@
 * **PRs closed:** 0
 * **CI retriggers:** 1 (CI_UNRELATED: 1)
 
+## CI Assessment
+* **Assessments:** 0
+* **Waivers granted:** 0
+* **Waivers refused:** 0
+* **Assessments unavailable:** 0
+
 ## Bob Resource Usage
 * **Tokens used:** 125,400
 * **Cost used:** 12.50 Bobcoins

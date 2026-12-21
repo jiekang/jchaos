@@ -155,6 +155,7 @@ public class AlertEngine {
         checkJobLostTwice(ctx);
         checkRepeatedOom(ctx, now.minus(Duration.ofHours(24)));
         checkCiUnavailable(ctx);
+        checkCiAssessUnavailable(ctx, now);
         checkDbRebuilt(ctx);
         checkMissingRequiredLabels(ctx);
         checkGitHubUnreachable(ctx, now);
@@ -271,6 +272,39 @@ public class AlertEngine {
                         "ci_unavailable",
                         "Candidate " + c.bugId() + " failed due to CI unavailability (all retriggers exhausted).",
                         "ci_unavailable:" + c.bugId());
+            }
+        }
+    }
+
+    /**
+     * Alert rule: {@code ci_assess_unavailable} events for 3 different PRs within 24 hours (architecture 12). Computed
+     * from the events on each evaluation, with no {@code sync_state} key; a single event raises nothing, because the
+     * assessment is advisory and the PR continues on T8. The dedupe key is the event that brought the window to 3
+     * different PRs, so further events of the same episode raise nothing again.
+     */
+    public void checkCiAssessUnavailable(OpContext ctx, Instant now) {
+        Instant since = now.minus(Duration.ofHours(24));
+        Set<Integer> prs = new java.util.TreeSet<>();
+        for (Event event : allEventsOfType(EventTypes.CI_ASSESS_UNAVAILABLE)) {
+            if (event.ts().isBefore(since) || event.detailJson().isEmpty()) {
+                continue;
+            }
+            try {
+                int pr = JSON.readTree(event.detailJson().get()).path("pr_number").asInt(0);
+                if (pr > 0) {
+                    prs.add(pr);
+                }
+            } catch (Exception ignored) {
+                // an unreadable event names no PR
+            }
+            if (prs.size() >= 3) {
+                raiseAlert(
+                        ctx,
+                        "ci_assess_unavailable",
+                        "CI assessments were unavailable for " + prs.size() + " different PRs within 24 hours: " + prs
+                                + ". The PRs continue on the CI failure path (T8).",
+                        "ci_assess_unavailable:" + event.id());
+                return;
             }
         }
     }

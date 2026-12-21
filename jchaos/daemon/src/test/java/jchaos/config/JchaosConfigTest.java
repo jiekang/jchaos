@@ -57,6 +57,7 @@ class JchaosConfigTest {
         assertThat(l.maxOpenPrs()).isEqualTo(15);
         assertThat(l.maxAttempts()).isEqualTo(3);
         assertThat(l.maxFixAttempts()).isEqualTo(3);
+        assertThat(l.maxCiAssessments()).isEqualTo(3);
         assertThat(l.maxCiRetriggers()).isEqualTo(2);
         assertThat(l.maxPrerequisiteDepth()).isEqualTo(5);
         assertThat(l.ccacheGb()).isEqualTo(20);
@@ -81,8 +82,87 @@ class JchaosConfigTest {
         assertThat(c.ci().workflow()).isEqualTo("main.yml");
         assertThat(c.ci().timeout()).isEqualTo(Duration.ofMinutes(240));
         assertThat(c.ci().startTimeout()).isEqualTo(Duration.ofMinutes(30));
+        assertThat(c.ci().historyRuns()).isEqualTo(10);
+        assertThat(c.ci().waiver().enabled()).isTrue();
+        assertThat(c.ci().waiver().minConfidence()).isEqualTo(Confidence.HIGH);
+        assertThat(c.ci().waiver().maxFailedJobs()).isEqualTo(3);
+        assertThat(c.timeout().ciAssess()).isEqualTo(Duration.ofMinutes(30));
+        assertThat(c.bob().maxTurns().ciAssess()).isEqualTo(80);
+        assertThat(c.bob().maxCost().ciAssess()).isEqualTo(8.0);
 
         assertThat(JchaosConfigValidator.validate(c)).isEmpty();
+        assertThat(JchaosConfigValidator.warnings(c)).isEmpty();
+    }
+
+    @Test
+    void ciWaiverKeysAreBoundFromTheirDocumentedNames() {
+        JchaosConfig c = config(Map.ofEntries(
+                Map.entry("jchaos.ci.waiver.enabled", "false"),
+                Map.entry("jchaos.ci.waiver.min-confidence", "MEDIUM"),
+                Map.entry("jchaos.ci.waiver.max-failed-jobs", "1"),
+                Map.entry("jchaos.ci.history-runs", "4"),
+                Map.entry("jchaos.limits.max-ci-assessments", "0"),
+                Map.entry("jchaos.timeout.ci-assess", "10m"),
+                Map.entry("jchaos.bob.max-turns.ci-assess", "20"),
+                Map.entry("jchaos.bob.max-cost.ci-assess", "1.5")));
+
+        assertThat(c.ci().waiver().enabled()).isFalse();
+        assertThat(c.ci().waiver().minConfidence()).isEqualTo(Confidence.MEDIUM);
+        assertThat(c.ci().waiver().maxFailedJobs()).isEqualTo(1);
+        assertThat(c.ci().historyRuns()).isEqualTo(4);
+        assertThat(c.limits().maxCiAssessments()).isZero();
+        assertThat(c.timeout().ciAssess()).isEqualTo(Duration.ofMinutes(10));
+        assertThat(c.bob().maxTurns().ciAssess()).isEqualTo(20);
+        assertThat(c.bob().maxCost().ciAssess()).isEqualTo(1.5);
+        assertThat(JchaosConfigValidator.validate(c)).isEmpty();
+    }
+
+    @Test
+    void invalidCiWaiverValuesAreRefused() {
+        JchaosConfig c = config(Map.ofEntries(
+                Map.entry("jchaos.ci.waiver.max-failed-jobs", "0"),
+                Map.entry("jchaos.ci.history-runs", "0"),
+                Map.entry("jchaos.limits.max-ci-assessments", "-1"),
+                Map.entry("jchaos.timeout.ci-assess", "0s"),
+                Map.entry("jchaos.bob.max-turns.ci-assess", "0"),
+                Map.entry("jchaos.bob.max-cost.ci-assess", "0")));
+
+        assertThat(JchaosConfigValidator.validate(c)).containsExactlyInAnyOrder(
+                "jchaos.ci.waiver.max-failed-jobs must be at least 1",
+                "jchaos.ci.history-runs must be at least 1",
+                "jchaos.limits.max-ci-assessments must be at least 0",
+                "jchaos.timeout.ci-assess must be positive",
+                "jchaos.bob.max-turns.ci-assess must be at least 1",
+                "jchaos.bob.max-cost.ci-assess must be positive");
+    }
+
+    @Test
+    void anUnknownMinConfidenceFailsBinding() {
+        for (String value : List.of("SEVERE", "NONE", "")) {
+            Map<String, String> props = new HashMap<>(REQUIRED);
+            props.put("jchaos.ci.waiver.min-confidence", value);
+            assertThatThrownBy(builder(props)::build)
+                    .as("min-confidence '%s'", value)
+                    .hasMessageContaining("jchaos.ci.waiver.min-confidence");
+        }
+    }
+
+    @Test
+    void confidenceLevelsAreOrdered() {
+        assertThat(Confidence.HIGH.atLeast(Confidence.HIGH)).isTrue();
+        assertThat(Confidence.HIGH.atLeast(Confidence.LOW)).isTrue();
+        assertThat(Confidence.MEDIUM.atLeast(Confidence.HIGH)).isFalse();
+        assertThat(Confidence.LOW.atLeast(Confidence.MEDIUM)).isFalse();
+    }
+
+    @Test
+    void onlyAMinConfidenceBelowHighHasAWarning() {
+        assertThat(JchaosConfigValidator.warnings(config(Map.of("jchaos.ci.waiver.min-confidence", "HIGH")))).isEmpty();
+        for (String level : List.of("MEDIUM", "LOW")) {
+            assertThat(JchaosConfigValidator.warnings(config(Map.of("jchaos.ci.waiver.min-confidence", level))))
+                    .hasSize(1)
+                    .allSatisfy(w -> assertThat(w).contains("jchaos.ci.waiver.min-confidence").contains(level));
+        }
     }
 
     @Test
@@ -93,16 +173,19 @@ class JchaosConfigTest {
         assertThat(JchaosConfig.timeoutOf(c.timeout(), JobKind.REVIEW)).isEqualTo(Duration.ofMinutes(60));
         assertThat(JchaosConfig.timeoutOf(c.timeout(), JobKind.FIX)).isEqualTo(Duration.ofMinutes(60));
         assertThat(JchaosConfig.timeoutOf(c.timeout(), JobKind.AUTHOR)).isEqualTo(Duration.ofMinutes(90));
+        assertThat(JchaosConfig.timeoutOf(c.timeout(), JobKind.CI_ASSESS)).isEqualTo(Duration.ofMinutes(30));
         assertThat(JchaosConfig.timeoutOf(c.timeout(), JobKind.RELEASE)).isEqualTo(Duration.ofMinutes(120));
 
         assertThat(JchaosConfig.maxTurnsOf(c.bob().maxTurns(), JobKind.TRIAGE)).isEqualTo(60);
         assertThat(JchaosConfig.maxTurnsOf(c.bob().maxTurns(), JobKind.REVIEW)).isEqualTo(150);
         assertThat(JchaosConfig.maxTurnsOf(c.bob().maxTurns(), JobKind.FIX)).isEqualTo(200);
         assertThat(JchaosConfig.maxTurnsOf(c.bob().maxTurns(), JobKind.AUTHOR)).isEqualTo(300);
+        assertThat(JchaosConfig.maxTurnsOf(c.bob().maxTurns(), JobKind.CI_ASSESS)).isEqualTo(80);
         assertThat(JchaosConfig.maxCostOf(c.bob().maxCost(), JobKind.TRIAGE)).isEqualTo(5.0);
         assertThat(JchaosConfig.maxCostOf(c.bob().maxCost(), JobKind.REVIEW)).isEqualTo(20.0);
         assertThat(JchaosConfig.maxCostOf(c.bob().maxCost(), JobKind.FIX)).isEqualTo(30.0);
         assertThat(JchaosConfig.maxCostOf(c.bob().maxCost(), JobKind.AUTHOR)).isEqualTo(50.0);
+        assertThat(JchaosConfig.maxCostOf(c.bob().maxCost(), JobKind.CI_ASSESS)).isEqualTo(8.0);
 
         assertThatThrownBy(() -> JchaosConfig.maxTurnsOf(c.bob().maxTurns(), JobKind.RELEASE))
                 .isInstanceOf(IllegalArgumentException.class);

@@ -5,13 +5,14 @@
 # /workspace/job (job input and output), /workspace/ccache (compiler cache) and /workspace/skills (the skills, read-only). For the `release` kind it runs release.sh
 # and nothing else (no Bob, no secret). For the agent kinds it links the skills, runs `bob run` in /workspace with the
 # fixed prompt of the kind, and, for `author` and `fix` jobs that made commits, creates /workspace/job/result.bundle with
-# `git bundle create <base_sha>..HEAD` in /workspace/jdk. It writes no result.json: only the agent does, and the daemon
+# `git bundle create <base_sha>..HEAD` in /workspace/jdk. The `ci-assess` kind is a read-only analysis: it runs Bob like the
+# other agent kinds and never makes a bundle (architecture 7.2.5). It writes no result.json: only the agent does, and the daemon
 # validates it. The exit status is Bob's (or release.sh's). Bob's stderr goes to /workspace/job/agent.log and also to the
 # container's own stderr: Bob reports an expired key or an outage there, not in bob.jsonl, and the daemon's classifier
 # reads the container stderr (architecture 7.2.2, 7.5.4).
 #
 # Input (non-secret environment variables, set by the daemon):
-#   JOB_KIND        triage | author | review | fix | release
+#   JOB_KIND        triage | author | review | fix | ci-assess | release
 #   BOB_MAX_TURNS   digits, from bob.max-turns.<kind>        (agent kinds)
 #   BOB_MAX_COST    digits with an optional fraction, bob.max-cost.<kind>   (agent kinds)
 # and the secret BOB_API_KEY (agent kinds), which Bob reads itself. It is never printed and never on a command line.
@@ -32,8 +33,8 @@ die() {
 
 kind="${JOB_KIND:-}"
 case "${kind}" in
-    triage | author | review | fix | release) ;;
-    *) die "JOB_KIND must be triage, author, review, fix or release" ;;
+    triage | author | review | fix | ci-assess | release) ;;
+    *) die "JOB_KIND must be triage, author, review, fix, ci-assess or release" ;;
 esac
 
 if [ "${kind}" = "release" ]; then

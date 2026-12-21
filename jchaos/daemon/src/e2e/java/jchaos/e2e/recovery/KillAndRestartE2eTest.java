@@ -298,6 +298,7 @@ class KillAndRestartE2eTest {
                             .formatted(BUG, seed.fixed());
             case RELEASE -> null;
             case TRIAGE -> throw new IllegalStateException("the candidate is triaged already");
+            case CI_ASSESS -> throw new IllegalStateException("the scenario has no failed CI run to assess");
         };
     }
 

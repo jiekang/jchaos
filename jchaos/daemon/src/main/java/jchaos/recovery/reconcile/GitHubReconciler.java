@@ -26,6 +26,8 @@ import jchaos.model.JobState;
 import jchaos.ops.AlertEngine;
 import jchaos.publish.LabelMirror;
 import jchaos.publish.Publisher;
+import jchaos.publish.Templates;
+import jchaos.store.CiRun;
 import jchaos.release.ReleaseOrchestrator;
 import jchaos.release.ReleaseRecord;
 import jchaos.release.ReleaseState;
@@ -274,23 +276,51 @@ public class GitHubReconciler {
         }
     }
 
-    /** Row 20: SQLite wins over the {@code status:*} labels of the issue. */
+    /** Row 20: SQLite wins over the {@code status:*} labels of the issue and system-owned PR labels. */
     private void reconcileLabels(Candidate candidate, Tally tally) {
-        if (candidate.issueNumber().isEmpty()) {
-            return;
-        }
-        Candidate current = store.candidate(candidate.bugId()).orElse(candidate);
-        if (current.status().isTerminal()) {
-            return;
-        }
-        int number = current.issueNumber().orElse(candidate.issueNumber().getAsInt());
-        gateway.issue(number).ifPresent(issue -> {
-            Set<String> status = issue.labels().stream().filter(Labels.STATUS_LABELS::contains).collect(Collectors.toSet());
-            if (!status.equals(Set.of(current.status().label()))) {
-                gateway.setIssueLabels(OpContext.bug(current.bugId()), number, labelMirror.computeLabels(current));
-                tally.add(ReconcileRow.LABELS);
+        if (candidate.issueNumber().isPresent()) {
+            Candidate current = store.candidate(candidate.bugId()).orElse(candidate);
+            if (!current.status().isTerminal()) {
+                int number = current.issueNumber().orElse(candidate.issueNumber().getAsInt());
+                gateway.issue(number).ifPresent(issue -> {
+                    Set<String> status = issue.labels().stream().filter(Labels.STATUS_LABELS::contains).collect(Collectors.toSet());
+                    if (!status.equals(Set.of(current.status().label()))) {
+                        gateway.setIssueLabels(OpContext.bug(current.bugId()), number, labelMirror.computeLabels(current));
+                        tally.add(ReconcileRow.LABELS);
+                    }
+                });
             }
-        });
+        }
+        if (candidate.prNumber().isPresent() && config.mode() == Mode.PRODUCTION) {
+            int prNumber = candidate.prNumber().getAsInt();
+            gateway.pull(prNumber).ifPresent(pull -> {
+                String headSha = pull.headSha();
+                Optional<CiRun> ciRunOpt = store.ciRun(prNumber, headSha);
+                boolean waived = ciRunOpt.isPresent() && ciRunOpt.get().waiverJobId().isPresent();
+                if (waived) {
+                    String commentKey = "ci-waiver:" + headSha;
+                    Optional<Job> waiverJob = store.job(ciRunOpt.get().waiverJobId().get());
+                    if (waiverJob.isPresent() && waiverJob.get().resultJson().isPresent()) {
+                        JobResult res = JobContract.parseResult(waiverJob.get().resultJson().get());
+                        String body = Templates.ciWaiverBody(res);
+                        gateway.ensureComment(OpContext.bug(candidate.bugId()), prNumber, commentKey, body);
+                    }
+                }
+                boolean approved = pull.labels().contains(Labels.REVIEW_APPROVED);
+                Optional<Job> latestReview = store.latestJob(candidate.bugId(), JobKind.REVIEW)
+                        .filter(j -> j.state() == JobState.SUCCEEDED);
+                if (latestReview.isPresent()) {
+                    Optional<JobResult> revRes = latestReview.flatMap(this::resultOf);
+                    approved = revRes.filter(r -> r.outcome() == Outcome.APPROVE && r.headSha().filter(headSha::equals).isPresent()).isPresent();
+                }
+                Set<String> expected = LabelMirror.pullLabelsFor(approved, waived, candidate.security());
+                Set<String> actual = pull.labels().stream().filter(Labels::isSystemOwned).collect(Collectors.toSet());
+                if (!actual.equals(expected)) {
+                    gateway.setPullLabels(OpContext.bug(candidate.bugId()), prNumber, expected);
+                    tally.add(ReconcileRow.LABELS);
+                }
+            });
+        }
     }
 
     // ---- releases

@@ -53,6 +53,7 @@ public class DefaultGitHubGateway implements GitHubGateway {
 
     private static final String API_VERSION = "2022-11-28";
     private static final String USER_AGENT = "jchaos-daemon";
+    private static final Pattern COMMIT_PATTERN = Pattern.compile("^[0-9a-f]{7,40}$");
     private static final Pattern NEXT_LINK_PATTERN = Pattern.compile("<([^>]+)>;\\s*rel=\"next\"");
     private static final Pattern COMMENT_DEDUPE_PATTERN = Pattern.compile("<!-- jchaos:comment ([^\\r\\n]+?) -->");
 
@@ -733,6 +734,82 @@ public class DefaultGitHubGateway implements GitHubGateway {
             return body;
         }
         return new String(bytes, 0, maxBytes, StandardCharsets.UTF_8);
+    }
+
+    @Override
+    public String jobLogTail(long jobId, int maxBytes) {
+        String path = "/repos/" + repoSlug() + "/actions/jobs/" + jobId + "/logs";
+        ApiResponse resp = send(HttpRequest.newBuilder(uri(path)).GET());
+        if (resp.statusCode() == 404 || resp.statusCode() == 410) {
+            return "";
+        }
+        if (resp.statusCode() != 200) {
+            throw new GitHubUnavailableException("unexpected status getting a job log: " + resp.statusCode(), null);
+        }
+        String body = resp.body();
+        if (body == null) {
+            return "";
+        }
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length <= maxBytes) {
+            return body;
+        }
+        int start = bytes.length - maxBytes;
+        while (start < bytes.length && (bytes[start] & 0xC0) == 0x80) {
+            start++; // inside a multi-byte character: drop its tail
+        }
+        return new String(bytes, start, bytes.length - start, StandardCharsets.UTF_8);
+    }
+
+    @Override
+    public List<WorkflowRun> completedWorkflowRuns(int limit) {
+        if (limit < 1 || limit > 100) {
+            throw new IllegalArgumentException("limit must be 1 to 100");
+        }
+        String path = "/repos/" + repoSlug() + "/actions/workflows/"
+                + URLEncoder.encode(config.ci().workflow(), StandardCharsets.UTF_8)
+                + "/runs?status=completed&event=push&per_page=" + limit;
+        ApiResponse resp = send(HttpRequest.newBuilder(uri(path)).GET());
+        if (resp.statusCode() != 200) {
+            throw new GitHubUnavailableException("unexpected status listing completed runs: " + resp.statusCode(), null);
+        }
+        JsonNode runsNode = parseJson(resp.body()).path("workflow_runs");
+        List<WorkflowRun> list = new ArrayList<>();
+        if (runsNode.isArray()) {
+            for (JsonNode item : runsNode) {
+                Optional<String> conclusion = item.hasNonNull("conclusion")
+                        ? Optional.of(item.path("conclusion").asText())
+                        : Optional.empty();
+                list.add(new WorkflowRun(
+                        item.get("id").asLong(),
+                        item.path("name").asText(""),
+                        item.path("head_sha").asText(""),
+                        item.path("head_branch").asText(""),
+                        item.path("status").asText(""),
+                        conclusion,
+                        Instant.parse(item.path("created_at").asText())));
+            }
+        }
+        return List.copyOf(list);
+    }
+
+    @Override
+    public Optional<Comparison> compare(String base, String head) {
+        if (!COMMIT_PATTERN.matcher(base).matches() || !COMMIT_PATTERN.matcher(head).matches()) {
+            throw new IllegalArgumentException("not a commit id");
+        }
+        String path = "/repos/" + repoSlug() + "/compare/" + base + "..." + head + "?per_page=1";
+        ApiResponse resp = send(HttpRequest.newBuilder(uri(path)).GET());
+        if (resp.statusCode() == 404) {
+            return Optional.empty();
+        }
+        if (resp.statusCode() != 200) {
+            throw new GitHubUnavailableException("unexpected status comparing commits: " + resp.statusCode(), null);
+        }
+        JsonNode root = parseJson(resp.body());
+        String mergeBase = root.path("merge_base_commit").path("sha").asText("");
+        return Optional.of(new Comparison(
+                root.path("status").asText(""), mergeBase.isBlank() ? Optional.empty() : Optional.of(mergeBase)));
     }
 
     @Override

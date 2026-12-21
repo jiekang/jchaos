@@ -16,6 +16,8 @@ import jchaos.fakes.RecordingGitHubGateway;
 import jchaos.fakes.TestConfig;
 import jchaos.github.OpContext;
 import jchaos.publish.Templates;
+import jchaos.store.CandidatePatch;
+import jchaos.store.CiRun;
 import jchaos.store.Durability;
 import jchaos.store.EventTypes;
 import jchaos.store.NewCandidate;
@@ -79,6 +81,62 @@ class DailyReportGeneratorTest {
         assertThat(data.prsMerged()).isEqualTo(1);
         assertThat(data.triageAccepted()).isEqualTo(1);
         assertThat(data.triageSecurity()).isEqualTo(1);
+    }
+
+    @Test
+    void reportShowsAssessmentsWaiverGrantRefusalAndUnavailableCount() {
+        String sha = "0123456789abcdef0123456789abcdef01234567";
+        store.run(Durability.NORMAL, writer -> {
+            writer.insertCandidate(new NewCandidate("JDK-8212345", "Fix NPE", sha));
+            writer.updateCandidate("JDK-8212345", Optional.empty(), CandidatePatch.create().setPrNumber(12));
+            writer.upsertCiRun(new CiRun(12, sha, OptionalLong.of(99), Optional.empty(), Optional.of("completed"),
+                    Optional.of("failure"), Optional.of("[\"test-linux\",\"test-mac\"]"), NOW));
+            writer.recordCiWaiver(12, sha, 99, "J1", "[\"test-linux\",\"test-mac\"]");
+            writer.appendEvent(NewEvent.of(EventTypes.CI_ASSESSED).bug("JDK-8212345").with("pr_number", 12)
+                    .with("outcome", "UNRELATED").with("confidence", "HIGH"));
+            writer.appendEvent(NewEvent.of(EventTypes.CI_ASSESSED).bug("JDK-8212346").with("pr_number", 13)
+                    .with("outcome", "UNRELATED").with("confidence", "MEDIUM"));
+            writer.appendEvent(NewEvent.of(EventTypes.CI_WAIVER_GRANTED).bug("JDK-8212345").with("pr_number", 12)
+                    .with("jobs", java.util.List.of("test-linux", "test-mac")));
+            writer.appendEvent(NewEvent.of(EventTypes.CI_WAIVER_REFUSED).bug("JDK-8212346").with("pr_number", 13)
+                    .with("condition", "W2"));
+            writer.appendEvent(NewEvent.of(EventTypes.CI_ASSESS_UNAVAILABLE).bug("JDK-8212347").with("pr_number", 14)
+                    .with("failure_reason", "RESULT_INVALID"));
+            writer.appendEvent(NewEvent.of(EventTypes.PR_MERGED).bug("JDK-8212345"));
+        });
+
+        Templates.DailyReportData data = generator.computeReportData(DAY);
+        String body = Templates.dailyReportBody(data);
+
+        assertThat(data.ciAssessment().unavailable()).isEqualTo(1);
+        assertThat(body)
+                .contains("""
+                        ## CI Assessment
+                        * **Assessments:** 2
+                          * UNRELATED, HIGH: 1
+                          * UNRELATED, MEDIUM: 1
+                        * **Waivers granted:** 1
+                          * PR #12 merged with a waiver for `test-linux`, `test-mac`
+                        * **Waivers refused:** 1
+                          * PR #13: W2
+                        * **Assessments unavailable:** 1
+                        """);
+    }
+
+    @Test
+    void reportListsNoWaivedJobsForAMergedPrWithoutAWaiver() {
+        String sha = "0123456789abcdef0123456789abcdef01234567";
+        store.run(Durability.NORMAL, writer -> {
+            writer.insertCandidate(new NewCandidate("JDK-8212345", "Fix NPE", sha));
+            writer.updateCandidate("JDK-8212345", Optional.empty(), CandidatePatch.create().setPrNumber(12));
+            writer.upsertCiRun(new CiRun(12, sha, OptionalLong.of(99), Optional.empty(), Optional.of("completed"),
+                    Optional.of("success"), Optional.of("[]"), NOW));
+            writer.appendEvent(NewEvent.of(EventTypes.PR_MERGED).bug("JDK-8212345"));
+        });
+
+        String body = Templates.dailyReportBody(generator.computeReportData(DAY));
+
+        assertThat(body).contains("* **Waivers granted:** 0\n* **Waivers refused:** 0\n");
     }
 
     @Test

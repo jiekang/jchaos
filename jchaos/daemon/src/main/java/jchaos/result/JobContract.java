@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import jchaos.config.Confidence;
 import jchaos.model.JobKind;
 
 /**
@@ -127,6 +128,15 @@ public final class JobContract {
             findings.add(new JobResult.Finding(
                     item.get("severity").asText(), item.get("file").asText(), item.get("note").asText()));
         }
+        List<JobResult.Failure> failures = new ArrayList<>();
+        for (JsonNode item : node.path("failures")) {
+            failures.add(new JobResult.Failure(
+                    item.get("job").asText(),
+                    Verdict.fromWire(item.get("verdict").asText()),
+                    FailureCategory.fromWire(item.get("category").asText()),
+                    item.get("evidence").asText(),
+                    item.get("note").asText()));
+        }
         Optional<JobResult.Build> build = node.has("build")
                 ? Optional.of(new JobResult.Build(node.get("build").get("status").asText(), text(node.get("build"), "log")))
                 : Optional.empty();
@@ -148,7 +158,9 @@ public final class JobContract {
                 adaptations,
                 build,
                 tests,
-                findings);
+                findings,
+                node.has("confidence") ? Optional.of(Confidence.valueOf(node.get("confidence").asText())) : Optional.empty(),
+                failures);
     }
 
     private static Optional<String> text(JsonNode node, String field) {

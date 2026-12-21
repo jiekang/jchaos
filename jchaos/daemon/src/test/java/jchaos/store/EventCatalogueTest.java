@@ -79,7 +79,12 @@ class EventCatalogueTest {
     @Test
     void enumsMatchTheCheckConstraints() {
         assertThat(ddlValues("status")).containsExactlyInAnyOrderElementsOf(wire(CandidateStatus.values()));
-        assertThat(ddlValues("kind")).containsExactlyInAnyOrderElementsOf(wire(JobKind.values()));
+        // V1 lists the kinds of the original schema; V2 rebuilds jobs with ci-assess added
+        assertThat(ddlValues("kind")).containsExactlyInAnyOrderElementsOf(wire(JobKind.values()).stream()
+                .filter(k -> !k.equals("ci-assess"))
+                .toList());
+        assertThat(quoted(checkList(migrationV2(), "kind")))
+                .containsExactlyInAnyOrderElementsOf(wire(JobKind.values()));
         assertThat(ddlValues("state")).containsExactlyInAnyOrderElementsOf(wire(JobState.values()));
 
         Matcher verdict = Pattern.compile("triage_verdict\\s+TEXT CHECK \\(triage_verdict IN \\(([^)]*)\\)\\)")
@@ -136,10 +141,22 @@ class EventCatalogueTest {
     }
 
     private static List<String> ddlValues(String column) {
+        return quoted(checkList(doc, column));
+    }
+
+    private static String checkList(String text, String column) {
         Matcher m = Pattern.compile(column + "\\s+TEXT NOT NULL CHECK \\(" + column + " IN \\(([^)]*)\\)\\)")
-                .matcher(doc);
+                .matcher(text);
         assertThat(m.find()).as("CHECK list of " + column).isTrue();
-        return quoted(m.group(1));
+        return m.group(1);
+    }
+
+    private static String migrationV2() {
+        try {
+            return Files.readString(Path.of("src/main/resources/db/migration/V2__ci_assess.sql"));
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static List<String> quoted(String list) {

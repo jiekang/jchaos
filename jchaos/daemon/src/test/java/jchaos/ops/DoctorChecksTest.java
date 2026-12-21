@@ -66,6 +66,21 @@ class DoctorChecksTest {
     }
 
     @Test
+    void ciWaiverCheckShowsTheKeysAndFlagsAMinConfidenceBelowHigh() {
+        DoctorCheck.Result defaults = new CiWaiverCheck(TestConfig.of(home)).run();
+        DoctorCheck.Result medium =
+                new CiWaiverCheck(TestConfig.of(home, Map.of("jchaos.ci.waiver.min-confidence", "MEDIUM"))).run();
+
+        assertThat(defaults.status()).isEqualTo(DoctorCheck.Status.PASS);
+        assertThat(defaults.message())
+                .isEqualTo("ci.waiver.enabled=true, ci.waiver.min-confidence=HIGH, ci.waiver.max-failed-jobs=3, "
+                        + "ci.history-runs=10, limits.max-ci-assessments=3, timeout.ci-assess=PT30M, "
+                        + "bob.max-turns.ci-assess=80, bob.max-cost.ci-assess=8.0");
+        assertThat(medium.status()).isEqualTo(DoctorCheck.Status.PASS);
+        assertThat(medium.message()).contains("ci.waiver.min-confidence=MEDIUM").contains("warning");
+    }
+
+    @Test
     void permissionsCheckPassesOnAPrivateHomeWithTheFilesTheDaemonCreates() {
         SqliteStateStore.open(home.resolve(StoreBeans.DATABASE_FILE), CLOCK).close();
 
@@ -119,5 +134,28 @@ class DoctorChecksTest {
     void clockSkewCheckFailsWhenApiKeyMissing() {
         ClockSkewCheck check = new ClockSkewCheck(null, new EnvSecrets(Map.of()), CLOCK);
         assertThat(check.run().status()).isEqualTo(DoctorCheck.Status.FAIL);
+    }
+
+    @Test
+    void labelsCheckFailsWhenRequiredLabelIsMissing() {
+        jchaos.fakes.RecordingGitHubGateway gateway = new jchaos.fakes.RecordingGitHubGateway();
+        gateway.removeLabel("ci:safe-to-merge");
+        EnvSecrets secrets = new EnvSecrets(Map.of("GITHUB_API_KEY", "ghp_0123456789abcdefghij"));
+        LabelsCheck check = new LabelsCheck(gateway, secrets);
+
+        DoctorCheck.Result result = check.run();
+        assertThat(result.status()).isEqualTo(DoctorCheck.Status.FAIL);
+        assertThat(result.message()).contains("ci:safe-to-merge");
+    }
+
+    @Test
+    void labelsCheckPassesWhenAllLabelsPresent() {
+        jchaos.fakes.RecordingGitHubGateway gateway = new jchaos.fakes.RecordingGitHubGateway();
+        EnvSecrets secrets = new EnvSecrets(Map.of("GITHUB_API_KEY", "ghp_0123456789abcdefghij"));
+        LabelsCheck check = new LabelsCheck(gateway, secrets);
+
+        DoctorCheck.Result result = check.run();
+        assertThat(result.status()).isEqualTo(DoctorCheck.Status.PASS);
+        assertThat(result.message()).contains("all");
     }
 }

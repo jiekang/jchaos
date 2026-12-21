@@ -213,7 +213,106 @@ public final class Templates {
             Optional<String> releaseActivity,
             Optional<String> versionBumpStatus,
             int stagedCandidates,
-            int stageBlockedOperations) {}
+            int stageBlockedOperations,
+            CiAssessmentReport ciAssessment) {
+
+        /** A report without CI assessment activity. */
+        public DailyReportData(
+                LocalDate date,
+                boolean stageMode,
+                int scansCompleted,
+                int scansStarted,
+                int triageAccepted,
+                int triageExcluded,
+                int triageSecurity,
+                int duplicateBugCommits,
+                int jobsStarted,
+                int jobsSucceeded,
+                int jobsFailed,
+                int jobsLost,
+                int jobsInterrupted,
+                int jobsCancelled,
+                int containerCrashes,
+                int oomKills,
+                int limitReached,
+                int prsOpened,
+                int prsMerged,
+                int prsClosed,
+                int ciRetriggers,
+                int ciUnrelated,
+                long tokensUsed,
+                double costUsed,
+                int turnsUsed,
+                int queuedJobs,
+                int runningJobs,
+                int inFlightCandidates,
+                Optional<String> releaseActivity,
+                Optional<String> versionBumpStatus,
+                int stagedCandidates,
+                int stageBlockedOperations) {
+            this(
+                    date,
+                    stageMode,
+                    scansCompleted,
+                    scansStarted,
+                    triageAccepted,
+                    triageExcluded,
+                    triageSecurity,
+                    duplicateBugCommits,
+                    jobsStarted,
+                    jobsSucceeded,
+                    jobsFailed,
+                    jobsLost,
+                    jobsInterrupted,
+                    jobsCancelled,
+                    containerCrashes,
+                    oomKills,
+                    limitReached,
+                    prsOpened,
+                    prsMerged,
+                    prsClosed,
+                    ciRetriggers,
+                    ciUnrelated,
+                    tokensUsed,
+                    costUsed,
+                    turnsUsed,
+                    queuedJobs,
+                    runningJobs,
+                    inFlightCandidates,
+                    releaseActivity,
+                    versionBumpStatus,
+                    stagedCandidates,
+                    stageBlockedOperations,
+                    CiAssessmentReport.NONE);
+        }
+    }
+
+    /**
+     * The CI assessment part of the daily report (architecture 12).
+     *
+     * @param assessed       {@code ci_assessed} events of the day by outcome, then confidence (a key such as
+     *                       {@code UNRELATED, HIGH}), in key order
+     * @param waiversGranted {@code ci_waiver_granted} events of the day
+     * @param mergedWaivers  for each PR merged that day that carried a waiver, the waived job names
+     * @param refusals       {@code ci_waiver_refused} events of the day, with the failing condition
+     * @param unavailable    {@code ci_assess_unavailable} events of the day
+     */
+    public record CiAssessmentReport(
+            java.util.SortedMap<String, Integer> assessed,
+            int waiversGranted,
+            List<MergedWaiver> mergedWaivers,
+            List<WaiverRefusal> refusals,
+            int unavailable) {
+
+        public static final CiAssessmentReport NONE =
+                new CiAssessmentReport(new java.util.TreeMap<>(), 0, List.of(), List.of(), 0);
+    }
+
+    /** A PR merged with a CI waiver, and the failed jobs the waiver covered. */
+    public record MergedWaiver(int prNumber, List<String> jobs) {}
+
+    /** A refused CI waiver and the condition ({@code W1} to {@code W6}) that failed. */
+    public record WaiverRefusal(int prNumber, String condition) {}
 
     public static String dailyReportBody(DailyReportData data) {
         StringBuilder sb = new StringBuilder();
@@ -247,6 +346,8 @@ public final class Templates {
         sb.append("* **CI retriggers:** ").append(data.ciRetriggers())
                 .append(" (CI_UNRELATED: ").append(data.ciUnrelated()).append(")\n\n");
 
+        appendCiAssessment(sb, data.ciAssessment());
+
         sb.append("## Bob Resource Usage\n");
         sb.append(String.format(java.util.Locale.ROOT, "* **Tokens used:** %,d\n", data.tokensUsed()));
         sb.append(String.format(java.util.Locale.ROOT, "* **Cost used:** %.2f Bobcoins\n", data.costUsed()));
@@ -268,6 +369,28 @@ public final class Templates {
         }
 
         return sb.toString().stripTrailing();
+    }
+
+    private static void appendCiAssessment(StringBuilder sb, CiAssessmentReport report) {
+        sb.append("## CI Assessment\n");
+        int assessed = report.assessed().values().stream().mapToInt(Integer::intValue).sum();
+        sb.append("* **Assessments:** ").append(assessed).append("\n");
+        report.assessed().forEach((key, count) ->
+                sb.append("  * ").append(TextSanitizer.sanitize(key)).append(": ").append(count).append("\n"));
+        sb.append("* **Waivers granted:** ").append(report.waiversGranted()).append("\n");
+        for (MergedWaiver merged : report.mergedWaivers()) {
+            sb.append("  * PR #").append(merged.prNumber()).append(" merged with a waiver for ")
+                    .append(merged.jobs().stream()
+                            .map(job -> "`" + TextSanitizer.sanitize(job) + "`")
+                            .collect(java.util.stream.Collectors.joining(", ")))
+                    .append("\n");
+        }
+        sb.append("* **Waivers refused:** ").append(report.refusals().size()).append("\n");
+        for (WaiverRefusal refusal : report.refusals()) {
+            sb.append("  * PR #").append(refusal.prNumber()).append(": ")
+                    .append(TextSanitizer.sanitize(refusal.condition())).append("\n");
+        }
+        sb.append("* **Assessments unavailable:** ").append(report.unavailable()).append("\n\n");
     }
 
     // ---- Alert Issue / Comment (Architecture 12)
@@ -328,6 +451,44 @@ public final class Templates {
             sb.append("\n");
         }
         return sb.toString();
+    }
+
+    // ---- CI Assessment & Waiver (Architecture 8.3.1)
+
+    public static String ciWaiverBody(jchaos.result.JobResult result) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("## Automated CI Waiver Granted\n\n");
+        sb.append(TextSanitizer.sanitize(result.summary())).append("\n\n");
+        if (!result.failures().isEmpty()) {
+            sb.append("### Waived Jobs\n");
+            for (jchaos.result.JobResult.Failure f : result.failures()) {
+                sb.append("* `").append(TextSanitizer.sanitize(f.job())).append("` (")
+                        .append(f.category().wire()).append("): ")
+                        .append(TextSanitizer.sanitize(f.note())).append("\n");
+            }
+            sb.append("\n");
+        }
+        return sb.toString().stripTrailing();
+    }
+
+    public static String ciAssessmentBody(jchaos.result.JobResult result) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("## Automated CI Assessment: ").append(result.outcome().name());
+        result.confidence().ifPresent(c -> sb.append(" (").append(c.name()).append(" confidence)"));
+        sb.append("\n\n");
+        sb.append(TextSanitizer.sanitize(result.summary())).append("\n\n");
+        if (!result.failures().isEmpty()) {
+            sb.append("### Assessed Jobs\n");
+            for (jchaos.result.JobResult.Failure f : result.failures()) {
+                sb.append("* `").append(TextSanitizer.sanitize(f.job())).append("`: ")
+                        .append(f.verdict().wire()).append(", ")
+                        .append(f.category().wire()).append("\n")
+                        .append("  * Note: ").append(TextSanitizer.sanitize(f.note())).append("\n")
+                        .append("  * Evidence: ").append(TextSanitizer.sanitize(f.evidence())).append("\n");
+            }
+            sb.append("\n");
+        }
+        return sb.toString().stripTrailing();
     }
 
     // ---- Release Issues (Architecture 5.4)

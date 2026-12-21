@@ -83,7 +83,24 @@ public final class JchaosConfigValidator {
         }
         positive(config.ci().timeout(), "jchaos.ci.timeout", p);
         positive(config.ci().startTimeout(), "jchaos.ci.start-timeout", p);
+        atLeast(config.ci().historyRuns(), 1, "jchaos.ci.history-runs", p);
+        atLeast(config.ci().waiver().maxFailedJobs(), 1, "jchaos.ci.waiver.max-failed-jobs", p);
         return List.copyOf(p);
+    }
+
+    /**
+     * Settings that are valid but accept more risk than the defaults. The daemon logs each at startup (architecture
+     * 10.1): {@code ci.waiver.min-confidence} below {@code HIGH}.
+     *
+     * @return one message per warning, empty when there is none
+     */
+    public static List<String> warnings(JchaosConfig config) {
+        Confidence min = config.ci().waiver().minConfidence();
+        if (min.atLeast(Confidence.HIGH)) {
+            return List.of();
+        }
+        return List.of("jchaos.ci.waiver.min-confidence is " + min + ", below HIGH: a CI waiver can be granted on a "
+                + min + " confidence assessment, which accepts more risk than the default");
     }
 
     private static void scan(JchaosConfig.Scan scan, List<String> p) {
@@ -113,6 +130,7 @@ public final class JchaosConfigValidator {
         atLeast(l.maxOpenPrs(), 1, "jchaos.limits.max-open-prs", p);
         atLeast(l.maxAttempts(), 1, "jchaos.limits.max-attempts", p);
         atLeast(l.maxFixAttempts(), 1, "jchaos.limits.max-fix-attempts", p);
+        atLeast(l.maxCiAssessments(), 0, "jchaos.limits.max-ci-assessments", p);
         atLeast(l.maxCiRetriggers(), 0, "jchaos.limits.max-ci-retriggers", p);
         atLeast(l.maxPrerequisiteDepth(), 1, "jchaos.limits.max-prerequisite-depth", p);
         atLeast(l.ccacheGb(), 1, "jchaos.limits.ccache-gb", p);
@@ -125,6 +143,7 @@ public final class JchaosConfigValidator {
         positive(t.review(), "jchaos.timeout.review", p);
         positive(t.fix(), "jchaos.timeout.fix", p);
         positive(t.release(), "jchaos.timeout.release", p);
+        positive(t.ciAssess(), "jchaos.timeout.ci-assess", p);
     }
 
     private static void retry(List<Duration> backoff, List<String> p) {
@@ -146,11 +165,13 @@ public final class JchaosConfigValidator {
         atLeast(t.author(), 1, "jchaos.bob.max-turns.author", p);
         atLeast(t.review(), 1, "jchaos.bob.max-turns.review", p);
         atLeast(t.fix(), 1, "jchaos.bob.max-turns.fix", p);
+        atLeast(t.ciAssess(), 1, "jchaos.bob.max-turns.ci-assess", p);
         JchaosConfig.MaxCost c = bob.maxCost();
         positive(c.triage(), "jchaos.bob.max-cost.triage", p);
         positive(c.author(), "jchaos.bob.max-cost.author", p);
         positive(c.review(), "jchaos.bob.max-cost.review", p);
         positive(c.fix(), "jchaos.bob.max-cost.fix", p);
+        positive(c.ciAssess(), "jchaos.bob.max-cost.ci-assess", p);
     }
 
     private static void proxy(JchaosConfig.Proxy proxy, List<String> p) {

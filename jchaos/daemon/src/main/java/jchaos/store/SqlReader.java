@@ -365,7 +365,9 @@ abstract class SqlReader implements StateReader {
                 optional(rs, "status"),
                 optional(rs, "conclusion"),
                 optional(rs, "failed_jobs_json"),
-                Instant.parse(rs.getString("observed_at")));
+                Instant.parse(rs.getString("observed_at")),
+                optional(rs, "waiver_job_id"),
+                optional(rs, "waived_jobs_json"));
     }
 
     private static Event eventRow(ResultSet rs) throws SQLException {

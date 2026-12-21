@@ -15,6 +15,7 @@ public final class Labels {
     public static final String BACKPORT = "backport";
 
     public static final String REVIEW_APPROVED = "review:approved";
+    public static final String CI_SAFE_TO_MERGE = "ci:safe-to-merge";
     public static final String CPU_SECURITY = "cpu-security";
 
     /** Human kill switch, only valid on the control issue. */
@@ -37,6 +38,7 @@ public final class Labels {
         all.add(BACKPORT);
         all.addAll(status);
         all.add(REVIEW_APPROVED);
+        all.add(CI_SAFE_TO_MERGE);
         all.add(CPU_SECURITY);
         all.add(JCHAOS_PAUSED);
         ALL = Collections.unmodifiableSet(all);
@@ -47,6 +49,7 @@ public final class Labels {
         return BACKPORT.equals(label)
                 || STATUS_LABELS.contains(label)
                 || REVIEW_APPROVED.equals(label)
+                || CI_SAFE_TO_MERGE.equals(label)
                 || CPU_SECURITY.equals(label);
     }
 

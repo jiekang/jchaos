@@ -30,6 +30,7 @@ import jchaos.result.JobInput;
 import jchaos.result.JobResult;
 import jchaos.result.Outcome;
 import jchaos.store.Candidate;
+import jchaos.store.CiAssessJob;
 import jchaos.store.CiRun;
 import jchaos.store.Event;
 import jchaos.store.EventTypes;
@@ -37,6 +38,7 @@ import jchaos.store.Job;
 import jchaos.store.StateStore;
 import jchaos.store.SyncKeys;
 import jchaos.supervisor.LaunchRequest;
+import jchaos.watch.CiEvidenceStore;
 import org.jboss.logging.Logger;
 
 /**
@@ -54,6 +56,9 @@ import org.jboss.logging.Logger;
  *   <li>{@code fix}: detached at the PR branch head. The feedback is derived from state: the latest review that asked
  *       for changes and was not answered by a later fix, the failed CI jobs of the head, and a merge conflict with
  *       {@code master}. In conflict mode {@code base_sha} is the {@code master} tip to merge in, otherwise the head.
+ *   <li>{@code ci-assess}: detached at the PR head the job was queued for (the target in its fingerprint), with the
+ *       three evidence files that {@link CiEvidenceStore#launchFiles} copies from the daemon-private area. No build, so
+ *       {@code job.json} has no {@code build_jobs}; {@code base_sha} is the {@code master} tip.
  *   <li>{@code release}: detached at the recorded release branch commit, with {@code RELEASE_VERSION} and
  *       {@code RELEASE_DATE} of the schedule entry.
  * </ul>
@@ -76,13 +81,19 @@ public class ProductionLaunchPlanner implements LaunchPlanner {
     private final GitHubGateway gateway;
     private final MirrorManager mirror;
     private final ResultProcessor results;
+    private final CiEvidenceStore evidence;
     private final DefaultLaunchPlanner triage;
     private final int hostCores;
 
     @Inject
     public ProductionLaunchPlanner(
-            JchaosConfig config, StateStore store, GitHubGateway gateway, MirrorManager mirror, ResultProcessor results) {
-        this(config, store, gateway, mirror, results, Runtime.getRuntime().availableProcessors());
+            JchaosConfig config,
+            StateStore store,
+            GitHubGateway gateway,
+            MirrorManager mirror,
+            ResultProcessor results,
+            CiEvidenceStore evidence) {
+        this(config, store, gateway, mirror, results, evidence, Runtime.getRuntime().availableProcessors());
     }
 
     ProductionLaunchPlanner(
@@ -91,12 +102,14 @@ public class ProductionLaunchPlanner implements LaunchPlanner {
             GitHubGateway gateway,
             MirrorManager mirror,
             ResultProcessor results,
+            CiEvidenceStore evidence,
             int hostCores) {
         this.config = config;
         this.store = store;
         this.gateway = gateway;
         this.mirror = mirror;
         this.results = results;
+        this.evidence = evidence;
         this.hostCores = hostCores;
         this.triage = new DefaultLaunchPlanner(config, hostCores);
     }
@@ -108,6 +121,7 @@ public class ProductionLaunchPlanner implements LaunchPlanner {
             case AUTHOR -> candidate.flatMap(c -> planAuthor(job, c));
             case REVIEW -> candidate.flatMap(c -> planReview(job, c));
             case FIX -> candidate.flatMap(c -> planFix(job, c));
+            case CI_ASSESS -> candidate.flatMap(c -> planCiAssess(job, c));
             case RELEASE -> planRelease(job);
         };
     }
@@ -194,6 +208,10 @@ public class ProductionLaunchPlanner implements LaunchPlanner {
             feedback.add(new JobInput.Feedback("ci", "ci-failure.log"));
             files.put("ci-failure.log", log);
         });
+        ciAssessmentFeedback(candidate.bugId(), head).ifPresent(assessment -> {
+            feedback.add(new JobInput.Feedback("ci-assessment", "ci-assessment.md"));
+            files.put("ci-assessment.md", assessment);
+        });
         boolean conflict = conflicts(head, tip);
         if (conflict) {
             feedback.add(new JobInput.Feedback("conflict", "conflict.txt"));
@@ -235,6 +253,29 @@ public class ProductionLaunchPlanner implements LaunchPlanner {
                 .map(r -> new ReviewFeedback("review-" + review.get().jobId() + ".md", Templates.reviewBody(r)));
     }
 
+    /**
+     * The newest ci-assess result for this head, if no waiver was granted and no fix finished after it.
+     */
+    private Optional<String> ciAssessmentFeedback(String bugId, String head) {
+        Optional<Job> assess = store.latestJob(bugId, JobKind.CI_ASSESS).filter(j -> j.state() == JobState.SUCCEEDED);
+        if (assess.isEmpty()) {
+            return Optional.empty();
+        }
+        Instant assessed = finishedOf(assess.get());
+        boolean answered = store.jobsOf(bugId).stream()
+                .anyMatch(j -> j.kind() == JobKind.FIX
+                        && j.state() == JobState.SUCCEEDED
+                        && finishedOf(j).isAfter(assessed));
+        if (answered) {
+            return Optional.empty();
+        }
+        Optional<CiAssessJob.Target> target = CiAssessJob.targetOf(assess.get());
+        if (target.isEmpty() || !target.get().headSha().equals(head)) {
+            return Optional.empty();
+        }
+        return resultOf(assess.get()).map(Templates::ciAssessmentBody);
+    }
+
     /** {@code ci-failure.log}: the logs of the first failed jobs of the completed, unsuccessful run of {@code head}. */
     private Optional<String> ciFeedback(int pr, String head) {
         Optional<CiRun> run = store.ciRun(pr, head)
@@ -270,6 +311,44 @@ public class ProductionLaunchPlanner implements LaunchPlanner {
     private static String conflictText(String tip) {
         return "The pull request branch does not merge cleanly onto the base branch.\n"
                 + "Base branch tip to merge in: " + tip + "\n";
+    }
+
+    // ---- ci-assess
+
+    private static final List<JobInput.Feedback> CI_ASSESS_FEEDBACK = List.of(
+            new JobInput.Feedback("ci", CiEvidenceStore.FAILURE_LOG),
+            new JobInput.Feedback("ci", CiEvidenceStore.RUN_JSON),
+            new JobInput.Feedback("ci", CiEvidenceStore.HISTORY_JSON));
+
+    /**
+     * The assessment of the run the job was queued for (its fingerprint), at the PR head of that run. The job waits
+     * ({@code QUEUED}) while the candidate has no such PR, the recorded CI run is not that run, the private evidence is
+     * not complete or the mirror has no base branch. The daemon-private evidence is the only source of the three files.
+     */
+    private Optional<LaunchRequest> planCiAssess(Job job, Candidate candidate) {
+        Optional<CiAssessJob.Target> target = CiAssessJob.targetOf(job);
+        if (target.isEmpty()) {
+            return notYet(job, "the job fingerprint is not a PR number, head SHA and run id");
+        }
+        CiAssessJob.Target assessed = target.get();
+        if (candidate.branch().isEmpty() || candidate.prNumber().isEmpty()
+                || candidate.prNumber().getAsInt() != assessed.prNumber()) {
+            return notYet(job, "the candidate has no such PR");
+        }
+        boolean recorded = store.ciRun(assessed.prNumber(), assessed.headSha())
+                .filter(r -> r.runId().isPresent() && r.runId().getAsLong() == assessed.runId())
+                .isPresent();
+        Optional<String> tip = masterTip();
+        Optional<Map<String, String>> files =
+                evidence.launchFiles(assessed.prNumber(), assessed.headSha(), assessed.runId());
+        if (!recorded || tip.isEmpty() || files.isEmpty()) {
+            return notYet(job, "no recorded CI run, no private evidence, or no base branch in the mirror");
+        }
+        JobInput input = inputOf(job, candidate)
+                .withBranch(candidate.branch().get(), tip.get())
+                .withPr(assessed.headSha(), assessed.prNumber())
+                .withCiRun(assessed.runId(), CI_ASSESS_FEEDBACK);
+        return Optional.of(new LaunchRequest(input, new WorktreeBase.Detached(assessed.headSha()), files.get(), Optional.empty()));
     }
 
     // ---- release

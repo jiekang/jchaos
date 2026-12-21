@@ -41,7 +41,7 @@ class AgentEntrypointTest {
         GitFixture.assumeGit();
         root = Files.createDirectories(dir.resolve("opt"));
         Files.createDirectories(root.resolve("prompts"));
-        for (String kind : List.of("triage", "author", "review", "fix")) {
+        for (String kind : List.of("triage", "author", "review", "fix", "ci-assess")) {
             Files.writeString(root.resolve("prompts").resolve(kind + ".md"), "prompt for " + kind + "\n");
         }
         workspaceRoot = Files.createDirectories(dir.resolve("workspace"));
@@ -158,6 +158,35 @@ class AgentEntrypointTest {
             assertThat(run(Map.of("JOB_KIND", kind, "FAKE_COMMIT", "1")).exit()).isZero();
             assertThat(jobDir.resolve("result.bundle")).as(kind).doesNotExist();
         }
+    }
+
+    @Test
+    void aCiAssessJobRunsBobWithItsPromptAndNeverMakesABundle() throws Exception {
+        // A ci-assess job.json has no usable base_sha for the bundle, and a commit by the agent must not reach the daemon.
+        Files.writeString(jobDir.resolve("job.json"), "{\"kind\": \"ci-assess\", \"base_sha\": \"--output=/tmp/x\"}");
+
+        Run result = run(Map.of("JOB_KIND", "ci-assess", "FAKE_COMMIT", "1"));
+
+        assertThat(result.exit()).isZero();
+        assertThat(fakes.calls("bob")).hasSize(1);
+        assertThat(Files.readString(dir.resolve("stdin"))).isEqualTo("prompt for ci-assess\n");
+        assertThat(jobDir.resolve("result.bundle")).doesNotExist();
+        assertThat(jobDir.resolve("result.json")).doesNotExist();
+        assertThat(Files.readString(jobDir.resolve("bob.jsonl"))).isEqualTo("{\"type\":\"result\"}\n");
+    }
+
+    @Test
+    void aCiAssessJobNeedsTheKeyAndItsPromptLikeTheOtherAgentKinds() throws Exception {
+        assertThat(run(Map.of("JOB_KIND", "ci-assess", "BOB_API_KEY", "")).exit()).isEqualTo(64);
+        Files.delete(root.resolve("prompts/ci-assess.md"));
+        assertThat(run(with("JOB_KIND", "ci-assess")).exit()).isEqualTo(64);
+        assertThat(run(with("JOB_KIND", "ci_assess")).exit()).isEqualTo(64);
+        assertThat(fakes.calls("bob")).isEmpty();
+    }
+
+    @Test
+    void aCiAssessJobPassesBobsExitStatusOn() throws Exception {
+        assertThat(run(Map.of("JOB_KIND", "ci-assess", "FAKE_EXIT", "3")).exit()).isEqualTo(3);
     }
 
     @Test

@@ -235,6 +235,45 @@ class DaemonLifecycleTest {
         daemon.stop();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"HIGH", "MEDIUM", "LOW"})
+    void startWarnsAboutAWaiverMinConfidenceBelowHighOnly(String level) {
+        config = TestConfig.of(home, Map.of("jchaos.ci.waiver.min-confidence", level));
+        List<java.util.logging.LogRecord> records = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                records.add(record);
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+        java.util.logging.Logger logger = java.util.logging.Logger.getLogger(DaemonLifecycle.class.getName());
+        logger.addHandler(handler);
+        DaemonLifecycle daemon = lifecycle(KEYS);
+        try {
+            daemon.start();
+            daemon.stop();
+        } finally {
+            logger.removeHandler(handler);
+        }
+
+        List<String> warnings = records.stream()
+                .filter(r -> r.getLevel().equals(java.util.logging.Level.WARNING))
+                .map(r -> new org.jboss.logmanager.formatters.PatternFormatter("%m").format((org.jboss.logmanager.ExtLogRecord) r))
+                .toList();
+        if (level.equals("HIGH")) {
+            assertThat(warnings).isEmpty();
+        } else {
+            assertThat(warnings).hasSize(1);
+            assertThat(warnings.get(0)).contains("jchaos.ci.waiver.min-confidence").contains(level);
+        }
+    }
+
     @Test
     void startIsIdempotent() {
         DaemonLifecycle daemon = lifecycle(KEYS);

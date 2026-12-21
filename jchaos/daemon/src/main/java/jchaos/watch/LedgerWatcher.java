@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import jchaos.config.JchaosConfig;
 import jchaos.config.Mode;
 import jchaos.github.Conditional;
@@ -28,6 +29,7 @@ import jchaos.model.JobKind;
 import jchaos.model.JobState;
 import jchaos.model.TriageVerdict;
 import jchaos.model.Ulid;
+import jchaos.publish.LabelMirror;
 import jchaos.publish.PublicationLoop;
 import jchaos.result.JobContract;
 import jchaos.result.JobResult;
@@ -35,11 +37,13 @@ import jchaos.result.Outcome;
 import jchaos.store.Candidate;
 import jchaos.store.CandidatePatch;
 import jchaos.store.CandidatePrerequisite;
+import jchaos.store.CiAssessJob;
 import jchaos.store.CiRun;
 import jchaos.store.Durability;
 import jchaos.store.EventTypes;
 import jchaos.store.InsertJobResult;
 import jchaos.store.Job;
+import jchaos.store.JobPatch;
 import jchaos.store.NewEvent;
 import jchaos.store.NewJob;
 import jchaos.store.StateStore;
@@ -74,6 +78,8 @@ public class LedgerWatcher {
     private final jchaos.git.MirrorManager mirror;
     private final jchaos.release.bump.VersionBumpService versionBumpService;
     private final jchaos.release.ReleaseOrchestrator releaseOrchestrator;
+    private final CiEvidenceService ciEvidence;
+    private final jchaos.gate.MergeGate mergeGate;
 
     @Inject
     public LedgerWatcher(
@@ -88,7 +94,9 @@ public class LedgerWatcher {
             jchaos.pr.Janitor janitor,
             jchaos.git.MirrorManager mirror,
             jchaos.release.bump.VersionBumpService versionBumpService,
-            jchaos.release.ReleaseOrchestrator releaseOrchestrator) {
+            jchaos.release.ReleaseOrchestrator releaseOrchestrator,
+            CiEvidenceService ciEvidence,
+            jchaos.gate.MergeGate mergeGate) {
         this.store = store;
         this.gateway = gateway;
         this.config = config;
@@ -101,6 +109,43 @@ public class LedgerWatcher {
         this.mirror = mirror;
         this.versionBumpService = versionBumpService;
         this.releaseOrchestrator = releaseOrchestrator;
+        this.ciEvidence = ciEvidence;
+        this.mergeGate = mergeGate != null ? mergeGate : (mirror != null ? new jchaos.gate.MergeGate(store, mirror) : null);
+    }
+
+    public LedgerWatcher(
+            StateStore store,
+            GitHubGateway gateway,
+            JchaosConfig config,
+            Clock clock,
+            jchaos.watch.prereq.PrerequisiteService prereqService,
+            jchaos.gate.CiTracker ciTracker,
+            jchaos.pr.ResultProcessor resultProcessor,
+            jchaos.gate.train.MergeTrain mergeTrain,
+            jchaos.pr.Janitor janitor,
+            jchaos.git.MirrorManager mirror,
+            jchaos.release.bump.VersionBumpService versionBumpService,
+            jchaos.release.ReleaseOrchestrator releaseOrchestrator,
+            CiEvidenceService ciEvidence) {
+        this(store, gateway, config, clock, prereqService, ciTracker, resultProcessor, mergeTrain, janitor, mirror,
+                versionBumpService, releaseOrchestrator, ciEvidence, null);
+    }
+
+    public LedgerWatcher(
+            StateStore store,
+            GitHubGateway gateway,
+            JchaosConfig config,
+            Clock clock,
+            jchaos.watch.prereq.PrerequisiteService prereqService,
+            jchaos.gate.CiTracker ciTracker,
+            jchaos.pr.ResultProcessor resultProcessor,
+            jchaos.gate.train.MergeTrain mergeTrain,
+            jchaos.pr.Janitor janitor,
+            jchaos.git.MirrorManager mirror,
+            jchaos.release.bump.VersionBumpService versionBumpService,
+            jchaos.release.ReleaseOrchestrator releaseOrchestrator) {
+        this(store, gateway, config, clock, prereqService, ciTracker, resultProcessor, mergeTrain, janitor, mirror,
+                versionBumpService, releaseOrchestrator, null);
     }
 
     public LedgerWatcher(
@@ -109,7 +154,7 @@ public class LedgerWatcher {
             JchaosConfig config,
             Clock clock,
             jchaos.watch.prereq.PrerequisiteService prereqService) {
-        this(store, gateway, config, clock, prereqService, null, null, null, null, null, null, null);
+        this(store, gateway, config, clock, prereqService, null, null, null, null, null, null, null, null);
     }
 
     public LedgerWatcher(StateStore store, GitHubGateway gateway, JchaosConfig config, Clock clock) {
@@ -178,6 +223,9 @@ public class LedgerWatcher {
                 }
                 if (janitor != null) {
                     janitor.runJanitorPass();
+                }
+                if (ciEvidence != null) {
+                    ciEvidence.cleanup();
                 }
             }
 
@@ -548,6 +596,21 @@ public class LedgerWatcher {
         }
     }
 
+    /**
+     * Whether the newest {@code ci-assess} job of the candidate has succeeded for this head and the waiver decision
+     * (granted or refused) is not recorded yet: the job finished after this cycle's results were processed.
+     */
+    private boolean assessmentUndecided(Candidate candidate, String headSha) {
+        Optional<Job> finished = store.latestJob(candidate.bugId(), JobKind.CI_ASSESS)
+                .filter(job -> job.state() == JobState.SUCCEEDED)
+                .filter(job -> CiAssessJob.targetOf(job).map(t -> t.headSha().equals(headSha)).orElse(false));
+        return finished.isPresent()
+                && store.eventsOf(candidate.bugId(), 500).stream()
+                        .noneMatch(e -> (EventTypes.CI_WAIVER_GRANTED.equals(e.type())
+                                        || EventTypes.CI_WAIVER_REFUSED.equals(e.type()))
+                                && e.jobId().filter(finished.get().jobId()::equals).isPresent());
+    }
+
     private void pollCiForOpenPrs() {
         if (ciTracker == null) {
             return;
@@ -567,17 +630,105 @@ public class LedgerWatcher {
                 remoteHead.ifPresent(headSha -> {
                     ciTracker.pollCi(prNumber, headSha);
                     Optional<CiRun> ciRunOpt = store.ciRun(prNumber, headSha);
+
+                    // Reconcile PR labels if remote pull exists
+                    gateway.pull(prNumber).ifPresent(pull -> {
+                        boolean approved = mergeGate != null && mergeGate.evaluateG1(candidate, headSha);
+                        boolean waived = ciRunOpt.isPresent() && ciRunOpt.get().waiverJobId().isPresent();
+                        boolean security = candidate.security();
+                        Set<String> expected = LabelMirror.pullLabelsFor(approved, waived, security);
+                        Set<String> actual = pull.labels().stream().filter(Labels::isSystemOwned).collect(Collectors.toSet());
+                        if (!actual.equals(expected)) {
+                            gateway.setPullLabels(OpContext.bug(candidate.bugId()), prNumber, expected);
+                        }
+                    });
+
+                    // Cancel stale QUEUED ci-assess jobs if head moved or run changed
+                    Optional<Job> activeAssess = store.activeJob(candidate.bugId(), JobKind.CI_ASSESS);
+                    if (activeAssess.isPresent()) {
+                        Job assessJob = activeAssess.get();
+                        if (assessJob.state() == JobState.QUEUED) {
+                            Optional<CiAssessJob.Target> targetOpt = CiAssessJob.targetOf(assessJob);
+                            boolean isStale = targetOpt.isEmpty()
+                                    || targetOpt.get().prNumber() != prNumber
+                                    || !targetOpt.get().headSha().equals(headSha)
+                                    || ciRunOpt.isEmpty()
+                                    || ciRunOpt.get().runId().isEmpty()
+                                    || ciRunOpt.get().runId().getAsLong() != targetOpt.get().runId();
+                            if (isStale) {
+                                store.run(Durability.NORMAL, writer -> {
+                                    JobPatch patch = JobPatch.to(JobState.CANCELLED)
+                                            .setFinishedAt(clock.instant())
+                                            .setFailureReason("stale target")
+                                            .clearContainerId()
+                                            .clearLeaseUntil()
+                                            .clearNotBefore();
+                                    if (writer.transitionJob(assessJob.jobId(), JobState.QUEUED, patch)) {
+                                        writer.appendEvent(NewEvent.of(EventTypes.JOB_CANCELLED)
+                                                .bug(candidate.bugId())
+                                                .job(assessJob.jobId())
+                                                .with("kind", JobKind.CI_ASSESS.wire())
+                                                .with("attempt", assessJob.attempt())
+                                                .with("reason", "stale target"));
+                                    }
+                                });
+                                activeAssess = Optional.empty();
+                            }
+                        }
+                    }
+
+                    // T15: evaluate CI assessment trigger
+                    boolean g1Holds = mergeGate != null && mergeGate.evaluateG1(candidate, headSha);
+                    int assessCount = store.countJobs(candidate.bugId(), JobKind.CI_ASSESS);
+                    int maxAssessments = config.limits().maxCiAssessments();
+                    boolean waiverEnabled = config.ci().waiver().enabled();
+                    String assessJobId = new Ulid(clock).next();
+
+                    jchaos.watch.triggers.T15CiAssessTrigger.Decision t15Decision =
+                            jchaos.watch.triggers.T15CiAssessTrigger.evaluate(
+                                    assessJobId,
+                                    candidate,
+                                    prNumber,
+                                    headSha,
+                                    ciRunOpt,
+                                    g1Holds,
+                                    waiverEnabled,
+                                    assessCount,
+                                    maxAssessments);
+
+                    if (t15Decision.action() == jchaos.watch.triggers.T15CiAssessTrigger.Action.QUEUE_ASSESS
+                            && t15Decision.target().isPresent()) {
+                        if (ciEvidence != null && ciRunOpt.isPresent()) {
+                            ciEvidence.ensureEvidence(candidate, ciRunOpt.get());
+                        }
+                        store.run(Durability.NORMAL, writer -> {
+                            CiAssessJob.enqueue(writer, assessJobId, candidate.bugId(), t15Decision.target().get());
+                        });
+                        activeAssess = store.activeJob(candidate.bugId(), JobKind.CI_ASSESS);
+                    } else if (activeAssess.isPresent() && ciEvidence != null && ciRunOpt.isPresent()) {
+                        ciEvidence.ensureEvidence(candidate, ciRunOpt.get());
+                    }
+
+                    // T8: evaluate CI failure trigger (suppressed while ci-assess for this head is active)
+                    boolean assessActive = activeAssess.isPresent()
+                            && activeAssess.get().state().isActive()
+                            && CiAssessJob.targetOf(activeAssess.get()).map(t -> t.headSha().equals(headSha)).orElse(false);
+                    // A job that finished after this cycle processed the results has no decision yet: T8 waits for
+                    // the next cycle, which grants or refuses the waiver first (a fix queued now would be wasted).
+                    assessActive = assessActive || assessmentUndecided(candidate, headSha);
+
                     int fixCount = store.countJobs(candidate.bugId(), JobKind.FIX);
                     int maxFixAttempts = config.limits().maxFixAttempts();
-                    String jobId = new Ulid(clock).next();
+                    String fixJobId = new Ulid(clock).next();
                     jchaos.watch.triggers.T8CiFailureTrigger.Decision decision = jchaos.watch.triggers.T8CiFailureTrigger.evaluate(
-                            jobId,
+                            fixJobId,
                             candidate,
                             prNumber,
                             headSha,
                             ciRunOpt,
                             fixCount,
-                            maxFixAttempts);
+                            maxFixAttempts,
+                            assessActive);
                     if (decision.action() == jchaos.watch.triggers.T8CiFailureTrigger.Action.QUEUE_FIX && decision.job().isPresent()) {
                         store.run(Durability.NORMAL, writer -> {
                             InsertJobResult res = writer.insertJob(decision.job().get());
@@ -586,13 +737,13 @@ public class LedgerWatcher {
                                 writer.appendEvent(new NewEvent(
                                         EventTypes.JOB_QUEUED,
                                         Optional.of(candidate.bugId()),
-                                        Optional.of(jobId),
+                                        Optional.of(fixJobId),
                                         Map.of("kind", JobKind.FIX.wire(), "attempt", String.valueOf(fixCount + 1), "reason", "ci_failed")
                                 ));
                                 writer.appendEvent(new NewEvent(
                                         EventTypes.STATUS_CHANGED,
                                         Optional.of(candidate.bugId()),
-                                        Optional.of(jobId),
+                                        Optional.of(fixJobId),
                                         Map.of("from", candidate.status().wire(), "to", CandidateStatus.FIXING.wire(), "reason", "ci_failed")
                                 ));
                             }
@@ -674,6 +825,7 @@ public class LedgerWatcher {
                             String newSha = mirror.createEmptyCommit(headSha, "Retrigger CI\n\nAssisted-by: IBM Bob");
                             OpContext ctx = OpContext.bug(candidate.bugId());
                             gateway.pushBranch(ctx, branch, newSha, true);
+                            gateway.setPullLabels(ctx, prNumber, LabelMirror.pullLabelsFor(false, false, candidate.security()));
                             int retriggers = candidate.ciRetriggers() + 1;
                             store.run(Durability.NORMAL, writer -> {
                                 writer.updateCandidate(candidate.bugId(), Optional.empty(), CandidatePatch.create().setCiRetriggers(retriggers));

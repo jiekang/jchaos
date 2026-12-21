@@ -8,11 +8,14 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import jchaos.config.JchaosConfig;
 import jchaos.config.Mode;
 import jchaos.github.Created;
@@ -194,7 +197,66 @@ public class DailyReportGenerator {
                 releaseActivity,
                 versionBumpStatus,
                 stagedCandidates,
-                stageBlockedOperations);
+                stageBlockedOperations,
+                ciAssessmentReport(start, end));
+    }
+
+    /**
+     * The CI assessment part of the report: {@code ci_assessed} by outcome and confidence, the waivers granted and, for
+     * each PR merged that day that carried one, the waived job names, the waivers refused with the failing condition,
+     * and the {@code ci_assess_unavailable} events (architecture 12, 8.3.1).
+     */
+    private Templates.CiAssessmentReport ciAssessmentReport(Instant start, Instant end) {
+        SortedMap<String, Integer> assessed = new TreeMap<>();
+        for (Event event : store.eventsBetween(EventTypes.CI_ASSESSED, start, end)) {
+            JsonNode node = detail(event);
+            String outcome = node.path("outcome").asText("");
+            String confidence = node.path("confidence").asText("");
+            assessed.merge(confidence.isEmpty() ? outcome : outcome + ", " + confidence, 1, Integer::sum);
+        }
+
+        int granted = (int) store.countEvents(EventTypes.CI_WAIVER_GRANTED, start, end);
+
+        List<Templates.WaiverRefusal> refusals = new ArrayList<>();
+        for (Event event : store.eventsBetween(EventTypes.CI_WAIVER_REFUSED, start, end)) {
+            JsonNode node = detail(event);
+            refusals.add(new Templates.WaiverRefusal(node.path("pr_number").asInt(0), node.path("condition").asText("")));
+        }
+
+        // a merged PR carried a waiver when its latest head, the one that merged, has a waiver recorded
+        List<Templates.MergedWaiver> mergedWaivers = new ArrayList<>();
+        for (Event event : store.eventsBetween(EventTypes.PR_MERGED, start, end)) {
+            Optional<Candidate> candidate = event.bugId().flatMap(store::candidate);
+            if (candidate.isEmpty() || candidate.get().prNumber().isEmpty()) {
+                continue;
+            }
+            int pr = candidate.get().prNumber().getAsInt();
+            store.ciRunsOf(pr).stream()
+                    .findFirst()
+                    .filter(run -> run.waiverJobId().isPresent() && run.waivedJobsJson().isPresent())
+                    .ifPresent(run -> mergedWaivers.add(new Templates.MergedWaiver(pr, jobNames(run.waivedJobsJson().get()))));
+        }
+
+        int unavailable = (int) store.countEvents(EventTypes.CI_ASSESS_UNAVAILABLE, start, end);
+        return new Templates.CiAssessmentReport(assessed, granted, mergedWaivers, refusals, unavailable);
+    }
+
+    private static JsonNode detail(Event event) {
+        try {
+            return event.detailJson().isPresent() ? JSON.readTree(event.detailJson().get()) : JSON.missingNode();
+        } catch (Exception e) {
+            return JSON.missingNode();
+        }
+    }
+
+    private static List<String> jobNames(String json) {
+        List<String> names = new ArrayList<>();
+        try {
+            JSON.readTree(json).forEach(name -> names.add(name.asText()));
+        } catch (Exception ignored) {
+            // an unreadable list names no job
+        }
+        return names;
     }
 
     /**

@@ -116,6 +116,10 @@ public interface JchaosConfig {
         @WithDefault("3")
         int maxFixAttempts();
 
+        /** {@code ci-assess} jobs per PR (T15). Past it a failed test goes straight to T8. */
+        @WithDefault("3")
+        int maxCiAssessments();
+
         @WithDefault("2")
         int maxCiRetriggers();
 
@@ -150,6 +154,10 @@ public interface JchaosConfig {
 
         @WithDefault("120m")
         Duration release();
+
+        /** The {@code ci-assess} entry of {@code timeout.<kind>}. */
+        @WithDefault("30m")
+        Duration ciAssess();
     }
 
     interface Retry {
@@ -187,6 +195,9 @@ public interface JchaosConfig {
 
         @WithDefault("200")
         int fix();
+
+        @WithDefault("80")
+        int ciAssess();
     }
 
     interface MaxCost {
@@ -201,6 +212,9 @@ public interface JchaosConfig {
 
         @WithDefault("30")
         double fix();
+
+        @WithDefault("8")
+        double ciAssess();
     }
 
     interface Retention {
@@ -263,6 +277,27 @@ public interface JchaosConfig {
 
         @WithDefault("30m")
         Duration startTimeout();
+
+        /** How many recent completed runs on other refs are listed for each failed job name ({@code ci-history.json}). */
+        @WithDefault("10")
+        int historyRuns();
+
+        /** The CI waiver (architecture 8.3.1). */
+        Waiver waiver();
+    }
+
+    interface Waiver {
+        /** Whether T15 launches {@code ci-assess} jobs and waivers are honoured. Read at startup only. */
+        @WithDefault("true")
+        boolean enabled();
+
+        /** Lowest {@code confidence} that can grant a waiver. Anything below {@code HIGH} logs a startup warning. */
+        @WithDefault("HIGH")
+        Confidence minConfidence();
+
+        /** A run with more failed {@code test-*} jobs than this gets no waiver (W4). */
+        @WithDefault("3")
+        int maxFailedJobs();
     }
 
     /** The configured wall-clock timeout of a job kind. */
@@ -272,6 +307,7 @@ public interface JchaosConfig {
             case AUTHOR -> timeout.author();
             case REVIEW -> timeout.review();
             case FIX -> timeout.fix();
+            case CI_ASSESS -> timeout.ciAssess();
             case RELEASE -> timeout.release();
         };
     }
@@ -283,6 +319,7 @@ public interface JchaosConfig {
             case AUTHOR -> turns.author();
             case REVIEW -> turns.review();
             case FIX -> turns.fix();
+            case CI_ASSESS -> turns.ciAssess();
             case RELEASE -> throw new IllegalArgumentException("release jobs run no agent");
         };
     }
@@ -294,6 +331,7 @@ public interface JchaosConfig {
             case AUTHOR -> cost.author();
             case REVIEW -> cost.review();
             case FIX -> cost.fix();
+            case CI_ASSESS -> cost.ciAssess();
             case RELEASE -> throw new IllegalArgumentException("release jobs run no agent");
         };
     }

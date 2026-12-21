@@ -406,6 +406,69 @@ class GitHubGatewayTest {
     }
 
     @Test
+    void jobLogTailKeepsTheEndAndDropsAPartialCharacter() {
+        DefaultGitHubGateway gw = gateway();
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/actions/jobs/901/logs"))
+                .willReturn(aResponse().withStatus(200).withBody("1234567890abcdef")));
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/actions/jobs/902/logs"))
+                .willReturn(aResponse().withStatus(200).withBody("\u00e9\u00e9\u00e9z")));
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/actions/jobs/903/logs"))
+                .willReturn(aResponse().withStatus(410)));
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/actions/jobs/904/logs"))
+                .willReturn(aResponse().withStatus(403).withBody("{\"message\":\"forbidden\"}")));
+
+        assertThat(gw.jobLogTail(901L, 5)).isEqualTo("bcdef");
+        // 7 bytes: c3 a9 c3 a9 c3 a9 7a. A cut that starts on a9 (inside a character) drops that byte.
+        assertThat(gw.jobLogTail(902L, 2)).isEqualTo("z");
+        assertThat(gw.jobLogTail(902L, 3)).isEqualTo("\u00e9z");
+        assertThat(gw.jobLogTail(902L, 4)).isEqualTo("\u00e9z");
+        assertThat(gw.jobLogTail(903L, 5)).isEmpty();
+        assertThatThrownBy(() -> gw.jobLogTail(904L, 5)).isInstanceOf(GitHubUnavailableException.class);
+    }
+
+    @Test
+    void completedWorkflowRunsListsTheWorkflowOfAllBranches() {
+        DefaultGitHubGateway gw = gateway();
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/actions/workflows/main.yml/runs?status=completed&event=push&per_page=30"))
+                .willReturn(aResponse().withStatus(200).withBody("""
+                        {"workflow_runs": [
+                          {"id": 11, "name": "OpenJDK GHA Sanity Checks", "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                           "head_branch": "backport/other", "status": "completed", "conclusion": "failure",
+                           "created_at": "2026-12-01T10:00:00Z"},
+                          {"id": 10, "name": "OpenJDK GHA Sanity Checks", "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                           "head_branch": "release/11.0.34", "status": "completed", "conclusion": null,
+                           "created_at": "2026-11-30T10:00:00Z"}
+                        ]}""")));
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/actions/workflows/main.yml/runs?status=completed&event=push&per_page=5"))
+                .willReturn(aResponse().withStatus(500)));
+
+        List<WorkflowRun> runs = gw.completedWorkflowRuns(30);
+        assertThat(runs).extracting(WorkflowRun::runId).containsExactly(11L, 10L);
+        assertThat(runs.get(0).headBranch()).isEqualTo("backport/other");
+        assertThat(runs.get(0).conclusion()).contains("failure");
+        assertThat(runs.get(1).conclusion()).isEmpty();
+        assertThatThrownBy(() -> gw.completedWorkflowRuns(5)).isInstanceOf(GitHubUnavailableException.class);
+        assertThatThrownBy(() -> gw.completedWorkflowRuns(101)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void compareReturnsStatusAndMergeBaseOrEmptyFor404() {
+        DefaultGitHubGateway gw = gateway();
+        String a = "a".repeat(40);
+        String b = "b".repeat(40);
+        String c = "c".repeat(40);
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/compare/" + a + "..." + b + "?per_page=1"))
+                .willReturn(aResponse().withStatus(200).withBody(
+                        "{\"status\":\"diverged\",\"merge_base_commit\":{\"sha\":\"" + c + "\"}}")));
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/compare/" + a + "..." + c + "?per_page=1"))
+                .willReturn(aResponse().withStatus(404)));
+
+        assertThat(gw.compare(a, b)).contains(new Comparison("diverged", Optional.of(c)));
+        assertThat(gw.compare(a, c)).isEmpty();
+        assertThatThrownBy(() -> gw.compare("master", b)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void remoteBranchAndBranches() {
         DefaultGitHubGateway gw = gateway();
 

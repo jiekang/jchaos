@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import jchaos.config.JchaosConfig;
@@ -69,8 +70,8 @@ import org.jboss.logging.Logger;
  *
  * <p><b>Trust.</b> Everything under {@code jobs/<job_id>/} and the workspace belongs to the agent. The daemon reads those
  * files only through {@link UntrustedFiles}, takes the commit it checks a bundle against ({@code base_sha}) and
- * {@code ci_retriggers_left} from its own {@code job_started} event and never from {@code job.json} or {@code
- * result.json}, and writes its own evidence ({@code container-stderr.log}, {@code inspect.json}) by replacing the file.
+ * {@code ci_retriggers_left} (and for a {@code ci-assess} job {@code pr_number}, {@code head_sha} and {@code ci_run_id})
+ * from its own {@code job_started} event and never from {@code job.json} or {@code result.json}, and writes its own evidence ({@code container-stderr.log}, {@code inspect.json}) by replacing the file.
  *
  * <p><b>Order of a launch.</b> The {@code QUEUED -> RUNNING} transition (with the lease and the {@code job_started}
  * event) is committed with full durability <em>before</em> the container exists, so a crash in between leaves a
@@ -106,6 +107,12 @@ public class ContainerSupervisor {
     static final String BASE_SHA = "base_sha";
     static final String HEAD_SHA = "head_sha";
     static final String CI_RETRIGGERS_LEFT = "ci_retriggers_left";
+    /** The extra {@code job_started} keys of a {@code ci-assess} job: with {@link #HEAD_SHA}, the inputs of waiver condition W1. */
+    static final String PR_NUMBER = "pr_number";
+    static final String CI_RUN_ID = "ci_run_id";
+
+    /** How often the CI evidence retention sweep asks GitHub about the PRs that have evidence. */
+    static final Duration CI_EVIDENCE_SWEEP_EVERY = Duration.ofMinutes(5);
 
     /** How often {@link #drain} looks at the running containers while it waits. */
     private static final long DRAIN_POLL_NANOS = Duration.ofSeconds(1).toNanos();
@@ -117,9 +124,23 @@ public class ContainerSupervisor {
     private final JchaosConfig config;
     private final Secrets secrets;
     private final Clock clock;
+    /** The retention sweep of the daemon-private CI evidence, absent where nothing assesses CI failures. */
+    private final CiEvidenceSweep ciEvidenceSweep;
+    private Instant lastCiEvidenceSweep = Instant.MIN;
 
     /** Set by {@link #drain}: no job is launched any more. Cleared by {@link #recover}. */
     private volatile boolean draining;
+
+    public ContainerSupervisor(
+            StateStore store,
+            MirrorManager mirror,
+            PodmanClient podman,
+            IntakeRepository intake,
+            JchaosConfig config,
+            Secrets secrets,
+            Clock clock) {
+        this(store, mirror, podman, intake, config, secrets, clock, null);
+    }
 
     @Inject
     public ContainerSupervisor(
@@ -129,7 +150,9 @@ public class ContainerSupervisor {
             IntakeRepository intake,
             JchaosConfig config,
             Secrets secrets,
-            Clock clock) {
+            Clock clock,
+            CiEvidenceSweep ciEvidenceSweep) {
+        this.ciEvidenceSweep = ciEvidenceSweep;
         this.store = store;
         this.mirror = mirror;
         this.podman = podman;
@@ -196,6 +219,13 @@ public class ContainerSupervisor {
                 }
                 if (written.ciRetriggersLeft().isPresent()) {
                     started = started.with(CI_RETRIGGERS_LEFT, written.ciRetriggersLeft().getAsInt());
+                }
+                if (job.kind() == JobKind.CI_ASSESS) {
+                    // The trusted inputs of the reap and of waiver condition W1: written here, in the same FULL
+                    // transaction as the state change, and read back from this event, never from job.json.
+                    started = started
+                            .with(PR_NUMBER, written.prNumber().getAsInt())
+                            .with(CI_RUN_ID, written.ciRunId().getAsLong());
                 }
                 writer.appendEvent(started);
                 writer.countJobStarted(LocalDate.ofInstant(now, ZoneOffset.UTC));
@@ -411,6 +441,20 @@ public class ContainerSupervisor {
         }
         for (Job job : store.jobsByState(Set.of(JobState.SUCCEEDED))) {
             guarded(job, () -> sweepSucceeded(job, now));
+        }
+        sweepCiEvidence(now);
+    }
+
+    /** The retention sweep of the CI evidence copies, at most every {@link #CI_EVIDENCE_SWEEP_EVERY}. */
+    private void sweepCiEvidence(Instant now) {
+        if (ciEvidenceSweep == null || lastCiEvidenceSweep.plus(CI_EVIDENCE_SWEEP_EVERY).isAfter(now)) {
+            return;
+        }
+        lastCiEvidenceSweep = now;
+        try {
+            ciEvidenceSweep.run(now);
+        } catch (RuntimeException e) {
+            LOG.warnf("supervisor: CI evidence sweep: %s", e.getClass().getSimpleName());
         }
     }
 
@@ -773,7 +817,11 @@ public class ContainerSupervisor {
             Optional<String> text = readResult(jobDirectory);
             if (text.isPresent()) {
                 ResultChecker.Checked checked = ResultChecker.check(text.get(), resultContext(job, trusted));
-                if (checked.valid()) {
+                if (checked.valid() && job.kind() == JobKind.CI_ASSESS && !trusted.ciAssessComplete()) {
+                    // Without the recorded head, run and PR there is nothing the result can be tied to.
+                    resultState = ResultState.INVALID;
+                    rejections.add("the job_started event of the job has no pr_number, head_sha and ci_run_id");
+                } else if (checked.valid()) {
                     JobResult result = checked.result().get();
                     Optional<String> bundleProblem = harvest(job, result, jobDirectory, trusted);
                     if (bundleProblem.isEmpty()) {
@@ -800,7 +848,7 @@ public class ContainerSupervisor {
                 readBobTail(jobDirectory),
                 readStderrTail(jobDirectory));
         Classification verdict = BobOutcomeClassifier.classify(facts);
-        apply(job, state, verdict, accepted, acceptedJson, rejections);
+        apply(job, state, verdict, accepted, acceptedJson, rejections, trusted);
         removeContainerQuietly(name);
     }
 
@@ -837,7 +885,8 @@ public class ContainerSupervisor {
             Classification verdict,
             Optional<JobResult> result,
             Optional<String> resultJson,
-            List<String> rejections) {
+            List<String> rejections,
+            Trusted trusted) {
         Instant now = clock.instant();
         OptionalInt exit = state.exitCode();
         switch (verdict.verdict()) {
@@ -863,10 +912,15 @@ public class ContainerSupervisor {
                         succeeded = succeeded.with("exit_code", exit.getAsInt());
                     }
                     writer.appendEvent(succeeded);
-                    result.ifPresent(r -> writer.appendEvent(NewEvent.of(EventTypes.RESULT_ACCEPTED)
-                            .bug(job.bugId())
-                            .job(job.jobId())
-                            .with("outcome", r.outcome().name())));
+                    result.ifPresent(r -> {
+                        writer.appendEvent(NewEvent.of(EventTypes.RESULT_ACCEPTED)
+                                .bug(job.bugId())
+                                .job(job.jobId())
+                                .with("outcome", r.outcome().name()));
+                        if (job.kind() == JobKind.CI_ASSESS) {
+                            writer.appendEvent(ciAssessed(job, r, trusted));
+                        }
+                    });
                     writer.removeSyncState(SyncKeys.BOB_UNAVAILABLE_STREAK);
                 });
                 removeWorkspaces(job.jobId());
@@ -931,6 +985,10 @@ public class ContainerSupervisor {
                         failed = failed.with("not_before", notBefore.toString());
                     }
                     writer.appendEvent(failed);
+                    if (!retry && job.kind() == JobKind.CI_ASSESS) {
+                        // Advisory: the candidate stays as it is and T8 proceeds (architecture 5.3, 8.3.1).
+                        writer.appendEvent(ciAssessUnavailable(job, reason, trusted));
+                    }
                 });
                 if (retry) {
                     removeWorkspaces(job.jobId());
@@ -939,6 +997,34 @@ public class ContainerSupervisor {
                 }
             }
         }
+    }
+
+    /**
+     * {@code ci_assessed}: a {@code ci-assess} result was accepted as valid. The head, run and PR are those of the
+     * {@code job_started} event; {@code failed_jobs} are the job names the agent assessed, which the waiver check
+     * compares with the failed jobs of {@code ci_runs} (W3).
+     */
+    private static NewEvent ciAssessed(Job job, JobResult result, Trusted trusted) {
+        return NewEvent.of(EventTypes.CI_ASSESSED)
+                .bug(job.bugId())
+                .job(job.jobId())
+                .with("head_sha", trusted.headSha().orElse(""))
+                .with("run_id", trusted.ciRunId().orElse(0))
+                .with("pr_number", trusted.prNumber().orElse(0))
+                .with("outcome", result.outcome().name())
+                .with("confidence", result.confidence().map(Enum::name).orElse(""))
+                .with("failed_jobs", result.failures().stream().map(JobResult.Failure::job).toList());
+    }
+
+    /** {@code ci_assess_unavailable}: the {@code ci-assess} job exhausted its attempts, so T8 proceeds. */
+    private static NewEvent ciAssessUnavailable(Job job, String failureReason, Trusted trusted) {
+        return NewEvent.of(EventTypes.CI_ASSESS_UNAVAILABLE)
+                .bug(job.bugId())
+                .job(job.jobId())
+                .with("head_sha", trusted.headSha().orElse(""))
+                .with("run_id", trusted.ciRunId().orElse(0))
+                .with("pr_number", trusted.prNumber().orElse(0))
+                .with("failure_reason", failureReason);
     }
 
     private Duration backoffAfter(int failedAttempt) {
@@ -1021,7 +1107,18 @@ public class ContainerSupervisor {
     }
 
     /** The inputs recorded by the daemon itself in the {@code job_started} event of the latest attempt. */
-    private record Trusted(Optional<String> baseSha, Optional<String> headSha, OptionalInt ciRetriggersLeft) {}
+    private record Trusted(
+            Optional<String> baseSha,
+            Optional<String> headSha,
+            OptionalInt ciRetriggersLeft,
+            OptionalInt prNumber,
+            OptionalLong ciRunId) {
+
+        /** Whether the three values of a {@code ci-assess} job are recorded. */
+        boolean ciAssessComplete() {
+            return headSha.isPresent() && prNumber.isPresent() && ciRunId.isPresent();
+        }
+    }
 
     private Trusted trustedInputsOf(Job job) {
         for (Event event : eventsOfJob(job)) {
@@ -1033,13 +1130,15 @@ public class ContainerSupervisor {
                     OptionalInt left = detail.hasNonNull(CI_RETRIGGERS_LEFT)
                             ? OptionalInt.of(detail.get(CI_RETRIGGERS_LEFT).asInt())
                             : OptionalInt.empty();
-                    return new Trusted(base, head, left);
+                    OptionalInt pr = detail.hasNonNull(PR_NUMBER) ? OptionalInt.of(detail.get(PR_NUMBER).asInt()) : OptionalInt.empty();
+                    OptionalLong run = detail.hasNonNull(CI_RUN_ID) ? OptionalLong.of(detail.get(CI_RUN_ID).asLong()) : OptionalLong.empty();
+                    return new Trusted(base, head, left, pr, run);
                 } catch (IOException e) {
                     break;
                 }
             }
         }
-        return new Trusted(Optional.empty(), Optional.empty(), OptionalInt.empty());
+        return new Trusted(Optional.empty(), Optional.empty(), OptionalInt.empty(), OptionalInt.empty(), OptionalLong.empty());
     }
 
     /** The events of one job, newest first. */

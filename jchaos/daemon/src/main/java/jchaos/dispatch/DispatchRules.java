@@ -18,7 +18,7 @@ import jchaos.store.Job;
  * gathers the facts and passes them in, so every rule can be tested alone.
  *
  * <p>The rules, in the order of the document: (1) pause and mode, (2) concurrency cap with the triage cap and the slot
- * reserved for {@code review} and {@code fix}, (3) one non-terminal job per bug, (4) priority order, (5) backoff
+ * reserved for {@code review}, {@code fix} and {@code ci-assess}, (3) one non-terminal job per bug, (4) priority order, (5) backoff
  * ({@code not_before}), (6) the open-PR ceiling. {@link #select} applies all of them to a queue.
  */
 public final class DispatchRules {
@@ -43,7 +43,10 @@ public final class DispatchRules {
      */
     public record Queued(Job job, boolean security, Instant discoveredAt) {}
 
-    /** The running containers by the groups that rule 2 counts. */
+    /**
+     * The running containers by the groups that rule 2 counts. {@code reviewOrFix} counts the kinds that share the
+     * reserved slot: {@code review}, {@code fix} and {@code ci-assess}.
+     */
     public record Running(int total, int triage, int reviewOrFix) {
 
         public static final Running NONE = new Running(0, 0, 0);
@@ -53,10 +56,10 @@ public final class DispatchRules {
             return new Running(
                     total + 1,
                     triage + (kind == JobKind.TRIAGE ? 1 : 0),
-                    reviewOrFix + (isReviewOrFix(kind) ? 1 : 0));
+                    reviewOrFix + (usesReservedSlot(kind) ? 1 : 0));
         }
 
-        /** The running jobs that do not use the slot reserved for {@code review} and {@code fix}. */
+        /** The running jobs that do not use the slot reserved for {@code review}, {@code fix} and {@code ci-assess}. */
         int others() {
             return total - reviewOrFix;
         }
@@ -114,8 +117,8 @@ public final class DispatchRules {
 
     /**
      * Whether one more job of {@code kind} may start. At most {@code maxContainers} run, at most
-     * {@code maxTriageContainers} of them {@code triage}, and while a {@code review} or {@code fix} job runs or waits
-     * ({@code reserveActive}) one slot is kept for that group, so no other kind takes the last slot.
+     * {@code maxTriageContainers} of them {@code triage}, and while a {@code review}, {@code fix} or {@code ci-assess}
+     * job runs or waits ({@code reserveActive}) one slot is kept for that group, so no other kind takes the last slot.
      */
     public static boolean hasCapacity(JobKind kind, Running running, boolean reserveActive, Limits limits) {
         if (running.total() + 1 > limits.maxContainers()) {
@@ -124,7 +127,7 @@ public final class DispatchRules {
         if (kind == JobKind.TRIAGE && running.triage() + 1 > limits.maxTriageContainers()) {
             return false;
         }
-        return isReviewOrFix(kind) || !reserveActive || running.others() + 1 <= limits.maxContainers() - 1;
+        return usesReservedSlot(kind) || !reserveActive || running.others() + 1 <= limits.maxContainers() - 1;
     }
 
     // ---- rule 3: per-bug exclusivity
@@ -137,8 +140,8 @@ public final class DispatchRules {
     // ---- rule 4: priority order
 
     /**
-     * {@code cpu-security} items first, then {@code fix}, {@code review}, {@code release}, {@code triage}, and
-     * {@code author} by oldest discovery. {@code release} is not named in the document: it ranks right after
+     * {@code cpu-security} items first, then {@code fix}, {@code ci-assess} (an approved PR waiting on it is the
+     * closest to merging), {@code review}, {@code release}, {@code triage}, and {@code author} by oldest discovery. {@code release} is not named in the document: it ranks right after
      * {@code review}, so a due release is not held up behind a triage backlog. Ties break on the creation time and the
      * job id, so the order is total and repeatable.
      */
@@ -151,10 +154,11 @@ public final class DispatchRules {
     private static int rank(JobKind kind) {
         return switch (kind) {
             case FIX -> 0;
-            case REVIEW -> 1;
-            case RELEASE -> 2;
-            case TRIAGE -> 3;
-            case AUTHOR -> 4;
+            case CI_ASSESS -> 1;
+            case REVIEW -> 2;
+            case RELEASE -> 3;
+            case TRIAGE -> 4;
+            case AUTHOR -> 5;
         };
     }
 
@@ -169,7 +173,7 @@ public final class DispatchRules {
 
     /**
      * Whether the ceiling lets the job start. Only {@code author} jobs wait for it, and {@code cpu-security} ones are
-     * exempt. {@code review} and {@code fix} are never held, so existing PRs can always reach a terminal state.
+     * exempt. {@code review}, {@code fix} and {@code ci-assess} are never held, so existing PRs can always reach a terminal state.
      */
     public static boolean ceilingAllows(JobKind kind, boolean security, int openPrs, int maxOpenPrs) {
         return kind != JobKind.AUTHOR || security || openPrs < maxOpenPrs;
@@ -211,7 +215,7 @@ public final class DispatchRules {
         }
 
         boolean reserveActive = running.reviewOrFix() > 0
-                || candidates.stream().anyMatch(q -> isReviewOrFix(q.job().kind()));
+                || candidates.stream().anyMatch(q -> usesReservedSlot(q.job().kind()));
 
         List<Queued> selected = new ArrayList<>();
         for (Queued queued : candidates) {
@@ -224,7 +228,8 @@ public final class DispatchRules {
         return selected;
     }
 
-    private static boolean isReviewOrFix(JobKind kind) {
-        return kind == JobKind.REVIEW || kind == JobKind.FIX;
+    /** The kinds that run on an open PR and share the slot reserved by rule 2. */
+    private static boolean usesReservedSlot(JobKind kind) {
+        return kind == JobKind.REVIEW || kind == JobKind.FIX || kind == JobKind.CI_ASSESS;
     }
 }

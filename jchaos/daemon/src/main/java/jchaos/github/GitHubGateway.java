@@ -61,6 +61,32 @@ public interface GitHubGateway {
     /** The log of one job, cut to {@code maxBytes}. Untrusted. */
     String jobLog(long jobId, int maxBytes);
 
+    /**
+     * The last {@code maxBytes} of the log of one job (a cut that falls inside a UTF-8 character drops that partial
+     * character), for the CI assessment evidence (architecture 8.3.1). Untrusted. Empty if GitHub no longer has the log
+     * (404, 410).
+     *
+     * @throws GitHubUnavailableException for any other status than 200, 404 and 410
+     */
+    String jobLogTail(long jobId, int maxBytes);
+
+    /**
+     * The newest completed runs of the CI workflow ({@code ci.workflow}) on every branch, for {@code event=push}
+     * ({@code GET /actions/workflows/{workflow}/runs?status=completed&event=push&per_page=}), newest first.
+     *
+     * @param limit at most this many runs, 1 to 100
+     * @throws GitHubUnavailableException for any other status than 200
+     */
+    List<WorkflowRun> completedWorkflowRuns(int limit);
+
+    /**
+     * Compares two commits ({@code GET /compare/{base}...{head}}): how {@code head} stands to {@code base} and their
+     * merge base. Empty if GitHub does not know one of the commits (404).
+     *
+     * @throws GitHubUnavailableException for any other status than 200 and 404
+     */
+    Optional<Comparison> compare(String base, String head);
+
     /** The head commit of a branch of {@code origin}. */
     Optional<String> remoteBranch(String name);
 

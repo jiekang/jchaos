@@ -189,10 +189,18 @@ final class SqliteWriter extends SqlReader implements StateWriter {
     public void upsertCiRun(CiRun run) {
         update(
                 "INSERT INTO ci_runs (pr_number, head_sha, run_id, base_sha, status, conclusion, failed_jobs_json, "
-                        + "observed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "observed_at, waiver_job_id, waived_jobs_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                         + "ON CONFLICT (pr_number, head_sha) DO UPDATE SET run_id = excluded.run_id, "
                         + "base_sha = excluded.base_sha, status = excluded.status, conclusion = excluded.conclusion, "
-                        + "failed_jobs_json = excluded.failed_jobs_json, observed_at = excluded.observed_at",
+                        + "failed_jobs_json = excluded.failed_jobs_json, observed_at = excluded.observed_at, "
+                        // A waiver covers one run and one failed-job set: it survives a re-observation of the same run
+                        // and is replaced by the incoming (normally empty) one when the run or its failed jobs change.
+                        + "waiver_job_id = CASE WHEN ci_runs.run_id IS excluded.run_id "
+                        + "AND ci_runs.failed_jobs_json IS excluded.failed_jobs_json "
+                        + "THEN ci_runs.waiver_job_id ELSE excluded.waiver_job_id END, "
+                        + "waived_jobs_json = CASE WHEN ci_runs.run_id IS excluded.run_id "
+                        + "AND ci_runs.failed_jobs_json IS excluded.failed_jobs_json "
+                        + "THEN ci_runs.waived_jobs_json ELSE excluded.waived_jobs_json END",
                 run.prNumber(),
                 run.headSha(),
                 run.runId().isPresent() ? run.runId().getAsLong() : null,
@@ -200,7 +208,32 @@ final class SqliteWriter extends SqlReader implements StateWriter {
                 run.status().orElse(null),
                 run.conclusion().orElse(null),
                 run.failedJobsJson().orElse(null),
-                run.observedAt());
+                run.observedAt(),
+                run.waiverJobId().orElse(null),
+                run.waivedJobsJson().orElse(null));
+    }
+
+    @Override
+    public boolean recordCiWaiver(int prNumber, String headSha, long runId, String waiverJobId, String waivedJobsJson) {
+        return update(
+                        "UPDATE ci_runs SET waiver_job_id = ?, waived_jobs_json = ? "
+                                + "WHERE pr_number = ? AND head_sha = ? AND run_id = ?",
+                        waiverJobId,
+                        waivedJobsJson,
+                        prNumber,
+                        headSha,
+                        runId)
+                > 0;
+    }
+
+    @Override
+    public boolean clearCiWaiver(int prNumber, String headSha) {
+        return update(
+                        "UPDATE ci_runs SET waiver_job_id = NULL, waived_jobs_json = NULL "
+                                + "WHERE pr_number = ? AND head_sha = ? AND waiver_job_id IS NOT NULL",
+                        prNumber,
+                        headSha)
+                > 0;
     }
 
     // ---- events

@@ -61,6 +61,7 @@ class ProductionLaunchPlannerTest {
     private RecordingGitHubGateway gateway;
     private StubMirror mirror;
     private ResultProcessor results;
+    private jchaos.watch.CiEvidenceStore evidence;
     private ProductionLaunchPlanner planner;
     private int jobs;
 
@@ -97,7 +98,8 @@ class ProductionLaunchPlannerTest {
         mirror.refs.put("refs/remotes/origin/master", TIP);
         mirror.objects.addAll(List.of(TIP, HEAD));
         results = new ResultProcessor(store, gateway, mirror.proxy(), null, null, config, clock);
-        planner = new ProductionLaunchPlanner(config, store, gateway, mirror.proxy(), results, 8);
+        evidence = new jchaos.watch.CiEvidenceStore(config);
+        planner = new ProductionLaunchPlanner(config, store, gateway, mirror.proxy(), results, evidence, 8);
     }
 
     @AfterEach
@@ -343,6 +345,178 @@ class ProductionLaunchPlannerTest {
                 BUG, Optional.empty(), CandidatePatch.create().setBranch(BRANCH).setPrNumber(PR)));
         Candidate withPr = store.candidate(BUG).orElseThrow();
         assertThat(planner.plan(fix, Optional.of(withPr))).isEmpty();
+    }
+
+    @Test
+    void fixReceivesCiAssessmentFeedbackWhenAssessmentCompletedWithoutWaiver() throws Exception {
+        Candidate candidate = candidateWithPr();
+        gateway.remoteBranchesMap.put(BRANCH, HEAD);
+        failedRun(RUN);
+        String assessResult = """
+                {
+                  "schema": "jchaos.result.v1",
+                  "kind": "ci-assess",
+                  "bug_id": "%s",
+                  "outcome": "RELATED",
+                  "confidence": "HIGH",
+                  "summary": "Fix broke tier1 tests",
+                  "failures": [
+                    {
+                      "job": "test (linux-x64)",
+                      "verdict": "related",
+                      "category": "caused-by-change",
+                      "evidence": "the failure log",
+                      "note": "Regression in test"
+                    }
+                  ]
+                }
+                """.formatted(BUG);
+        Job assessJob = queuedCiAssess(PR, HEAD, RUN);
+        store.run(Durability.NORMAL, w -> {
+            w.transitionJob(assessJob.jobId(), JobState.QUEUED, JobPatch.to(JobState.RUNNING));
+            w.appendEvent(NewEvent.of(EventTypes.JOB_STARTED)
+                    .bug(BUG)
+                    .job(assessJob.jobId())
+                    .with("pr_number", PR)
+                    .with("head_sha", HEAD)
+                    .with("ci_run_id", RUN));
+            w.transitionJob(
+                    assessJob.jobId(),
+                    JobState.RUNNING,
+                    JobPatch.to(JobState.SUCCEEDED).setResultJson(assessResult).setFinishedAt(T0.plusSeconds(10)));
+        });
+
+        LaunchRequest request = planner.plan(queued(JobKind.FIX), Optional.of(candidate)).orElseThrow();
+
+        assertThat(request.files()).containsKey("ci-assessment.md");
+        assertThat(request.files().get("ci-assessment.md")).contains("Fix broke tier1 tests");
+        assertThat(request.input().feedback().orElseThrow())
+                .contains(new JobInput.Feedback("ci-assessment", "ci-assessment.md"));
+    }
+
+    // ---- ci-assess
+
+    private static final long RUN = 987654321L;
+    private static final jchaos.watch.CiEvidence EVIDENCE =
+            new jchaos.watch.CiEvidence("the failure log", "{\"run\":1}", "{\"history\":[]}");
+
+    /** The recorded failed run and its private evidence, which the sweep and the collector leave for the job. */
+    private void failedRun(long runId) throws java.io.IOException {
+        store.run(Durability.NORMAL, w -> w.upsertCiRun(new CiRun(
+                PR, HEAD, OptionalLong.of(runId), Optional.empty(), Optional.of("completed"), Optional.of("failure"),
+                Optional.of("[\"test (linux-x64)\"]"), T0)));
+        evidence.write(PR, HEAD, runId, EVIDENCE);
+    }
+
+    private Job queuedCiAssess(int pr, String head, long runId) {
+        String jobId = "job-" + (++jobs);
+        store.run(Durability.NORMAL, w -> w.insertJob(
+                jchaos.store.CiAssessJob.newJob(jobId, BUG, new jchaos.store.CiAssessJob.Target(pr, head, runId))));
+        return store.job(jobId).orElseThrow();
+    }
+
+    @Test
+    void ciAssessIsDetachedAtThePrHeadWithThePrivateEvidence() throws Exception {
+        Candidate candidate = candidateWithPr();
+        failedRun(RUN);
+        Job job = queuedCiAssess(PR, HEAD, RUN);
+        gateway.remoteBranchesMap.put(BRANCH, "cccccccccccccccccccccccccccccccccccccccc");
+
+        LaunchRequest request = planner.plan(job, Optional.of(candidate)).orElseThrow();
+
+        assertThat(request.base()).isEqualTo(new WorktreeBase.Detached(HEAD));
+        assertThat(request.release()).isEmpty();
+        assertThat(request.files()).isEqualTo(evidence.launchFiles(PR, HEAD, RUN).orElseThrow());
+        assertThat(request.files()).containsOnlyKeys("ci-failure.log", "ci-run.json", "ci-history.json");
+        assertThat(request.files().get("ci-failure.log")).isEqualTo("the failure log");
+        JobInput input = request.input();
+        assertThat(input.kind()).isEqualTo(JobKind.CI_ASSESS);
+        assertThat(input.jobId()).isEqualTo(job.jobId());
+        assertThat(input.branch()).contains(BRANCH);
+        assertThat(input.baseSha()).contains(TIP);
+        assertThat(input.headSha()).contains(HEAD);
+        assertThat(input.prNumber()).hasValue(PR);
+        assertThat(input.ciRunId()).hasValue(RUN);
+        assertThat(input.upstreamCommit()).isEqualTo(UPSTREAM);
+        assertThat(input.feedback())
+                .contains(List.of(
+                        new JobInput.Feedback("ci", "ci-failure.log"),
+                        new JobInput.Feedback("ci", "ci-run.json"),
+                        new JobInput.Feedback("ci", "ci-history.json")));
+        assertThat(jchaos.result.JobContract.validateJob(input.toJson())).isEmpty();
+        assertThat(input.toJson()).doesNotContain("build_jobs");
+    }
+
+    @Test
+    void ciAssessTakesTheHeadFromTheJobAndNotFromTheBranchOnOrigin() throws Exception {
+        Candidate candidate = candidateWithPr();
+        failedRun(RUN);
+        gateway.remoteBranchesMap.put(BRANCH, HEAD);
+        Job job = queuedCiAssess(PR, HEAD, RUN);
+
+        assertThat(planner.plan(job, Optional.of(candidate)).orElseThrow().base())
+                .isEqualTo(new WorktreeBase.Detached(HEAD));
+    }
+
+    @Test
+    void ciAssessWaitsForThePrivateEvidence() throws Exception {
+        Candidate candidate = candidateWithPr();
+        failedRun(RUN);
+        Job job = queuedCiAssess(PR, HEAD, RUN);
+        java.nio.file.Files.delete(evidence.directory(PR, HEAD, RUN).resolve("ci-history.json"));
+
+        assertThat(planner.plan(job, Optional.of(candidate))).isEmpty();
+    }
+
+    @Test
+    void ciAssessWaitsWhenTheRecordedRunIsAnotherOne() throws Exception {
+        Candidate candidate = candidateWithPr();
+        failedRun(RUN + 1);
+        evidence.write(PR, HEAD, RUN, EVIDENCE);
+        Job job = queuedCiAssess(PR, HEAD, RUN);
+
+        assertThat(planner.plan(job, Optional.of(candidate))).isEmpty();
+    }
+
+    @Test
+    void ciAssessWaitsWithoutARecordedRun() throws Exception {
+        Candidate candidate = candidateWithPr();
+        evidence.write(PR, HEAD, RUN, EVIDENCE);
+
+        assertThat(planner.plan(queuedCiAssess(PR, HEAD, RUN), Optional.of(candidate))).isEmpty();
+    }
+
+    @Test
+    void ciAssessWaitsWhenThePrIsNotTheCandidates() throws Exception {
+        Candidate candidate = candidateWithPr();
+        failedRun(RUN);
+        Job job = queuedCiAssess(PR + 1, HEAD, RUN);
+
+        assertThat(planner.plan(job, Optional.of(candidate))).isEmpty();
+    }
+
+    @Test
+    void ciAssessWaitsForAPrAndTheBaseBranch() throws Exception {
+        failedRun(RUN);
+        Job job = queuedCiAssess(PR, HEAD, RUN);
+        assertThat(planner.plan(job, Optional.of(candidate(false)))).isEmpty();
+        assertThat(planner.plan(job, Optional.empty())).isEmpty();
+
+        store.run(Durability.NORMAL, w -> w.updateCandidate(
+                BUG, Optional.empty(), CandidatePatch.create().setBranch(BRANCH).setPrNumber(PR)));
+        Candidate withPr = store.candidate(BUG).orElseThrow();
+        mirror.refs.clear();
+        assertThat(planner.plan(job, Optional.of(withPr))).isEmpty();
+    }
+
+    @Test
+    void ciAssessWithAForeignFingerprintIsNotPlanned() throws Exception {
+        Candidate candidate = candidateWithPr();
+        failedRun(RUN);
+        String jobId = "job-foreign";
+        store.run(Durability.NORMAL, w -> w.insertJob(new NewJob(jobId, BUG, JobKind.CI_ASSESS, "fp-" + jobId)));
+
+        assertThat(planner.plan(store.job(jobId).orElseThrow(), Optional.of(candidate))).isEmpty();
     }
 
     // ---- release

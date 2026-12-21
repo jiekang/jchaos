@@ -65,6 +65,10 @@ public final class EventTypes {
     public static final String CI_RUN_OBSERVED = "ci_run_observed";
     public static final String GATE_EVALUATED = "gate_evaluated";
     public static final String CI_RETRIGGER = "ci_retrigger";
+    public static final String CI_ASSESSED = "ci_assessed";
+    public static final String CI_WAIVER_GRANTED = "ci_waiver_granted";
+    public static final String CI_WAIVER_REFUSED = "ci_waiver_refused";
+    public static final String CI_ASSESS_UNAVAILABLE = "ci_assess_unavailable";
     public static final String BRANCH_UPDATED = "branch_updated";
     public static final String PR_MERGED = "pr_merged";
     public static final String PR_CLOSED = "pr_closed";

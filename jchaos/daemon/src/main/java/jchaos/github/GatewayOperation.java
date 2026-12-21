@@ -17,6 +17,8 @@ public enum GatewayOperation {
     LIST_WORKFLOW_RUNS(Category.READ),
     LIST_WORKFLOW_JOBS(Category.READ),
     GET_JOB_LOG(Category.READ),
+    LIST_COMPLETED_RUNS(Category.READ),
+    COMPARE_COMMITS(Category.READ),
     GET_REMOTE_BRANCH(Category.READ),
     LIST_REMOTE_BRANCHES(Category.READ),
     GET_REMOTE_TAG(Category.READ),

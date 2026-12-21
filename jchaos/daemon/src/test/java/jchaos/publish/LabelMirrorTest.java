@@ -168,4 +168,27 @@ class LabelMirrorTest {
         assertThat(closeUpdate.state()).contains(IssueUpdate.State.CLOSED);
         assertThat(closeUpdate.reason()).contains(IssueUpdate.Reason.NOT_PLANNED);
     }
+
+    @Test
+    void pullLabelsForCombinesApprovedWaivedAndSecurity() {
+        Set<String> all = LabelMirror.pullLabelsFor(true, true, true);
+        assertThat(all).containsExactly(Labels.REVIEW_APPROVED, Labels.CI_SAFE_TO_MERGE, Labels.CPU_SECURITY);
+
+        Set<String> waiverOnly = LabelMirror.pullLabelsFor(false, true, false);
+        assertThat(waiverOnly).containsExactly(Labels.CI_SAFE_TO_MERGE);
+
+        Set<String> approvedOnly = LabelMirror.pullLabelsFor(true, false, false);
+        assertThat(approvedOnly).containsExactly(Labels.REVIEW_APPROVED);
+
+        Set<String> none = LabelMirror.pullLabelsFor(false, false, false);
+        assertThat(none).isEmpty();
+    }
+
+    @Test
+    void mirrorPullUpdatesPullLabelsOnGateway() {
+        labelMirror.mirrorPull(ctx, 42, Set.of(Labels.CI_SAFE_TO_MERGE));
+        assertThat(gateway.pullLabelUpdates()).hasSize(1);
+        assertThat(gateway.pullLabelUpdates().get(0).number()).isEqualTo(42);
+        assertThat(gateway.pullLabelUpdates().get(0).labels()).containsExactly(Labels.CI_SAFE_TO_MERGE);
+    }
 }

@@ -6,12 +6,14 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import jchaos.github.Comparison;
 import jchaos.github.Conditional;
 import jchaos.github.Created;
 import jchaos.github.GitHubGateway;
@@ -39,12 +41,15 @@ public class RecordingGitHubGateway implements GitHubGateway {
     private final Set<String> repositoryLabels = new HashSet<>(Labels.ALL);
     private final List<IssueUpdateCall> issueUpdates = new ArrayList<>();
     private final List<SetIssueLabelsCall> labelUpdates = new ArrayList<>();
+    private final List<SetPullLabelsCall> pullLabelUpdates = new ArrayList<>();
     private final Map<Integer, PullSnapshot> pulls = new LinkedHashMap<>();
     private final Map<Integer, List<ReviewSnapshot>> reviewsByPull = new HashMap<>();
 
     public final Map<String, List<WorkflowRun>> workflowRunsMap = new HashMap<>();
     public final Map<Long, List<WorkflowJob>> workflowJobsMap = new HashMap<>();
     public final Map<Long, String> jobLogsMap = new HashMap<>();
+    public final List<WorkflowRun> completedRuns = new ArrayList<>();
+    public final Map<String, Comparison> comparisons = new HashMap<>();
     public final Map<String, String> remoteBranchesMap = new HashMap<>();
     public final List<String> pushedBranches = new ArrayList<>();
     public final List<String> deletedBranches = new ArrayList<>();
@@ -57,6 +62,7 @@ public class RecordingGitHubGateway implements GitHubGateway {
     public record CommentRecord(long id, String dedupeKey, String body) {}
     public record IssueUpdateCall(int number, IssueUpdate update) {}
     public record SetIssueLabelsCall(int number, Set<String> labels) {}
+    public record SetPullLabelsCall(int number, Set<String> labels) {}
 
     public List<IssueUpdateCall> issueUpdates() {
         return Collections.unmodifiableList(issueUpdates);
@@ -64,6 +70,10 @@ public class RecordingGitHubGateway implements GitHubGateway {
 
     public List<SetIssueLabelsCall> labelUpdates() {
         return Collections.unmodifiableList(labelUpdates);
+    }
+
+    public List<SetPullLabelsCall> pullLabelUpdates() {
+        return Collections.unmodifiableList(pullLabelUpdates);
     }
 
     public Map<Integer, List<CommentRecord>> comments() {
@@ -161,6 +171,22 @@ public class RecordingGitHubGateway implements GitHubGateway {
     @Override
     public String jobLog(long jobId, int maxBytes) {
         return jobLogsMap.getOrDefault(jobId, "");
+    }
+
+    @Override
+    public String jobLogTail(long jobId, int maxBytes) {
+        String log = jobLogsMap.getOrDefault(jobId, "");
+        return log.length() <= maxBytes ? log : log.substring(log.length() - maxBytes);
+    }
+
+    @Override
+    public List<WorkflowRun> completedWorkflowRuns(int limit) {
+        return completedRuns.stream().limit(limit).toList();
+    }
+
+    @Override
+    public Optional<Comparison> compare(String base, String head) {
+        return Optional.ofNullable(comparisons.get(base + "..." + head));
     }
 
     @Override
@@ -366,9 +392,18 @@ public class RecordingGitHubGateway implements GitHubGateway {
 
     @Override
     public void setPullLabels(OpContext ctx, int number, Set<String> labels) {
+        Labels.requireSystemOwned(labels);
+        pullLabelUpdates.add(new SetPullLabelsCall(number, labels));
         PullSnapshot current = pulls.get(number);
         if (current != null) {
-            pulls.put(number, new PullSnapshot(number, current.title(), current.body(), current.headRef(), current.headSha(), current.baseRef(), current.open(), current.merged(), current.mergeCommitSha(), labels, Instant.now()));
+            Set<String> target = new LinkedHashSet<>();
+            for (String label : current.labels()) {
+                if (!Labels.isSystemOwned(label)) {
+                    target.add(label);
+                }
+            }
+            target.addAll(labels);
+            pulls.put(number, new PullSnapshot(number, current.title(), current.body(), current.headRef(), current.headSha(), current.baseRef(), current.open(), current.merged(), current.mergeCommitSha(), target, Instant.now()));
         }
     }
 

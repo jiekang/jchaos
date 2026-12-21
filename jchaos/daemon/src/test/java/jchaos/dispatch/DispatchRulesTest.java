@@ -158,7 +158,7 @@ class DispatchRulesTest {
     @Test
     void stageModeAllowsOnlyTriage() {
         assertThat(DispatchRules.modeAllows(Mode.STAGE, JobKind.TRIAGE)).isTrue();
-        for (JobKind kind : List.of(JobKind.AUTHOR, JobKind.REVIEW, JobKind.FIX, JobKind.RELEASE)) {
+        for (JobKind kind : List.of(JobKind.AUTHOR, JobKind.REVIEW, JobKind.FIX, JobKind.CI_ASSESS, JobKind.RELEASE)) {
             assertThat(DispatchRules.modeAllows(Mode.STAGE, kind)).as(kind.name()).isFalse();
         }
     }
@@ -282,6 +282,31 @@ class DispatchRulesTest {
                 .isTrue();
         assertThat(DispatchRules.hasCapacity(JobKind.FIX, twoAuthors, true, DEFAULTS))
                 .isTrue();
+        assertThat(DispatchRules.hasCapacity(JobKind.CI_ASSESS, twoAuthors, true, DEFAULTS))
+                .isTrue();
+    }
+
+    @Test
+    void aRunningCiAssessIsTheReservedSlotItself() {
+        // One ci-assess runs: the other two slots are free for the other kinds, as with a review or a fix.
+        Running running = Running.NONE.with(JobKind.CI_ASSESS);
+        assertThat(running).isEqualTo(new Running(1, 0, 1));
+        assertThat(DispatchRules.hasCapacity(JobKind.AUTHOR, running, true, DEFAULTS)).isTrue();
+        assertThat(DispatchRules.hasCapacity(JobKind.AUTHOR, running.with(JobKind.AUTHOR), true, DEFAULTS))
+                .isTrue();
+        assertThat(DispatchRules.hasCapacity(
+                        JobKind.AUTHOR, running.with(JobKind.AUTHOR).with(JobKind.AUTHOR), true, DEFAULTS))
+                .isFalse();
+    }
+
+    @Test
+    void aQueuedCiAssessKeepsTheLastSlotAwayFromAnAuthor() {
+        Queued ciAssess = queued("JDK-8000004", JobKind.CI_ASSESS);
+        Queued first = queued("JDK-8000002", JobKind.AUTHOR, true, NOW.minus(Duration.ofDays(2)));
+        Queued second = queued("JDK-8000003", JobKind.AUTHOR, true, NOW.minus(Duration.ofDays(1)));
+        Snapshot snapshot = production(List.of(running("JDK-8000001", JobKind.AUTHOR)), first, second, ciAssess);
+
+        assertThat(ids(DispatchRules.select(snapshot))).containsExactly(first.job().jobId(), ciAssess.job().jobId());
     }
 
     @Test
@@ -401,22 +426,24 @@ class DispatchRulesTest {
     // ---- rule 4: priority order
 
     @Test
-    void theOrderIsSecurityThenFixReviewReleaseTriageAuthor() {
+    void theOrderIsSecurityThenFixCiAssessReviewReleaseTriageAuthor() {
         Instant old = NOW.minus(Duration.ofDays(30));
         Queued sec = queued("JDK-8000001", JobKind.AUTHOR, true, NOW.minus(Duration.ofDays(1)));
         Queued fix = queued("JDK-8000002", JobKind.FIX, false, NOW);
+        Queued ciAssess = queued("JDK-8000006", JobKind.CI_ASSESS, false, NOW);
         Queued review = queued("JDK-8000003", JobKind.REVIEW, false, NOW);
         Queued release = queued("v11.0.30", JobKind.RELEASE, false, NOW);
         Queued triage = queued("JDK-8000004", JobKind.TRIAGE, false, NOW);
         Queued author = queued("JDK-8000005", JobKind.AUTHOR, false, old);
 
-        List<Queued> sorted = new ArrayList<>(List.of(author, triage, release, review, fix, sec));
+        List<Queued> sorted = new ArrayList<>(List.of(author, triage, release, review, ciAssess, fix, sec));
         sorted.sort(DispatchRules.PRIORITY);
 
         assertThat(ids(sorted))
                 .containsExactly(
                         sec.job().jobId(),
                         fix.job().jobId(),
+                        ciAssess.job().jobId(),
                         review.job().jobId(),
                         release.job().jobId(),
                         triage.job().jobId(),

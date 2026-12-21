@@ -236,6 +236,7 @@ public class MergeTrain {
             if (decision.action() == T7MergeDriftTrigger.Action.UPDATE_BRANCH) {
                 UpdateBranchResult res = gateway.updateBranch(ctx, prNumber, headSha);
                 if (res == UpdateBranchResult.ACCEPTED) {
+                    gateway.setPullLabels(ctx, prNumber, jchaos.publish.LabelMirror.pullLabelsFor(mergeGate.evaluateG1(candidate, headSha), false, candidate.security()));
                     LOG.info("updated branch for PR #" + prNumber + " to sync with master tip");
                     return true;
                 }

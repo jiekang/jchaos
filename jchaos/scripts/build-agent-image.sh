@@ -39,7 +39,8 @@ problem() {
 
 # 1. The tracked files of the build.
 for f in docker/Dockerfile.agent docker/SHA256SUMS scripts/agent-entrypoint.sh scripts/release.sh \
-    docker/prompts/triage.md docker/prompts/author.md docker/prompts/fix.md docker/prompts/review.md; do
+    docker/prompts/triage.md docker/prompts/author.md docker/prompts/fix.md docker/prompts/review.md \
+    docker/prompts/ci-assess.md; do
     [ -f "${root}/${f}" ] || problem "jchaos/${f} is missing from the checkout"
 done
 [ -d "${root}/skills" ] || problem "jchaos/skills/ is missing from the checkout"

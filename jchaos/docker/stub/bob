@@ -16,9 +16,25 @@ cases by runs of the real client): no `init` event and no error `code`. A limit 
 
 Scenario selection, first match wins: the file /workspace/job/stub-scenario, the variable STUB_SCENARIO, the bug id of job.json
 (table BY_BUG below), else `success`. Scenarios: success, limit_turns, limit_cost, auth_error, outage, oom, timeout,
-invalid_result, missing_result, nonzero_exit, hostile, hostile_commondir, triage_exclude, triage_security. The last two
-are triage verdicts for the phase 3 stage tests (WP3.6): `triage_exclude` ends with EXCLUDE, `triage_security` with
-ACCEPT and `security: true`. Any other kind of job treats them as `success`.
+invalid_result, missing_result, nonzero_exit, hostile, hostile_commondir, triage_exclude, triage_security, and the six
+`ci_assess_*` scenarios below. `triage_exclude` and `triage_security` are triage verdicts for the phase 3 stage tests
+(WP3.6): `triage_exclude` ends with EXCLUDE, `triage_security` with ACCEPT and `security: true`. Any other kind of job treats
+them, and the `ci_assess_*` scenarios, as `success`.
+
+The `ci-assess` kind (CA.6, architecture 7.2.5 and 14.3) makes no commit. The stub reads the failed jobs from the
+`=== <job> (<conclusion>, <n> bytes) ===` sections of /workspace/job/ci-failure.log (one `failures[]` entry per section,
+with the first non-blank line of the section, at most 500 characters, as `evidence`; without that file, one job of the
+example of 14.3), so a result passes the daemon's checks on the evidence the daemon supplied. `success` is the same as
+`ci_assess_unrelated`. A stub job is given a scenario like any other (stub-scenario file, STUB_SCENARIO, bug id, in this
+order):
+
+    scenario                   bug id       result.json
+    ci_assess_unrelated        JDK-9000015  UNRELATED, HIGH, every job unrelated (infrastructure), verbatim evidence
+    ci_assess_related          JDK-9000016  RELATED, HIGH, the first job related (caused-by-change), the others unrelated
+    ci_assess_inconclusive     JDK-9000017  INCONCLUSIVE, LOW, the first job unknown, the others unrelated
+    ci_assess_invented         JDK-9000018  UNRELATED, HIGH, schema-valid, but every evidence is a quotation that is not in any log
+    ci_assess_malformed        JDK-9000019  a truncated, unparseable result.json (exit 0)
+    ci_assess_unrelated_medium JDK-9000020  UNRELATED, MEDIUM (below the default ci.waiver.min-confidence), verbatim evidence
 """
 
 import json
@@ -47,7 +63,24 @@ BY_BUG = {
     "JDK-9000012": "hostile_commondir",
     "JDK-9000013": "triage_exclude",
     "JDK-9000014": "triage_security",
+    "JDK-9000015": "ci_assess_unrelated",
+    "JDK-9000016": "ci_assess_related",
+    "JDK-9000017": "ci_assess_inconclusive",
+    "JDK-9000018": "ci_assess_invented",
+    "JDK-9000019": "ci_assess_malformed",
+    "JDK-9000020": "ci_assess_unrelated_medium",
 }
+
+CI_ASSESS_SCENARIOS = (
+    "ci_assess_unrelated", "ci_assess_related", "ci_assess_inconclusive", "ci_assess_invented", "ci_assess_malformed",
+    "ci_assess_unrelated_medium",
+)
+
+# What a ci-assess job quotes when it has no ci-failure.log (the example of architecture 14.3), and the quotation of the
+# `ci_assess_invented` scenario, which no CI log contains.
+DEFAULT_FAILED_JOB = ("test (linux-x64, jdk/tier1 part 2)", "java.net.SocketTimeoutException: Read timed out")
+INVENTED_EVIDENCE = "jchaos stub: this quotation was invented by the assessor and is in no CI log"
+FAILURE_HEADER = re.compile(rb"=== (.+) \(([A-Za-z_]+), ([0-9]+) bytes\) ===")
 
 EXPECTED = [
     "run", "--mode", "agent", "--trust", "--accept-license", "--format", "stream-json",
@@ -118,6 +151,13 @@ def write_result(result):
     os.replace(temporary, os.path.join(JOB, "result.json"))
 
 
+def write_truncated_result(job):
+    """A result.json cut off in the middle, as after a crash that bypassed the atomic rename: not JSON at all."""
+    text = json.dumps(ci_assess_result(job, "ci_assess_unrelated"))
+    with open(os.path.join(JOB, "result.json"), "w", encoding="utf-8") as handle:
+        handle.write(text[: len(text) // 2])
+
+
 def commit_change(job):
     """What an author or fix job does: a branch (author) and one commit. Returns the new head."""
     if job["kind"] == "author":
@@ -131,9 +171,59 @@ def commit_change(job):
     return git("rev-parse", "HEAD")
 
 
+def failed_jobs():
+    """(job name, first non-blank line of its section) for each section of ci-failure.log, read by the byte count of the header."""
+    try:
+        with open(os.path.join(JOB, "ci-failure.log"), "rb") as handle:
+            data = handle.read()
+    except FileNotFoundError:
+        return [DEFAULT_FAILED_JOB]
+    found = []
+    position = 0
+    while position < len(data):
+        end = data.find(b"\n", position)
+        end = len(data) if end < 0 else end
+        header = FAILURE_HEADER.fullmatch(data[position:end])
+        position = min(end + 1, len(data))
+        if header:
+            length = int(header.group(3))
+            text = data[position:position + length].decode("utf-8", "replace")
+            position += length + 1
+            lines = [line.strip() for line in text.splitlines() if line.strip()]
+            found.append((header.group(1).decode("utf-8", "replace"), (lines[0] if lines else "(empty log)")[:500]))
+    return found or [DEFAULT_FAILED_JOB]
+
+
+def ci_assess_result(job, scenario):
+    """The result of a ci-assess job: one failures[] entry per failed job, verdicts as the scenario says (see the module docstring)."""
+    failures = []
+    for index, (name, quotation) in enumerate(failed_jobs()):
+        verdict, category, note = "unrelated", "infrastructure", "Stub: a runner fault, the tests and code of this job are not touched by the diff."
+        if index == 0 and scenario == "ci_assess_related":
+            verdict, category, note = "related", "caused-by-change", "Stub: the failing test covers code that the diff changes."
+        elif index == 0 and scenario == "ci_assess_inconclusive":
+            verdict, category, note = "unknown", "flaky-test", "Stub: the log does not show whether the diff is involved."
+        failures.append({
+            "job": name, "verdict": verdict, "category": category,
+            "evidence": INVENTED_EVIDENCE if scenario == "ci_assess_invented" else quotation, "note": note,
+        })
+    outcome, confidence = {
+        "ci_assess_related": ("RELATED", "HIGH"),
+        "ci_assess_inconclusive": ("INCONCLUSIVE", "LOW"),
+        "ci_assess_unrelated_medium": ("UNRELATED", "MEDIUM"),
+    }.get(scenario, ("UNRELATED", "HIGH"))
+    return {
+        "schema": "jchaos.result.v1", "kind": "ci-assess", "bug_id": job["bug_id"], "outcome": outcome,
+        "confidence": confidence, "summary": "Stub ci-assess: %s, %d failed job(s)." % (outcome, len(failures)),
+        "failures": failures,
+    }
+
+
 def success_result(job, scenario="success"):
     base = {"schema": "jchaos.result.v1", "kind": job["kind"], "bug_id": job["bug_id"]}
     kind = job["kind"]
+    if kind == "ci-assess":
+        return ci_assess_result(job, scenario)
     if kind == "triage":
         if scenario == "triage_exclude":
             return {**base, "outcome": "EXCLUDE", "security": False, "summary": "Stub triage: excluded."}
@@ -217,7 +307,11 @@ def main():
     scenario = scenario_of(job)
     emit({"type": "message", "isReasoning": False, "role": "assistant", "content": "stub working on " + job["bug_id"]})
 
-    if scenario in ("success", "triage_exclude", "triage_security"):
+    if scenario == "ci_assess_malformed" and job["kind"] == "ci-assess":
+        write_truncated_result(job)
+        emit_result()
+        return 0
+    if scenario in ("success", "triage_exclude", "triage_security") + CI_ASSESS_SCENARIOS:
         write_result(success_result(job, scenario))
         emit_result()
         return 0

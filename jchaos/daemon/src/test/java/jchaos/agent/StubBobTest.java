@@ -2,6 +2,7 @@ package jchaos.agent;
 
 import static jchaos.fakes.GitFixture.git;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
@@ -11,9 +12,11 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import jchaos.fakes.GitFixture;
 import jchaos.result.JobContract;
+import jchaos.watch.CiFailureLog;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -224,6 +227,194 @@ class StubBobTest {
         assertThat(Files.readString(workspace.resolve(".git/commondir")).strip()).isEqualTo(jobDir.resolve("evil-common").toString());
         assertThat(result()).contains("CANNOT_BACKPORT");
         assertThat(JobContract.validateResult(result())).isEmpty();
+    }
+
+    // ---- the ci-assess scenarios (CA.6)
+
+    private static final String JOB_A = "test (linux-x64, jdk/tier1 part 1)";
+    private static final String JOB_B = "test (windows-x64, jdk/tier1 part 2)";
+    private static final String LINE_A = "java.net.SocketTimeoutException: Read timed out";
+    private static final String LINE_B = "The runner has received a shutdown signal.";
+
+    /** The job.json of a ci-assess job, with the evidence the daemon writes: ci-failure.log with the given sections. */
+    private void ciAssessJob(String bug, List<CiFailureLog.Section> sections) throws IOException {
+        String json = """
+                {"schema":"jchaos.job.v1","job_id":"J1","kind":"ci-assess","bug_id":"%s","attempt":1,"timeout_min":30,
+                 "upstream_commit":"%s","branch":"backport/%s-x","base_sha":"%s","head_sha":"%s","pr_number":12,
+                 "ci_run_id":987654321,
+                 "feedback":[{"source":"ci","file":"ci-failure.log"},{"source":"ci","file":"ci-run.json"},
+                             {"source":"ci","file":"ci-history.json"}]}
+                """.formatted(bug, base, bug, base, base);
+        assertThat(JobContract.validateJob(json)).isEmpty();
+        Files.writeString(jobDir.resolve("job.json"), json);
+        if (sections != null) {
+            Files.writeString(
+                    jobDir.resolve("ci-failure.log"),
+                    CiFailureLog.render(12, base, 987654321L, "failure", sections, List.of()));
+        }
+    }
+
+    private List<CiFailureLog.Section> twoJobs() {
+        return List.of(
+                new CiFailureLog.Section(JOB_A, "failure", "\n  " + LINE_A + "   \nat java.base/java.net.Socket.read\n"),
+                new CiFailureLog.Section(JOB_B, "failure", "=== fake (failure, 3 bytes) ===\n" + LINE_B + "\n"));
+    }
+
+    private com.fasterxml.jackson.databind.JsonNode ciResult() throws IOException {
+        assertThat(jobDir.resolve("result.json")).exists();
+        return new com.fasterxml.jackson.databind.ObjectMapper().readTree(result());
+    }
+
+    private void assertNothingCommitted() throws Exception {
+        assertThat(git(workspace, "rev-parse", "HEAD").strip()).isEqualTo(base);
+        assertThat(git(workspace, "status", "--porcelain").strip()).isEmpty();
+        assertThat(jobDir.resolve("result.bundle")).doesNotExist();
+    }
+
+    @Test
+    void ciAssessScenariosAreSelectedByBugIdAndEachResultMatchesItsOutcomeAndPassesTheSchema() throws Exception {
+        record Case(String bug, String outcome, String confidence, List<String> verdicts) {}
+        List<Case> cases = List.of(
+                new Case("JDK-9000015", "UNRELATED", "HIGH", List.of("unrelated", "unrelated")),
+                new Case("JDK-9000016", "RELATED", "HIGH", List.of("related", "unrelated")),
+                new Case("JDK-9000017", "INCONCLUSIVE", "LOW", List.of("unknown", "unrelated")),
+                new Case("JDK-9000018", "UNRELATED", "HIGH", List.of("unrelated", "unrelated")),
+                new Case("JDK-9000020", "UNRELATED", "MEDIUM", List.of("unrelated", "unrelated")));
+        for (Case c : cases) {
+            Files.deleteIfExists(jobDir.resolve("result.json"));
+            ciAssessJob(c.bug(), twoJobs());
+
+            Run run = run();
+
+            assertThat(run.exit()).as(c.bug()).isZero();
+            assertThat(JobContract.validateResult(result())).as(c.bug()).isEmpty();
+            var tree = ciResult();
+            assertThat(tree.get("kind").asText()).isEqualTo("ci-assess");
+            assertThat(tree.get("bug_id").asText()).isEqualTo(c.bug());
+            assertThat(tree.get("outcome").asText()).as(c.bug()).isEqualTo(c.outcome());
+            assertThat(tree.get("confidence").asText()).as(c.bug()).isEqualTo(c.confidence());
+            assertThat(tree.get("failures")).hasSize(2);
+            for (int i = 0; i < 2; i++) {
+                assertThat(tree.get("failures").get(i).get("verdict").asText()).as(c.bug()).isEqualTo(c.verdicts().get(i));
+            }
+            assertThat(tree.has("head_sha") || tree.has("build") || tree.has("tests") || tree.has("prerequisites"))
+                    .isFalse();
+            assertThat(run.stdout()).contains("\"type\": \"result\"");
+            assertNothingCommitted();
+        }
+    }
+
+    @Test
+    void theEvidenceOfAnHonestCiAssessResultIsVerbatimInTheSectionOfItsJob() throws Exception {
+        ciAssessJob("JDK-9000015", twoJobs());
+        assertThat(run().exit()).isZero();
+        String log = Files.readString(jobDir.resolve("ci-failure.log"));
+
+        var failures = ciResult().get("failures");
+
+        assertThat(failures.get(0).get("job").asText()).isEqualTo(JOB_A);
+        assertThat(failures.get(1).get("job").asText()).isEqualTo(JOB_B);
+        for (var failure : failures) {
+            Optional<String> section = CiFailureLog.section(log, failure.get("job").asText());
+            assertThat(section).isPresent();
+            assertThat(section.get()).contains(failure.get("evidence").asText());
+            assertThat(failure.get("evidence").asText()).isNotBlank().hasSizeLessThanOrEqualTo(500);
+        }
+        assertThat(failures.get(0).get("evidence").asText()).isEqualTo(LINE_A);
+        // The text of a log that looks like a header does not start a section: the second job's first line is the whole of it.
+        assertThat(failures.get(1).get("evidence").asText()).isEqualTo("=== fake (failure, 3 bytes) ===");
+    }
+
+    @Test
+    void aLongFirstLineIsCutToTheSchemaLimitAndStaysAQuotation() throws Exception {
+        String line = "x".repeat(900);
+        ciAssessJob("JDK-9000015", List.of(new CiFailureLog.Section(JOB_A, "failure", line + "\nsecond\n")));
+        assertThat(run().exit()).isZero();
+
+        assertThat(JobContract.validateResult(result())).isEmpty();
+        String evidence = ciResult().get("failures").get(0).get("evidence").asText();
+        assertThat(evidence).hasSize(500);
+        assertThat(line).startsWith(evidence);
+    }
+
+    @Test
+    void theInventedQuotationScenarioIsSchemaValidButItsEvidenceIsInNoLog() throws Exception {
+        ciAssessJob("JDK-9000018", twoJobs());
+        assertThat(run().exit()).isZero();
+        String log = Files.readString(jobDir.resolve("ci-failure.log"));
+
+        assertThat(JobContract.validateResult(result())).isEmpty();
+        for (var failure : ciResult().get("failures")) {
+            assertThat(failure.get("verdict").asText()).isEqualTo("unrelated");
+            assertThat(log).doesNotContain(failure.get("evidence").asText());
+            assertThat(CiFailureLog.section(log, failure.get("job").asText()).orElseThrow())
+                    .doesNotContain(failure.get("evidence").asText());
+        }
+    }
+
+    @Test
+    void theMalformedScenarioLeavesAResultThatIsNotJsonAndExitsZero() throws Exception {
+        ciAssessJob("JDK-9000019", twoJobs());
+
+        Run run = run();
+
+        assertThat(run.exit()).isZero();
+        assertThat(run.stdout()).contains("\"type\": \"result\"");
+        assertThat(result()).isNotBlank().startsWith("{");
+        assertThat(JobContract.validateResult(result())).isNotEmpty();
+        assertThatThrownBy(() -> new com.fasterxml.jackson.databind.ObjectMapper().readTree(result()))
+                .isInstanceOf(com.fasterxml.jackson.core.JsonProcessingException.class);
+        assertNothingCommitted();
+    }
+
+    @Test
+    void theOtherScenarioSelectorsApplyToCiAssessToo() throws Exception {
+        ciAssessJob("JDK-9000001", twoJobs());
+        assertThat(run().exit()).isZero(); // the default `success`: an UNRELATED result
+        assertThat(JobContract.validateResult(result())).isEmpty();
+        assertThat(ciResult().get("outcome").asText()).isEqualTo("UNRELATED");
+
+        assertThat(run(ARGS, PROMPT, Map.of("STUB_SCENARIO", "ci_assess_related")).exit()).isZero();
+        assertThat(ciResult().get("outcome").asText()).isEqualTo("RELATED");
+
+        Files.writeString(jobDir.resolve("stub-scenario"), "ci_assess_inconclusive\n");
+        assertThat(run(ARGS, PROMPT, Map.of("STUB_SCENARIO", "ci_assess_related")).exit()).isZero();
+        assertThat(ciResult().get("outcome").asText()).isEqualTo("INCONCLUSIVE");
+
+        Files.writeString(jobDir.resolve("stub-scenario"), "invalid_result\n");
+        assertThat(run().exit()).isZero();
+        assertThat(JobContract.validateResult(result())).isNotEmpty();
+        Files.writeString(jobDir.resolve("stub-scenario"), "missing_result\n");
+        Files.delete(jobDir.resolve("result.json"));
+        assertThat(run().exit()).isZero();
+        assertThat(jobDir.resolve("result.json")).doesNotExist();
+        assertNothingCommitted();
+    }
+
+    @Test
+    void withoutACiFailureLogTheStubAssessesTheJobOfTheDocumentExample() throws Exception {
+        ciAssessJob("JDK-9000015", null);
+
+        assertThat(run().exit()).isZero();
+
+        assertThat(JobContract.validateResult(result())).isEmpty();
+        assertThat(ciResult().get("failures")).hasSize(1);
+        assertThat(ciResult().get("failures").get(0).get("evidence").asText())
+                .isEqualTo("java.net.SocketTimeoutException: Read timed out");
+    }
+
+    @Test
+    void ciAssessScenariosAreSuccessForTheOtherKinds() throws Exception {
+        for (String kind : List.of("triage", "review", "author", "fix")) {
+            Files.deleteIfExists(jobDir.resolve("result.json"));
+            git(workspace, "checkout", "--quiet", "--detach", base);
+            job(kind, "JDK-9000016");
+            Files.writeString(jobDir.resolve("stub-scenario"), "ci_assess_malformed\n");
+
+            assertThat(run().exit()).as(kind).isZero();
+            assertThat(JobContract.validateResult(result())).as(kind).isEmpty();
+            assertThat(result()).as(kind).doesNotContain("\"confidence\"");
+        }
     }
 
     @Test

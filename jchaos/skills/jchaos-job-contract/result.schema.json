@@ -6,13 +6,14 @@
   "required": ["schema", "kind", "bug_id", "outcome", "summary"],
   "properties": {
     "schema": { "const": "jchaos.result.v1" },
-    "kind": { "enum": ["triage", "author", "review", "fix"] },
+    "kind": { "enum": ["triage", "author", "review", "fix", "ci-assess"] },
     "bug_id": { "type": "string", "pattern": "^JDK-[0-9]{7,}$" },
     "outcome": {
       "enum": [
         "ACCEPT", "EXCLUDE",
         "READY", "CANNOT_BACKPORT", "CI_UNRELATED",
-        "APPROVE", "REQUEST_CHANGES", "REJECT"
+        "APPROVE", "REQUEST_CHANGES", "REJECT",
+        "UNRELATED", "RELATED", "INCONCLUSIVE"
       ]
     },
     "security": { "type": "boolean" },
@@ -49,6 +50,26 @@
         "log": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" }
       }
     },
+    "confidence": {
+      "enum": ["HIGH", "MEDIUM", "LOW"],
+      "description": "ci-assess only (required there, not allowed for the other kinds)."
+    },
+    "failures": {
+      "type": "array",
+      "maxItems": 100,
+      "description": "ci-assess only (required and non-empty there, not allowed for the other kinds): one entry per failed job.",
+      "items": {
+        "type": "object",
+        "required": ["job", "verdict", "category", "evidence", "note"],
+        "properties": {
+          "job": { "type": "string", "minLength": 1, "maxLength": 300 },
+          "verdict": { "enum": ["unrelated", "related", "unknown"] },
+          "category": { "enum": ["flaky-test", "infrastructure", "preexisting", "unrelated-area", "caused-by-change"] },
+          "evidence": { "type": "string", "minLength": 1, "maxLength": 500, "description": "A verbatim excerpt of the log of the job." },
+          "note": { "type": "string", "maxLength": 4000 }
+        }
+      }
+    },
     "findings": {
       "type": "array",
       "maxItems": 100,
@@ -82,6 +103,55 @@
     {
       "if": { "properties": { "kind": { "const": "review" } }, "required": ["kind"] },
       "then": { "properties": { "outcome": { "enum": ["APPROVE", "REQUEST_CHANGES", "REJECT"] } } }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "ci-assess" } }, "required": ["kind"] },
+      "then": {
+        "required": ["confidence", "failures"],
+        "properties": {
+          "outcome": { "enum": ["UNRELATED", "RELATED", "INCONCLUSIVE"] },
+          "failures": { "minItems": 1 }
+        },
+        "not": {
+          "anyOf": [
+            { "required": ["head_sha"] },
+            { "required": ["prerequisites"] },
+            { "required": ["build"] },
+            { "required": ["tests"] }
+          ]
+        }
+      },
+      "else": {
+        "not": { "anyOf": [{ "required": ["confidence"] }, { "required": ["failures"] }] }
+      }
+    },
+    {
+      "if": { "properties": { "outcome": { "const": "UNRELATED" } }, "required": ["outcome"] },
+      "then": {
+        "required": ["failures"],
+        "properties": { "failures": { "items": { "properties": { "verdict": { "const": "unrelated" } } } } }
+      }
+    },
+    {
+      "if": { "properties": { "outcome": { "const": "RELATED" } }, "required": ["outcome"] },
+      "then": {
+        "required": ["failures"],
+        "properties": {
+          "failures": { "contains": { "properties": { "verdict": { "const": "related" } }, "required": ["verdict"] } }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "outcome": { "const": "INCONCLUSIVE" } }, "required": ["outcome"] },
+      "then": {
+        "required": ["failures"],
+        "properties": {
+          "failures": {
+            "contains": { "properties": { "verdict": { "const": "unknown" } }, "required": ["verdict"] },
+            "not": { "contains": { "properties": { "verdict": { "const": "related" } }, "required": ["verdict"] } }
+          }
+        }
+      }
     },
     {
       "if": { "required": ["prerequisites"], "properties": { "prerequisites": { "minItems": 1 } } },

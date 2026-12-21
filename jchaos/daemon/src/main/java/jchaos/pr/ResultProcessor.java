@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import jchaos.config.JchaosConfig;
+import jchaos.gate.MergeGate;
 import jchaos.git.IntakeRepository;
 import jchaos.git.MirrorManager;
 import jchaos.github.Created;
@@ -18,6 +19,7 @@ import jchaos.github.GitHubGateway;
 import jchaos.github.IssueUpdate;
 import jchaos.github.Labels;
 import jchaos.github.Markers;
+import jchaos.publish.LabelMirror;
 import jchaos.github.OpContext;
 import jchaos.github.PullSnapshot;
 import jchaos.github.PushResult;
@@ -67,6 +69,7 @@ public class ResultProcessor {
     private final PrerequisiteService prereqService;
     private final JchaosConfig config;
     private final Clock clock;
+    private final MergeGate mergeGate;
 
     @Inject
     public ResultProcessor(
@@ -76,7 +79,8 @@ public class ResultProcessor {
             IntakeRepository intake,
             PrerequisiteService prereqService,
             JchaosConfig config,
-            Clock clock) {
+            Clock clock,
+            MergeGate mergeGate) {
         this.store = store;
         this.gateway = gateway;
         this.mirror = mirror;
@@ -84,6 +88,18 @@ public class ResultProcessor {
         this.prereqService = prereqService;
         this.config = config;
         this.clock = clock;
+        this.mergeGate = mergeGate;
+    }
+
+    public ResultProcessor(
+            StateStore store,
+            GitHubGateway gateway,
+            MirrorManager mirror,
+            IntakeRepository intake,
+            PrerequisiteService prereqService,
+            JchaosConfig config,
+            Clock clock) {
+        this(store, gateway, mirror, intake, prereqService, config, clock, null);
     }
 
     /**
@@ -93,7 +109,8 @@ public class ResultProcessor {
         List<Candidate> candidates = store.candidatesByStatus(Set.of(
                 CandidateStatus.AUTHORING,
                 CandidateStatus.REVIEWING,
-                CandidateStatus.FIXING));
+                CandidateStatus.FIXING,
+                CandidateStatus.PR_OPEN));
 
         for (Candidate candidate : candidates) {
             processCandidate(candidate);
@@ -101,9 +118,9 @@ public class ResultProcessor {
     }
 
     /**
-     * Processes the result of the newest finished job of one {@code AUTHORING}, {@code REVIEWING} or {@code FIXING}
-     * candidate. Every side effect is idempotent, so the recovery pass (architecture 3.4.4) calls this to complete a
-     * step that a crash interrupted.
+     * Processes the result of the newest finished job of one {@code AUTHORING}, {@code REVIEWING}, {@code FIXING}
+     * or {@code PR_OPEN} candidate. Every side effect is idempotent, so the recovery pass (architecture 3.4.4) calls
+     * this to complete a step that a crash interrupted.
      */
     public void processCandidate(Candidate candidate) {
         if (candidate.status() == CandidateStatus.AUTHORING) {
@@ -118,6 +135,11 @@ public class ResultProcessor {
             store.latestJob(candidate.bugId(), JobKind.FIX)
                     .filter(j -> j.state() == JobState.SUCCEEDED)
                     .ifPresent(j -> processFixResult(candidate, j));
+        }
+        if (mergeGate != null) {
+            store.latestJob(candidate.bugId(), JobKind.CI_ASSESS)
+                    .filter(j -> j.state() == JobState.SUCCEEDED)
+                    .ifPresent(mergeGate::processCiWaiver);
         }
     }
 
@@ -202,6 +224,14 @@ public class ResultProcessor {
                     Optional.of(candidate.bugId()),
                     Optional.empty(),
                     Map.of("to", CandidateStatus.MERGED.wire(), "merge_commit", mergeCommitSha)));
+            if (candidate.status() != CandidateStatus.MERGED) {
+                // The documented pr_merged event (data-formats 14.1): the daily report counts merges and finds the
+                // waiver of a merged PR from it.
+                NewEvent merged = NewEvent.of(EventTypes.PR_MERGED)
+                        .bug(candidate.bugId())
+                        .with("merge_commit", mergeCommitSha);
+                writer.appendEvent(candidate.prNumber().isPresent() ? merged.with("pr_number", candidate.prNumber().getAsInt()) : merged);
+            }
             prereqService.promoteDependentsOnMerge(writer, candidate.bugId());
         });
         finishMerged(candidate);
@@ -311,7 +341,7 @@ public class ResultProcessor {
             boolean cleanFindings = result.findings().stream()
                     .noneMatch(f -> "blocker".equalsIgnoreCase(f.severity()) || "major".equalsIgnoreCase(f.severity()));
             if (cleanFindings) {
-                gateway.setPullLabels(ctx, prNumber, Set.of(Labels.REVIEW_APPROVED));
+                gateway.setPullLabels(ctx, prNumber, LabelMirror.pullLabelsFor(true, false, candidate.security()));
             }
         } else if (result.outcome() == Outcome.REQUEST_CHANGES) {
             int fixCount = store.countJobs(candidate.bugId(), JobKind.FIX);
@@ -365,6 +395,7 @@ public class ResultProcessor {
             String headSha = result.headSha().orElse("");
             if (!headSha.isBlank()) {
                 gateway.pushBranch(ctx, branch, headSha, true);
+                gateway.setPullLabels(ctx, prNumber, LabelMirror.pullLabelsFor(false, false, candidate.security()));
                 store.run(Durability.NORMAL, writer -> {
                     writer.updateCandidate(candidate.bugId(), Optional.of(CandidateStatus.FIXING), CandidatePatch.status(CandidateStatus.PR_OPEN));
                     writer.appendEvent(new NewEvent(
@@ -387,6 +418,7 @@ public class ResultProcessor {
                     return mirror.createEmptyCommit(currentTip, "Retrigger CI\n\nAssisted-by: IBM Bob");
                 });
                 gateway.pushBranch(ctx, branch, newSha, true);
+                gateway.setPullLabels(ctx, prNumber, LabelMirror.pullLabelsFor(false, false, candidate.security()));
 
                 store.run(Durability.NORMAL, writer -> {
                     writer.updateCandidate(candidate.bugId(), Optional.of(CandidateStatus.FIXING),

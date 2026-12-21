@@ -265,3 +265,5 @@ You are an orchestrator. Resume phase 8 @jchaos/8.progress.md, use subtasks for 
 Update jchaos architecture with another agent that is launched by the daemon targeting a review:approved PR if the GitHub Actions tests fail and it reviews the merge gating test results and determines if the test failures are related to the PR or not. If sufficently not related, it marks the PR as safe to merge and the daemon is allowed to merge despite GitHub Actions failure.
 
 Review @jchaos/docs/test-review.implementation.md and the jchaos architecture for consistency.
+
+You are an orchestrator in charge of implementing @jchaos/docs/test-review.implementation.md Use subtasks for each work package.

@@ -27,6 +27,7 @@ import jchaos.github.IssueSnapshot;
 import jchaos.github.Labels;
 import jchaos.github.Markers;
 import jchaos.github.OpContext;
+import jchaos.github.WorkflowJob;
 import jchaos.github.WorkflowRun;
 import jchaos.model.CandidateStatus;
 import jchaos.model.JobKind;
@@ -36,11 +37,17 @@ import jchaos.pr.Janitor;
 import jchaos.pr.ResultProcessor;
 import jchaos.store.Candidate;
 import jchaos.store.Durability;
+import jchaos.store.Event;
+import jchaos.store.EventTypes;
 import jchaos.store.Job;
 import jchaos.store.JobPatch;
 import jchaos.store.NewCandidate;
 import jchaos.store.NewJob;
 import jchaos.store.SqliteStateStore;
+import jchaos.watch.CiEvidenceCollector;
+import jchaos.watch.CiEvidenceService;
+import jchaos.watch.CiEvidenceStore;
+import jchaos.watch.CiFailureLog;
 import jchaos.watch.LedgerWatcher;
 import jchaos.watch.prereq.PrerequisiteService;
 import org.junit.jupiter.api.AfterEach;
@@ -552,6 +559,65 @@ class ProductionPipelineTest {
     }
 
     @Test
+    void theWatchCycleWritesThePrivateCiEvidenceOfATestFailureAndDeletesItWhenThePrIsMerged() throws IOException {
+        String bugId = "JDK-8000007";
+        String upstreamSha = commit(upstreamSource, "8000007: Failing test fix", "2026-11-05T12:00:00Z");
+        mirror.fetchUpstream();
+        store.run(Durability.NORMAL, w -> {
+            w.insertCandidate(new NewCandidate(bugId, "Failing test fix", upstreamSha));
+            w.updateCandidate(bugId, Optional.empty(), jchaos.store.CandidatePatch.status(CandidateStatus.QUEUED));
+        });
+        watcher.tick();
+        Job authorJob = store.activeJob(bugId, JobKind.AUTHOR).orElseThrow();
+        String sha1 = commit(upstreamSource, "8000007: Initial backport", "2026-11-06T12:00:00Z");
+        mirror.fetchUpstream();
+        store.run(Durability.NORMAL, w -> {
+            w.transitionJob(authorJob.jobId(), JobState.QUEUED, JobPatch.to(JobState.RUNNING));
+            w.transitionJob(authorJob.jobId(), JobState.RUNNING, JobPatch.to(JobState.SUCCEEDED).setResultJson("""
+                    {"schema": "jchaos.result.v1", "kind": "author", "bug_id": "JDK-8000007", "outcome": "READY",
+                     "head_sha": "%s", "summary": "Initial", "build": { "status": "pass" }}
+                    """.formatted(sha1)));
+        });
+        watcher.tick(); // PR open
+
+        Candidate open = store.candidate(bugId).orElseThrow();
+        String head = gateway.remoteBranchesMap.get(open.branch().orElseThrow());
+        Job reviewJob = store.activeJob(bugId, JobKind.REVIEW).orElseThrow();
+        store.run(Durability.NORMAL, w -> {
+            w.transitionJob(reviewJob.jobId(), JobState.QUEUED, JobPatch.to(JobState.RUNNING));
+            w.transitionJob(reviewJob.jobId(), JobState.RUNNING, JobPatch.to(JobState.SUCCEEDED).setResultJson("""
+                    {"schema": "jchaos.result.v1", "kind": "review", "bug_id": "JDK-8000007", "outcome": "APPROVE",
+                     "head_sha": "%s", "summary": "Looks good", "tests": { "status": "pass" }}
+                    """.formatted(head)));
+        });
+        gateway.workflowRunsMap.put(head, List.of(
+                new WorkflowRun(1007, "CI", head, open.branch().get(), "completed", Optional.of("failure"), Instant.now())));
+        gateway.workflowJobsMap.put(1007L, List.of(
+                new WorkflowJob(7001, "build-linux-x64", "completed", Optional.of("success")),
+                new WorkflowJob(7002, "test-linux-x64", "completed", Optional.of("failure"))));
+        gateway.jobLogsMap.put(7002L, "java.lang.AssertionError in LinuxTest\n");
+
+        CiEvidenceStore evidence = new CiEvidenceStore(config);
+        LedgerWatcher evidenceWatcher = new LedgerWatcher(
+                store, gateway, config, clock, prereqService, ciTracker, resultProcessor, mergeTrain, janitor, mirror,
+                null, null, new CiEvidenceService(store, config, new CiEvidenceCollector(gateway, config), evidence));
+
+        evidenceWatcher.tick();
+
+        Path directory = evidence.directory(open.prNumber().getAsInt(), head, 1007);
+        assertThat(directory.resolve("ci-failure.log")).exists();
+        assertThat(CiFailureLog.section(Files.readString(directory.resolve("ci-failure.log")), "test-linux-x64"))
+                .contains("java.lang.AssertionError in LinuxTest\n");
+        assertThat(evidence.launchFiles(open.prNumber().getAsInt(), head, 1007)).isPresent();
+
+        store.run(Durability.NORMAL, w -> w.updateCandidate(
+                bugId, Optional.empty(), jchaos.store.CandidatePatch.status(CandidateStatus.MERGED)));
+        evidenceWatcher.tick();
+
+        assertThat(directory).doesNotExist();
+    }
+
+    @Test
     void ciNeverStartedTimesOutAndFailsWithCiUnavailable() {
         String bugId = "JDK-8000006";
         String upstreamSha = commit(upstreamSource, "8000006: Bug six", "2026-11-05T12:00:00Z");
@@ -634,6 +700,177 @@ class ProductionPipelineTest {
         Candidate cand = store.candidate(bugCycle).orElseThrow();
         assertThat(cand.status()).isEqualTo(CandidateStatus.FAILED);
         assertThat(cand.failureReason().orElse("")).containsIgnoringCase("cycle");
+    }
+
+    @Test
+    void theWatchCycleEnqueuesCiAssessJobAndSuppressesT8WhenT15AppliesAndFiresT8AfterwardsWhenNoWaiverGranted() {
+        String bugId = "JDK-8000008";
+        String upstreamSha = commit(upstreamSource, "8000008: Bug eight", "2026-11-05T12:00:00Z");
+        mirror.fetchUpstream();
+
+        store.run(Durability.NORMAL, w -> {
+            w.insertCandidate(new NewCandidate(bugId, "Bug eight", upstreamSha));
+            w.updateCandidate(bugId, Optional.empty(), jchaos.store.CandidatePatch.status(CandidateStatus.QUEUED));
+        });
+
+        watcher.tick();
+        Job authorJob = store.activeJob(bugId, JobKind.AUTHOR).orElseThrow();
+        String sha1 = commit(upstreamSource, "8000008: Backport eight", "2026-11-06T12:00:00Z");
+        mirror.fetchUpstream();
+
+        store.run(Durability.NORMAL, w -> {
+            w.transitionJob(authorJob.jobId(), JobState.QUEUED, JobPatch.to(JobState.RUNNING));
+            w.transitionJob(authorJob.jobId(), JobState.RUNNING, JobPatch.to(JobState.SUCCEEDED).setResultJson("""
+                    {
+                      "schema": "jchaos.result.v1",
+                      "kind": "author",
+                      "bug_id": "JDK-8000008",
+                      "outcome": "READY",
+                      "head_sha": "%s",
+                      "summary": "Ready",
+                      "build": { "status": "pass" }
+                    }
+                    """.formatted(sha1)));
+        });
+
+        watcher.tick(); // PR open, review queued
+        Job reviewJob = store.activeJob(bugId, JobKind.REVIEW).orElseThrow();
+        store.run(Durability.NORMAL, w -> {
+            w.transitionJob(reviewJob.jobId(), JobState.QUEUED, JobPatch.to(JobState.RUNNING));
+            w.transitionJob(reviewJob.jobId(), JobState.RUNNING, JobPatch.to(JobState.SUCCEEDED).setResultJson("""
+                    {
+                      "schema": "jchaos.result.v1",
+                      "kind": "review",
+                      "bug_id": "JDK-8000008",
+                      "outcome": "APPROVE",
+                      "head_sha": "%s",
+                      "summary": "Approved",
+                      "findings": [],
+                      "tests": { "status": "pass" }
+                    }
+                    """.formatted(sha1)));
+        });
+
+        // CI failure with only test-* job
+        gateway.workflowRunsMap.put(sha1, List.of(
+                new WorkflowRun(1008, "CI", sha1, "backport/JDK-8000008-bug-eight", "completed", Optional.of("failure"), Instant.now())
+        ));
+        gateway.workflowJobsMap.put(1008L, List.of(
+                new WorkflowJob(8001, "build-linux-x64", "completed", Optional.of("success")),
+                new WorkflowJob(8002, "test-linux-x64", "completed", Optional.of("failure"))
+        ));
+        gateway.jobLogsMap.put(8002L, "java.lang.AssertionError in EightTest\n");
+
+        CiEvidenceStore evidence = new CiEvidenceStore(config);
+        // as in the daemon, the result processor takes the waiver decision of a finished assessment (CA.5)
+        MergeGate decidingGate = new MergeGate(store, mirror, config, evidence, gateway);
+        ResultProcessor decidingProcessor =
+                new ResultProcessor(store, gateway, mirror, intake, prereqService, config, clock, decidingGate);
+        LedgerWatcher testWatcher = new LedgerWatcher(
+                store, gateway, config, clock, prereqService, ciTracker, decidingProcessor, mergeTrain, janitor, mirror,
+                null, null, new CiEvidenceService(store, config, new CiEvidenceCollector(gateway, config), evidence), decidingGate);
+
+        // Tick evaluates T15 -> queues CI_ASSESS job and suppresses T8
+        testWatcher.tick();
+
+        Job assessJob = store.activeJob(bugId, JobKind.CI_ASSESS).orElseThrow();
+        assertThat(assessJob.state()).isEqualTo(JobState.QUEUED);
+        assertThat(store.activeJob(bugId, JobKind.FIX)).isEmpty();
+        assertThat(store.candidate(bugId).orElseThrow().status()).isEqualTo(CandidateStatus.REVIEWING);
+
+        // While CI_ASSESS is active, T8 stays suppressed on subsequent ticks
+        testWatcher.tick();
+        assertThat(store.activeJob(bugId, JobKind.FIX)).isEmpty();
+
+        // CI_ASSESS finishes with RELATED outcome (no waiver granted)
+        store.run(Durability.NORMAL, w -> {
+            w.transitionJob(assessJob.jobId(), JobState.QUEUED, JobPatch.to(JobState.RUNNING));
+            w.transitionJob(assessJob.jobId(), JobState.RUNNING, JobPatch.to(JobState.SUCCEEDED).setResultJson("""
+                    {
+                      "schema": "jchaos.result.v1",
+                      "kind": "ci-assess",
+                      "bug_id": "JDK-8000008",
+                      "outcome": "RELATED",
+                      "confidence": "HIGH",
+                      "summary": "Caused by change",
+                      "failures": [
+                        {
+                          "job": "test-linux-x64",
+                          "verdict": "related",
+                          "category": "caused-by-change",
+                          "evidence": "java.lang.AssertionError in EightTest",
+                          "note": "Regression"
+                        }
+                      ]
+                    }
+                    """));
+        });
+
+        // Now ci-assess is terminal and no waiver granted: T8 fires and queues FIX
+        testWatcher.tick();
+
+        Job fixJob = store.activeJob(bugId, JobKind.FIX).orElseThrow();
+        assertThat(fixJob.state()).isEqualTo(JobState.QUEUED);
+        assertThat(store.candidate(bugId).orElseThrow().status()).isEqualTo(CandidateStatus.FIXING);
+    }
+
+    @Test
+    void theWatchCycleCancelsStaleQueuedCiAssessJobWhenHeadMoves() {
+        String bugId = "JDK-8000009";
+        String upstreamSha = commit(upstreamSource, "8000009: Bug nine", "2026-11-05T12:00:00Z");
+        mirror.fetchUpstream();
+
+        store.run(Durability.NORMAL, w -> {
+            w.insertCandidate(new NewCandidate(bugId, "Bug nine", upstreamSha));
+            w.updateCandidate(bugId, Optional.empty(), jchaos.store.CandidatePatch.status(CandidateStatus.QUEUED));
+        });
+
+        watcher.tick();
+        Job authorJob = store.activeJob(bugId, JobKind.AUTHOR).orElseThrow();
+        String sha1 = commit(upstreamSource, "8000009: Backport nine", "2026-11-06T12:00:00Z");
+        mirror.fetchUpstream();
+
+        store.run(Durability.NORMAL, w -> {
+            w.transitionJob(authorJob.jobId(), JobState.QUEUED, JobPatch.to(JobState.RUNNING));
+            w.transitionJob(authorJob.jobId(), JobState.RUNNING, JobPatch.to(JobState.SUCCEEDED).setResultJson("""
+                    {
+                      "schema": "jchaos.result.v1",
+                      "kind": "author",
+                      "bug_id": "JDK-8000009",
+                      "outcome": "READY",
+                      "head_sha": "%s",
+                      "summary": "Ready",
+                      "build": { "status": "pass" }
+                    }
+                    """.formatted(sha1)));
+        });
+
+        watcher.tick(); // PR open
+        Candidate open = store.candidate(bugId).orElseThrow();
+        int prNum = open.prNumber().getAsInt();
+
+        // Queue a ci-assess job for sha1, run 1009
+        store.run(Durability.NORMAL, w -> {
+            jchaos.store.CiAssessJob.enqueue(w, "assess-stale-1", bugId, new jchaos.store.CiAssessJob.Target(prNum, sha1, 1009L));
+        });
+
+        Job queuedAssess = store.activeJob(bugId, JobKind.CI_ASSESS).orElseThrow();
+        assertThat(queuedAssess.state()).isEqualTo(JobState.QUEUED);
+
+        // Remote head moves to sha2
+        String sha2 = commit(upstreamSource, "8000009: Backport nine v2", "2026-11-07T12:00:00Z");
+        mirror.fetchUpstream();
+        gateway.remoteBranchesMap.put(open.branch().get(), sha2);
+
+        watcher.tick();
+
+        // Stale job was cancelled
+        Job cancelledJob = store.job("assess-stale-1").orElseThrow();
+        assertThat(cancelledJob.state()).isEqualTo(JobState.CANCELLED);
+        assertThat(cancelledJob.failureReason()).contains("stale target");
+
+        List<Event> cancelEvents = store.eventsByType(EventTypes.JOB_CANCELLED, 0, 10);
+        assertThat(cancelEvents).anyMatch(e -> e.jobId().filter("assess-stale-1"::equals).isPresent());
     }
 
     private String commit(Path repo, String message, String isoDate) {

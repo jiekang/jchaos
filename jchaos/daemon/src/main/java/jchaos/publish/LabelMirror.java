@@ -48,6 +48,28 @@ public class LabelMirror {
         return labels;
     }
 
+    /** The system-owned labels of a PR: {@code review:approved}, {@code ci:safe-to-merge}, and {@code cpu-security}. */
+    public static Set<String> pullLabelsFor(boolean approved, boolean waived, boolean security) {
+        Set<String> labels = new LinkedHashSet<>();
+        if (approved) {
+            labels.add(Labels.REVIEW_APPROVED);
+        }
+        if (waived) {
+            labels.add(Labels.CI_SAFE_TO_MERGE);
+        }
+        if (security) {
+            labels.add(Labels.CPU_SECURITY);
+        }
+        return labels;
+    }
+
+    /**
+     * Synchronizes system-owned labels for a pull request.
+     */
+    public void mirrorPull(OpContext ctx, int prNumber, Set<String> desiredLabels) {
+        gateway.setPullLabels(ctx, prNumber, desiredLabels);
+    }
+
     /**
      * Synchronizes labels, issue body, and open/closed state for a candidate with an existing issue number.
      */

@@ -56,8 +56,22 @@ public interface StateWriter extends StateReader {
 
     // ---- CI
 
-    /** Inserts or replaces the {@code (pr_number, head_sha)} row. */
+    /**
+     * Inserts or replaces the {@code (pr_number, head_sha)} row. The waiver columns of an existing row are kept while
+     * the run id and failed jobs are unchanged, and replaced by those of {@code run} (normally empty) when they change.
+     */
     void upsertCiRun(CiRun run);
+
+    /**
+     * Records a CI waiver (architecture 8.3.1) on the row of {@code (prNumber, headSha)}, provided it still holds run
+     * {@code runId}. Run it with {@link Durability#FULL}, since the Merge Gate relies on it.
+     *
+     * @return {@code false} if there is no such row for that run
+     */
+    boolean recordCiWaiver(int prNumber, String headSha, long runId, String waiverJobId, String waivedJobsJson);
+
+    /** Clears a recorded waiver. @return {@code false} if the row has none */
+    boolean clearCiWaiver(int prNumber, String headSha);
 
     // ---- events
 
