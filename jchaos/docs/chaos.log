@@ -267,3 +267,5 @@ Update jchaos architecture with another agent that is launched by the daemon tar
 Review @jchaos/docs/test-review.implementation.md and the jchaos architecture for consistency.
 
 You are an orchestrator in charge of implementing @jchaos/docs/test-review.implementation.md Use subtasks for each work package.
+
+Update jchaos to also recover via GitHub state when the state.db file is completely missing.

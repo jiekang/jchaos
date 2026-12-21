@@ -31,9 +31,10 @@ import org.jboss.logging.Logger;
  *
  * <p>Two phases, because the {@link StateStore} bean opens (and creates) the database on first use. {@link
  * #moveAsideIfUnusable} runs before anything opens it: it moves the file, its {@code -wal} and its {@code -shm} to
- * {@code state.db.corrupt-<epoch>*}, and leaves a marker file. The store then creates a fresh database, and {@link
- * #rebuildCandidates} fills {@code candidates} from the {@code jchaos:v1} markers of the {@code backport} issues. The
- * marker file makes the rebuild survive a crash between the two phases.
+ * {@code state.db.corrupt-<epoch>*}, and leaves a marker file. A database that is missing altogether gets the marker
+ * too (the file was lost, or this is a first start, which finds nothing to rebuild and raises no alert). The store then
+ * creates a fresh database, and {@link #rebuildCandidates} fills {@code candidates} from the {@code jchaos:v1} markers
+ * of the {@code backport} issues. The marker file makes the rebuild survive a crash between the two phases.
  *
  * <p>The rebuild is best effort. {@code bug_id} and {@code upstream_commit} come from the issue marker, {@code title}
  * and {@code security} (the {@code cpu-security} label) and {@code issue_number} from the issue, {@code status} from its
@@ -45,6 +46,9 @@ public final class DatabaseRecovery {
     /** The file that says a rebuild is still to do. */
     public static final String REBUILD_MARKER = "state.db.rebuild-pending";
 
+    /** The content of {@link #REBUILD_MARKER} when the database file was missing, not corrupt. */
+    private static final String MISSING = "missing";
+
     private static final Logger LOG = Logger.getLogger(DatabaseRecovery.class);
     private static final String TITLE_PREFIX = "[backport] ";
 
@@ -52,13 +56,19 @@ public final class DatabaseRecovery {
 
     /**
      * Runs {@code PRAGMA integrity_check} on the database read-only and, when it fails or the file cannot be read as
-     * a database, moves it aside. Call it before the {@link StateStore} is first used, holding the instance lock.
+     * a database, moves it aside. When there is no database file, it only leaves the rebuild marker. Call it before
+     * the {@link StateStore} is first used, holding the instance lock.
      *
      * @return whether the database was moved aside by this call
      */
     public static boolean moveAsideIfUnusable(Path home, Clock clock) {
         Path database = home.resolve(StoreBeans.DATABASE_FILE);
         if (!Files.isRegularFile(database)) {
+            try {
+                Files.writeString(home.resolve(REBUILD_MARKER), MISSING);
+            } catch (IOException e) {
+                throw new UncheckedIOException("cannot leave the rebuild marker", e);
+            }
             return false;
         }
         boolean unusable;
@@ -93,11 +103,12 @@ public final class DatabaseRecovery {
 
     /**
      * Rebuilds {@code candidates} from GitHub, writes the {@code db_rebuilt} event (the alert engine raises the alert
-     * from it) and removes the marker file.
+     * from it) and removes the marker file. A missing database that finds no candidate (a first start) writes no event.
      *
      * @return the number of candidates rebuilt
      */
     public static int rebuildCandidates(Path home, StateStore store, GitHubGateway gateway) {
+        boolean missing = readMarker(home).map(MISSING::equals).orElse(false);
         List<IssueSnapshot> issues = gateway.backportIssues(Optional.empty(), Optional.empty())
                 .value()
                 .orElse(List.of());
@@ -122,7 +133,9 @@ public final class DatabaseRecovery {
                 writer.updateCandidate(marker.bugId(), Optional.empty(), patch);
                 rebuilt[0]++;
             }
-            writer.appendEvent(NewEvent.of(EventTypes.DB_REBUILT).with("candidates", rebuilt[0]));
+            if (!missing || rebuilt[0] > 0) {
+                writer.appendEvent(NewEvent.of(EventTypes.DB_REBUILT).with("candidates", rebuilt[0]));
+            }
         });
         try {
             Files.deleteIfExists(home.resolve(REBUILD_MARKER));
@@ -131,6 +144,15 @@ public final class DatabaseRecovery {
         }
         return rebuilt[0];
     }
+
+    private static Optional<String> readMarker(Path home) {
+        try {
+            return Optional.of(Files.readString(home.resolve(REBUILD_MARKER)).strip());
+        } catch (IOException e) {
+            return Optional.empty();
+        }
+    }
+
 
     private static String titleOf(String issueTitle, Markers.BackportMarker marker) {
         String prefix = TITLE_PREFIX + marker.bugId() + ": ";

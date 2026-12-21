@@ -30,14 +30,45 @@ class DatabaseRecoveryTest {
     private final MutableClock clock = new MutableClock(Instant.parse("2026-12-02T12:00:00Z"));
 
     @Test
-    void noDatabaseAndAHealthyDatabaseAreLeftAlone() {
-        assertThat(DatabaseRecovery.moveAsideIfUnusable(home, clock)).isFalse();
-
+    void aHealthyDatabaseIsLeftAlone() {
         SqliteStateStore.open(home.resolve("state.db"), clock).close();
 
         assertThat(DatabaseRecovery.moveAsideIfUnusable(home, clock)).isFalse();
         assertThat(home.resolve("state.db")).exists();
         assertThat(DatabaseRecovery.rebuildPending(home)).isFalse();
+    }
+
+    @Test
+    void aMissingDatabaseLeavesAMarkerAndIsRebuiltFromGitHub() {
+        assertThat(DatabaseRecovery.moveAsideIfUnusable(home, clock)).isFalse();
+        assertThat(DatabaseRecovery.rebuildPending(home)).isTrue();
+
+        RecordingGitHubGateway gateway = new RecordingGitHubGateway();
+        var marker = new Markers.BackportMarker("JDK-8000001", COMMIT);
+        gateway.ensureIssue(
+                OpContext.bug("JDK-8000001"),
+                marker,
+                "[backport] JDK-8000001: Fix the leak",
+                "body",
+                Set.of(Labels.BACKPORT, CandidateStatus.REVIEWING.label()));
+
+        try (SqliteStateStore store = SqliteStateStore.open(home.resolve("state.db"), clock)) {
+            assertThat(DatabaseRecovery.rebuildCandidates(home, store, gateway)).isEqualTo(1);
+            assertThat(store.candidate("JDK-8000001").orElseThrow().status()).isEqualTo(CandidateStatus.REVIEWING);
+            assertThat(store.eventsByType(EventTypes.DB_REBUILT, 0, 10)).hasSize(1);
+            assertThat(DatabaseRecovery.rebuildPending(home)).isFalse();
+        }
+    }
+
+    @Test
+    void aFirstStartWithNothingOnGitHubRaisesNoRebuildEvent() {
+        DatabaseRecovery.moveAsideIfUnusable(home, clock);
+
+        try (SqliteStateStore store = SqliteStateStore.open(home.resolve("state.db"), clock)) {
+            assertThat(DatabaseRecovery.rebuildCandidates(home, store, new RecordingGitHubGateway())).isZero();
+            assertThat(store.eventsByType(EventTypes.DB_REBUILT, 0, 10)).isEmpty();
+            assertThat(DatabaseRecovery.rebuildPending(home)).isFalse();
+        }
     }
 
     @Test
