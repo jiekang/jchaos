@@ -40,7 +40,7 @@ class Symbol;
 // use. So we use a simple wrapper to store the holder class
 // and method id, then resolve the Method* when needed.
 class MirandaMethodRef {
-  const InstanceKlass* _holder;
+  InstanceKlass* _holder;
   u2 _method_id;
  public:
   MirandaMethodRef(Method* m)
