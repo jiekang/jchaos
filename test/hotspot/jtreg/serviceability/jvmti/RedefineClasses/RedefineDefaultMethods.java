@@ -28,6 +28,7 @@
  * @library /test/lib
  * @modules jdk.compiler
  *          java.instrument
+ *          jdk.jartool/sun.tools.jar
  * @run main RedefineClassHelper
  * @run main/othervm -javaagent:redefineagent.jar RedefineDefaultMethods
  */
