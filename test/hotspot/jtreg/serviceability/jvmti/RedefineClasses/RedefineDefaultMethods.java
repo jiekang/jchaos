@@ -25,7 +25,6 @@
  * @test
  * @bug 8396943
  * @summary Redefine default interface methods during class loading
- * @requires vm.jvmti
  * @library /test/lib
  * @modules jdk.compiler
  *          java.instrument
