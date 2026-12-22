@@ -4,18 +4,18 @@
 
 ## 7.1 Image
 
-* One image, `jchaos-agent:<version>`, built with `podman build` from `jchaos/docker/Dockerfile.agent` on the **`jchaos` branch**: toolchain, Boot JDK 11, `jtreg`,
+* One image, `jchaos-agent:<version>`, built with `jchaos/scripts/build-agent-image.sh` (which checks inputs, reads `BOB_VERSION`, and builds `jchaos/docker/Dockerfile.agent`) on the **`jchaos` branch**: toolchain, Boot JDK 11, `jtreg`,
   `ccache`, Python, Git, and the IBM Bob CLI (Bob Shell), with `jchaos/skills/`, `jchaos/scripts/`, and the prompt
   templates `jchaos/docker/prompts/<kind>.md` baked in at known paths (`/workspace/skills`, `/opt/jchaos/scripts`,
   `/opt/jchaos/prompts`). The JDK source is never in the image. It arrives only as the `master`-based worktree. The exact
-  package list and toolchain versions are decided by the implementer in the Dockerfile. The Boot JDK 11 and `jtreg` are **not downloaded** during the build: the
+  package list and toolchain versions are decided by the implementer in the Dockerfile. The Boot JDK 11, `jtreg`, and `ccache` (`boot-jdk.tar.gz`, `jtreg.zip`, `ccache.tar.xz`) are **not downloaded** during the build: the
   operator places them as local files in `jchaos/docker/`, and the Dockerfile `COPY`s them in after verifying their
   pinned checksums (the build fails on a mismatch or a missing file). Like `jchaos/bobshell/`, the files are listed in `.gitignore` and never committed.
 * **Bob Shell comes from a local install**, not from a registry. The operator places the Bob Shell install in
   `jchaos/bobshell/` (untracked and listed in `.gitignore`, never committed) before building, and the Dockerfile `COPY`s it
   into the image and puts `bob` on the `PATH`. The build **fails with a clear message** if `jchaos/bobshell/` is missing or does
   not contain a runnable `bob`. The Bob Shell version (the **first line** of `bob --version`, for example `2.1.0`; the second line, `commit: <hash>`, is not part of it) is recorded as the image label `jchaos.bob-version` and in the image tag. The daemon only requires the label to be non-blank and parses nothing.
-* Base image is a minimal Red Hat UBI image from `registry.access.redhat.com`. The image runs as non-root UID 1001, is rebuilt
+* Base image is `registry.fedoraproject.org/fedora-minimal` (pinned by digest in `Dockerfile.agent`, which provides the full set of OpenJDK build `-devel` packages). The image runs as non-root UID 1001, is rebuilt
   on a schedule for security patches, and is scanned before use.
 * The image tag is pinned in `jchaos.properties` (`image.tag`). The daemon never pulls `latest` implicitly.
 * Bob Shell loads skills from `~/.bob/skills/`. Because the root filesystem is read-only, the container's `HOME` is a
@@ -172,7 +172,7 @@ free-text field is treated as untrusted data.
 }
 ```
 
-`security` is required for `triage` and omitted for the other kinds. `confidence` and `failures` are required for `ci-assess`
+`security` is required for `triage` and omitted for the other kinds. `confidence` and `failures` (with non-empty entries each requiring `job`, `verdict`, `category`, `evidence`, and `note`) are required for `ci-assess`
 and omitted for the other kinds. Allowed outcomes per kind are `ACCEPT` or
 `EXCLUDE` for `triage`, `READY` or `CANNOT_BACKPORT` for `author`, `READY`, `CANNOT_BACKPORT`, or `CI_UNRELATED` for `fix`, `APPROVE`, `REQUEST_CHANGES`, or
 `REJECT` for `review`, and `UNRELATED`, `RELATED`, or `INCONCLUSIVE` for `ci-assess`. There is no outcome that asks a human for help, and no `UNSURE`
@@ -182,8 +182,9 @@ and omitted for the other kinds. Allowed outcomes per kind are `ACCEPT` or
 
 * `prerequisites` is allowed only with `ACCEPT` (triage) or `CANNOT_BACKPORT` (author, fix), and the daemon verifies and
   sequences them ([section 5.3.1](jobs-and-scheduling.md#531-prerequisite-sequencing-and-cascading-failures)).
-* `CI_UNRELATED` (fix only, for CI feedback) makes no commit, and the daemon retriggers CI with an empty commit, at
-  most `limits.max-ci-retriggers` (default 2) times per PR ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)).
+* `CI_UNRELATED` (fix only, for CI feedback) makes no commit, and the daemon runs the failed CI jobs again (or, if
+  there is no completed run to re-run, pushes an empty commit), at most `limits.max-ci-retriggers` (default 2) times per
+  PR ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)).
 * A `review` `APPROVE` must include `tests` with `status` `pass` (or an explained `skipped`): the reviewer re-runs the
   author's `tests.targets`, which the daemon passes in `job.json` as `test_targets`.
 * A `ci-assess` result never carries commits, a bundle, `prerequisites`, `build`, or `tests`. `UNRELATED` requires every
@@ -253,9 +254,9 @@ Decisions of the implementer for the owner's review. Code: `ContainerSupervisor`
 * **Reaping** (`tick`, every `supervisor.interval`, one job at a time under `synchronized`; a failure of one job is logged by class name and leaves that job `RUNNING` for the next tick, so a reap is idempotent): evidence first (`container-stderr.log` and `inspect.json`, written by replacing the file, so a symlink planted in `/workspace/job` is not followed), then `result.json` (agent kinds, only on exit 0, at most 1 MiB, read without following links), the schema and `ResultChecker`, then for a `READY` `author` or `fix` result the intake bundle check and the fetch into the mirror (`refs/jchaos/intake/<job_id>`, deleted later with the job directory, section 9), then the classification, then the transition and `podman rm`.
   * `SUCCEEDED`: `FULL` transition with `result_json`, events `job_succeeded` and `result_accepted`, the outage streak is reset, the worktree and intake repository are removed, **the job directory is kept** (logs, `result.json`) for `retention.job-logs` and then deleted by the retention sweep below. The mirror ref `refs/jchaos/intake/<job_id>` of an `author` or `fix` job is kept too, and goes with the job directory.
   * `BOB_UNAVAILABLE`: back to `QUEUED` with the **same** attempt and no `not_before`, event `bob_unavailable`, `dispatch_paused_until` = now + `bob.outage-pause` (ISO-8601 instant), workspace removed.
-  * `FAILED`: with attempts left (`attempt < limits.max-attempts`) the same row goes back to `QUEUED` with `attempt + 1`, `not_before` = now + `retry.backoff[min(attempt-1, size-1)]` and the workspace removed; otherwise it becomes `FAILED` with `finished_at` and keeps its worktree and job directory. Events: `job_failed` (`failure_reason`, `exit_code`, `attempt`, `will_retry`, `not_before`) and, for an invalid result or bundle, `result_rejected` with up to 5 `errors`. The errors never repeat a secret (the credential scan reports the kind of match, not the value). Marking the **candidate** `failed` after the last attempt is the dispatcher's job (phase 3).
+  * `FAILED`: with attempts left (`attempt < limits.max-attempts`) the same row goes back to `QUEUED` with `attempt + 1`, `not_before` = now + `retry.backoff[min(attempt-1, size-1)]` and the workspace removed; otherwise it becomes `FAILED` with `finished_at` and keeps its worktree and job directory. Events: `job_failed` (`failure_reason`, `exit_code`, `attempt`, `will_retry`, `not_before`) and, for an invalid result or bundle, `result_rejected` with up to 5 `errors`. The errors never repeat a secret (the credential scan reports the kind of match, not the value). For a `triage`, `author`, or `fix` job the supervisor marks the **candidate** `failed` (`failure_reason` of the job, `status_changed` event) in the same transaction as the last `job_failed`; a candidate that is already terminal is left alone. A `review` or `ci-assess` job leaves the candidate as it is ([section 5.3](jobs-and-scheduling.md#53-dispatch-rules)).
   * **Timeout.** A running container past `timeout.<kind>` (from the recorded `started_at`) is killed (`podman kill`) and reaped with `TIMEOUT`. A container that ended with a non-zero code after its deadline is also reaped as `TIMEOUT` (this is how a reap that was interrupted after the kill ends).
-  * **Lost jobs.** A `RUNNING` job whose container is gone is `LOST` at once; one with no recorded container is `LOST` only after its lease expired. The lease is 6 supervisor intervals and every tick renews it. `LOST` and `INTERRUPTED` jobs are requeued by the same tick with the same attempt, and their worktree, intake repository, job directory and intake ref (the leftover of a reap that was interrupted after the fetch into the mirror) are deleted.
+  * **Lost jobs.** A `RUNNING` job whose container is gone (or with a recorded `container_id` that is missing/not found in Podman) is `LOST` at once, even if its lease has not expired; one with no recorded container is `LOST` only after its lease expired. The lease is 6 supervisor intervals and every tick renews it. `LOST` and `INTERRUPTED` jobs are requeued by the same tick with the same attempt, and their worktree, intake repository, job directory and intake ref (the leftover of a reap that was interrupted after the fetch into the mirror) are deleted.
   * **Retention sweep.** A `FAILED` job older than `retention.failed-worktree` loses its worktree, intake repository, job directory and any stale intake ref, and its `worktree_path` is cleared. A `SUCCEEDED` job whose `finished_at` is older than `retention.job-logs` loses its intake ref (`IntakeRepository.deleteMirrorRef`, `author` and `fix` jobs, only while the job directory still exists, so the sweep runs git once per job) and then its job directory. The disk guard's earlier pruning of both (section 9, WP6.3) is not part of WP2.5.
 * **Not scheduled.** `ContainerSupervisor.tick()` has no `@Scheduled` trigger: the scheduler is started `halted`, and the loop is owned by the dispatcher of phase 3 (which also decides what to launch). `launch` and `tick` are plain methods, tested directly.
 * **Daily statistics** use the UTC date of the clock.

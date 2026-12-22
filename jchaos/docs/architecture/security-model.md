@@ -10,9 +10,14 @@
   a deliberate demo simplification. It means GitHub-side rulesets cannot restrict the daemon from the owner, so they
   are a backstop and the Gateway's ref allowlist (below) is the control that matters. The token has no use outside
   `jiekang/jchaos` and its scopes are the least privilege listed in the next item.
-* **Least privilege token**: use a fine-grained token limited to `jiekang/jchaos` with Contents, Pull requests, and
-  Issues read/write, plus Actions read-only (workflow runs, jobs, and job logs for the Merge Gate). The token must not have
-  workflow, Actions write, or admin scopes.
+* **Least privilege token**: use a fine-grained token limited to `jiekang/jchaos` with Contents, Pull requests,
+  Issues, and Actions read/write. Actions read is needed for workflow runs, jobs, and job logs (the Merge Gate and the
+  release verification). Actions write is needed for one call only, `POST /actions/runs/{run_id}/rerun-failed-jobs`,
+  which runs the failed jobs of a CI run again instead of the whole run ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)).
+  The token must not have the classic `workflow` scope (which would let it change workflow files) or admin scopes. A
+  classic token needs `repo` and no other scope for the re-run. `doctor` cannot read the permissions of a fine-grained
+  token. GitHub reports a missing Actions write permission as `403`, which the Gateway treats as "cannot re-run": a PR
+  then falls back to the empty retrigger commit, and a release is not re-run.
 * **Ref allowlist**: fine-grained tokens cannot be limited to branches, so the Gateway enforces it in code. It pushes only
   `refs/heads/backport/*`, `refs/heads/release-prep/*`, new `refs/heads/release/*` branches, and new `refs/tags/*` release
   tags, and it changes `master` only by merging a pull request through the API. It never pushes to `jchaos` (which holds
@@ -42,8 +47,7 @@
 * **Container isolation**: containers run under **rootless Podman**, driven through the `podman` CLI.
   There is no privileged daemon or socket and no `docker` group membership, so a container escape lands in an
   unprivileged user account rather than root.
-* **No listeners**: the daemon opens no network port, so there is nothing to bind to `0.0.0.0`. The egress proxy is a separate operator-run container, not part of the daemon. The Quarkus HTTP server
-  is disabled (`quarkus.http.host-enabled=false`), and no management, health, or metrics endpoint is enabled.
+* **No listeners**: the daemon opens no network port, so there is nothing to bind to `0.0.0.0`. The egress proxy is a separate operator-run container, not part of the daemon. No Quarkus HTTP extension is on the classpath (and `quarkus.http.host-enabled` is not set), and no management, health, or metrics endpoint is enabled.
 * **TLS and certificates**: all outbound calls use HTTPS with verification on and explicit timeouts. No call disables certificate verification.
 * **Secrets in logs**: logs and `events` never contain tokens. The logger redacts values of known secret variables, and
   `agent.log` is scanned for them before it is attached to any GitHub comment.

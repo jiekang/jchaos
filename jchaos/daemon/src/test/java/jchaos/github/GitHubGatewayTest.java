@@ -888,8 +888,11 @@ class GitHubGatewayTest {
         assertThatThrownBy(() -> gw.updateBranch(ctx, 10, "1111"))
                 .isInstanceOf(StageModeException.class);
 
+        assertThatThrownBy(() -> gw.rerunFailedJobs(ctx, 12345L))
+                .isInstanceOf(StageModeException.class);
+
         List<Event> blockedEvents = store.eventsByType(EventTypes.STAGE_BLOCKED, 0, 50);
-        assertThat(blockedEvents).hasSize(10);
+        assertThat(blockedEvents).hasSize(11);
         assertThat(blockedEvents.get(0).detailJson().orElseThrow()).contains("PUSH_BRANCH").contains("backport/JDK-8212345-fix");
     }
 
@@ -1059,6 +1062,23 @@ class GitHubGatewayTest {
     }
 
     @Test
+    void rerunFailedJobsPostsToTheRunAndMapsRefusalsToNotRerunnable() {
+        DefaultGitHubGateway gw = gateway(Mode.PRODUCTION, Duration.ZERO);
+        OpContext ctx = OpContext.bug("JDK-8212345");
+
+        wireMock.stubFor(post(urlEqualTo("/repos/jiekang/jchaos/actions/runs/101/rerun-failed-jobs"))
+                .willReturn(aResponse().withStatus(201).withBody("{}")));
+        wireMock.stubFor(post(urlEqualTo("/repos/jiekang/jchaos/actions/runs/102/rerun-failed-jobs"))
+                .willReturn(aResponse().withStatus(403).withBody("{\"message\":\"forbidden\"}")));
+        wireMock.stubFor(post(urlEqualTo("/repos/jiekang/jchaos/actions/runs/103/rerun-failed-jobs"))
+                .willReturn(aResponse().withStatus(500).withBody("{}")));
+
+        assertThat(gw.rerunFailedJobs(ctx, 101L)).isEqualTo(RerunResult.ACCEPTED);
+        assertThat(gw.rerunFailedJobs(ctx, 102L)).isEqualTo(RerunResult.NOT_RERUNNABLE);
+        assertThatThrownBy(() -> gw.rerunFailedJobs(ctx, 103L)).isInstanceOf(RuntimeException.class);
+    }
+
+    @Test
     void deleteBranchDeletesRef() {
         DefaultGitHubGateway gw = gateway(Mode.PRODUCTION, Duration.ZERO);
 
@@ -1168,5 +1188,26 @@ class GitHubGatewayTest {
         DoctorCheck.Result r2 = check.run();
         assertThat(r2.status()).isEqualTo(DoctorCheck.Status.FAIL);
         assertThat(r2.message()).contains("exceeds tolerance 300s");
+    }
+
+    @Test
+    void tokenScopesAndClockSkewAreSkippedNotFailedWhenGitHubIsUnreachableOrRateLimited() {
+        DefaultGitHubGateway gw = gateway();
+        TokenScopesCheck scopes = new TokenScopesCheck(gw, secrets);
+        ClockSkewCheck skew = new ClockSkewCheck(gw, secrets, CLOCK);
+
+        wireMock.stubFor(get(urlEqualTo("/user")).willReturn(aResponse().withStatus(500)));
+        wireMock.stubFor(get(urlEqualTo("/rate_limit")).willReturn(aResponse().withStatus(500)));
+        assertThat(scopes.run().status()).isEqualTo(DoctorCheck.Status.SKIPPED);
+        assertThat(skew.run().status()).isEqualTo(DoctorCheck.Status.SKIPPED);
+
+        wireMock.stubFor(get(urlEqualTo("/user"))
+                .willReturn(aResponse().withStatus(403).withHeader("Retry-After", "120")));
+        wireMock.stubFor(get(urlEqualTo("/rate_limit"))
+                .willReturn(aResponse().withStatus(403).withHeader("Retry-After", "120")));
+        DoctorCheck.Result limitedScopes = scopes.run();
+        assertThat(limitedScopes.status()).isEqualTo(DoctorCheck.Status.SKIPPED);
+        assertThat(limitedScopes.message()).contains("rate limited");
+        assertThat(skew.run().status()).isEqualTo(DoctorCheck.Status.SKIPPED);
     }
 }

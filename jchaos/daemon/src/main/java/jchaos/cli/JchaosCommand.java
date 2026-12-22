@@ -22,12 +22,14 @@ import picocli.CommandLine.Spec;
         description = "Run the jchaos daemon (no subcommand) or the operator CLI",
         subcommands = {
             StatusCommand.class,
+            JobsCommand.class,
             DoctorCommand.class,
             PauseCommand.class,
             ResumeCommand.class,
             ScanNowCommand.class,
             CancelCommand.class,
-            GcCommand.class
+            GcCommand.class,
+            ReleaseVerifyCommand.class
         })
 public class JchaosCommand implements Callable<Integer> {
 

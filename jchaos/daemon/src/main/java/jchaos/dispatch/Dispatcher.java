@@ -7,6 +7,7 @@ import jakarta.inject.Inject;
 import java.nio.file.Files;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -24,7 +25,10 @@ import jchaos.ops.CommandConsumer;
 import jchaos.ops.CommandFiles;
 import jchaos.store.Candidate;
 import jchaos.store.CandidatePrerequisite;
+import jchaos.store.Durability;
+import jchaos.store.EventTypes;
 import jchaos.store.Job;
+import jchaos.store.NewEvent;
 import jchaos.store.StateStore;
 import jchaos.store.SyncKeys;
 import jchaos.supervisor.ContainerSupervisor;
@@ -107,8 +111,10 @@ public class Dispatcher {
      */
     public synchronized List<String> dispatch() {
         Instant now = clock.instant();
+        boolean pauseFile = Files.exists(config.home().resolve(CommandFiles.PAUSE_FILE));
+        recordPauseSources(pauseFile, now);
         boolean paused = DispatchRules.isPaused(
-                Files.exists(config.home().resolve(CommandFiles.PAUSE_FILE)),
+                pauseFile,
                 store.syncState(SyncKeys.DISPATCH_PAUSED),
                 store.syncState(SyncKeys.DISPATCH_PAUSED_UNTIL),
                 now);
@@ -157,6 +163,39 @@ public class Dispatcher {
             }
         }
         return started;
+    }
+
+    /**
+     * Writes {@code paused} or {@code resumed} for the two pause sources that the dispatcher sees by itself: the
+     * {@code PAUSE} file (source {@code file}) and the end of a Bob-outage pause (source {@code bob_outage}, which
+     * also clears {@code dispatch_paused_until}). An unreadable {@code dispatch_paused_until} stays, as it fails closed.
+     */
+    private void recordPauseSources(boolean pauseFile, Instant now) {
+        boolean fileSeen = store.syncState(SyncKeys.PAUSE_FILE_SEEN).filter("true"::equals).isPresent();
+        boolean outageEnded = store.syncState(SyncKeys.DISPATCH_PAUSED_UNTIL)
+                .map(String::strip)
+                .filter(text -> !text.isEmpty())
+                .map(text -> {
+                    try {
+                        return !now.isBefore(Instant.parse(text));
+                    } catch (DateTimeParseException e) {
+                        return false;
+                    }
+                })
+                .orElse(false);
+        if (pauseFile == fileSeen && !outageEnded) {
+            return;
+        }
+        store.run(Durability.NORMAL, writer -> {
+            if (pauseFile != fileSeen) {
+                writer.putSyncState(SyncKeys.PAUSE_FILE_SEEN, String.valueOf(pauseFile));
+                writer.appendEvent(NewEvent.of(pauseFile ? EventTypes.PAUSED : EventTypes.RESUMED).with("source", "file"));
+            }
+            if (outageEnded) {
+                writer.removeSyncState(SyncKeys.DISPATCH_PAUSED_UNTIL);
+                writer.appendEvent(NewEvent.of(EventTypes.RESUMED).with("source", "bob_outage"));
+            }
+        });
     }
 
     /**

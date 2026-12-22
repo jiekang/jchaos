@@ -141,8 +141,8 @@ public final class DispatchRules {
 
     /**
      * {@code cpu-security} items first, then {@code fix}, {@code ci-assess} (an approved PR waiting on it is the
-     * closest to merging), {@code review}, {@code release}, {@code triage}, and {@code author} by oldest discovery. {@code release} is not named in the document: it ranks right after
-     * {@code review}, so a due release is not held up behind a triage backlog. Ties break on the creation time and the
+     * closest to merging), {@code review}, {@code release}, {@code triage}, and {@code author} by oldest discovery
+     * (architecture 5.3 rule 4). Ties break on the creation time and the
      * job id, so the order is total and repeatable.
      */
     public static final Comparator<Queued> PRIORITY = Comparator.<Queued>comparingInt(q -> q.security() ? 0 : 1)

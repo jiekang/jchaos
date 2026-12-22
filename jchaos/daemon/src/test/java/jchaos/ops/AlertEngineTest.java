@@ -139,6 +139,21 @@ class AlertEngineTest {
     }
 
     @Test
+    void repeatedOomIgnoresNonOomCrashesAndRepeatsOnOneCandidate() {
+        store.appendEvent(NewEvent.of(EventTypes.CONTAINER_CRASH)
+                .bug("JDK-8212345").with("oom_killed", true).with("exit_code", 137).with("failure_reason", "OOM_KILLED"));
+        store.appendEvent(NewEvent.of(EventTypes.CONTAINER_CRASH)
+                .bug("JDK-8212345").with("oom_killed", true).with("exit_code", 137).with("failure_reason", "OOM_KILLED"));
+        store.appendEvent(NewEvent.of(EventTypes.CONTAINER_CRASH)
+                .bug("JDK-8212346").with("oom_killed", false).with("exit_code", 1).with("failure_reason", "NON_ZERO_EXIT_1"));
+
+        alertEngine.checkRepeatedOom(ctx, NOW.minus(Duration.ofHours(24)));
+
+        assertThat(gateway.issues()).isEmpty();
+        assertThat(store.countEvents(EventTypes.ALERT_RAISED, NOW.minusSeconds(60))).isZero();
+    }
+
+    @Test
     void repeatedOomSeesCrashesBeyondTheOldestFiveHundred() {
         store.run(Durability.NORMAL, writer -> {
             for (int i = 1; i <= 500; i++) {

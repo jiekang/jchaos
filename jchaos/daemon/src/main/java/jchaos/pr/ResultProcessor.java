@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import jchaos.config.JchaosConfig;
+import jchaos.gate.CiRerun;
 import jchaos.gate.MergeGate;
 import jchaos.git.IntakeRepository;
 import jchaos.git.MirrorManager;
@@ -286,7 +287,7 @@ public class ResultProcessor {
 
             // Open PR
             Markers.BackportMarker marker = new Markers.BackportMarker(candidate.bugId(), candidate.upstreamCommit());
-            String title = "Backport " + candidate.bugId() + ": " + candidate.title();
+            String title = Templates.backportPrTitle(candidate.bugId(), candidate.title());
             String body = Templates.prBody(candidate, result, marker);
 
             Created<PullSnapshot> pr = gateway.ensurePull(ctx, marker, branch, title, body);
@@ -298,7 +299,16 @@ public class ResultProcessor {
                         .setBranch(branch)
                         .setPrNumber(prNumber)
                         .setStatus(CandidateStatus.PR_OPEN);
-                writer.updateCandidate(candidate.bugId(), Optional.of(CandidateStatus.AUTHORING), patch);
+                boolean linked = writer.updateCandidate(candidate.bugId(), Optional.of(CandidateStatus.AUTHORING), patch);
+                if (linked) {
+                    writer.appendEvent(branchPushed(candidate.bugId(), job.jobId(), branch, prNumber, headSha));
+                    writer.appendEvent(NewEvent.of(EventTypes.PR_OPENED)
+                            .bug(candidate.bugId())
+                            .job(job.jobId())
+                            .with("branch", branch)
+                            .with("pr", prNumber)
+                            .with("head_sha", headSha));
+                }
                 writer.appendEvent(new NewEvent(
                         EventTypes.STATUS_CHANGED,
                         Optional.of(candidate.bugId()),
@@ -314,7 +324,7 @@ public class ResultProcessor {
             queueReviewIfEligible(candidate.bugId(), prNumber, headSha);
 
         } else if (result.outcome() == Outcome.CANNOT_BACKPORT) {
-            handleCannotBackport(candidate, job, result);
+            handleCannotBackport(candidate, job, result, Optional.empty());
         } else {
             failCandidate(candidate, "author_failed: " + result.summary());
         }
@@ -363,7 +373,15 @@ public class ResultProcessor {
             if (decision.action() == T5FixReviewTrigger.Action.QUEUE_FIX && decision.job().isPresent()) {
                 store.run(Durability.NORMAL, writer -> {
                     writer.updateCandidate(candidate.bugId(), Optional.of(CandidateStatus.REVIEWING), CandidatePatch.status(CandidateStatus.FIXING));
-                    writer.insertJob(decision.job().get());
+                    NewJob fixJob = decision.job().get();
+                    if (writer.insertJob(fixJob) == InsertJobResult.INSERTED) {
+                        writer.appendEvent(NewEvent.of(EventTypes.JOB_QUEUED)
+                                .bug(candidate.bugId())
+                                .job(fixJob.jobId())
+                                .with("kind", JobKind.FIX.wire())
+                                .with("attempt", fixJob.attempt())
+                                .with("reason", "review_request_changes"));
+                    }
                     writer.appendEvent(new NewEvent(
                             EventTypes.STATUS_CHANGED,
                             Optional.of(candidate.bugId()),
@@ -380,6 +398,15 @@ public class ResultProcessor {
     }
 
     // ---- FIX Result Processing
+
+    private static NewEvent branchPushed(String bugId, String jobId, String branch, int prNumber, String headSha) {
+        return NewEvent.of(EventTypes.BRANCH_PUSHED)
+                .bug(bugId)
+                .job(jobId)
+                .with("branch", branch)
+                .with("pr", prNumber)
+                .with("head_sha", headSha);
+    }
 
     private void processFixResult(Candidate candidate, Job job) {
         Optional<JobResult> resultOpt = parseJobResult(job);
@@ -401,6 +428,7 @@ public class ResultProcessor {
                 gateway.setPullLabels(ctx, prNumber, LabelMirror.pullLabelsFor(false, false, candidate.security()));
                 store.run(Durability.NORMAL, writer -> {
                     writer.updateCandidate(candidate.bugId(), Optional.of(CandidateStatus.FIXING), CandidatePatch.status(CandidateStatus.PR_OPEN));
+                    writer.appendEvent(branchPushed(candidate.bugId(), job.jobId(), branch, prNumber, headSha));
                     writer.appendEvent(new NewEvent(
                             EventTypes.STATUS_CHANGED,
                             Optional.of(candidate.bugId()),
@@ -415,17 +443,47 @@ public class ResultProcessor {
             int maxRetriggers = config.limits().maxCiRetriggers();
 
             if (retriggers < maxRetriggers) {
-                // Push the empty retrigger commit: the one an interrupted push of this job named, or a new one
-                String newSha = recordedPushOf(candidate.bugId(), job.jobId()).orElseGet(() -> {
-                    String currentTip = gateway.remoteBranch(branch).orElseThrow();
-                    return mirror.createEmptyCommit(currentTip, "Retrigger CI\n\nAssisted-by: IBM Bob");
-                });
+                Optional<String> interruptedPush = recordedPushOf(candidate.bugId(), job.jobId());
+                // Run the failed jobs of the head's CI run again: the head does not change
+                String currentTip = interruptedPush.isPresent() ? "" : gateway.remoteBranch(branch).orElseThrow();
+                if (interruptedPush.isEmpty()
+                        && CiRerun.rerunFailedJobs(store, gateway, config, clock, ctx, prNumber, currentTip)) {
+                    store.run(Durability.NORMAL, writer -> {
+                        writer.updateCandidate(candidate.bugId(), Optional.of(CandidateStatus.FIXING),
+                                CandidatePatch.status(CandidateStatus.PR_OPEN).setCiRetriggers(retriggers + 1));
+                        writer.appendEvent(NewEvent.of(EventTypes.CI_RETRIGGER)
+                                .bug(candidate.bugId())
+                                .job(job.jobId())
+                                .with("head_sha", currentTip)
+                                .with("count", retriggers + 1)
+                                .with("cause", "ci_unrelated")
+                                .with("method", "rerun_failed_jobs"));
+                        writer.appendEvent(new NewEvent(
+                                EventTypes.STATUS_CHANGED,
+                                Optional.of(candidate.bugId()),
+                                Optional.of(job.jobId()),
+                                Map.of("from", CandidateStatus.FIXING.wire(), "to", CandidateStatus.PR_OPEN.wire(), "reason", "ci_unrelated_retrigger")
+                        ));
+                    });
+                    return;
+                }
+                // No completed run to re-run: push the empty retrigger commit, the one an interrupted push of this
+                // job named, or a new one
+                String newSha = interruptedPush.orElseGet(
+                        () -> mirror.createEmptyCommit(currentTip, "Retrigger CI\n\nAssisted-by: IBM Bob"));
                 gateway.pushBranch(ctx, branch, newSha, true);
                 gateway.setPullLabels(ctx, prNumber, LabelMirror.pullLabelsFor(false, false, candidate.security()));
 
                 store.run(Durability.NORMAL, writer -> {
                     writer.updateCandidate(candidate.bugId(), Optional.of(CandidateStatus.FIXING),
                             CandidatePatch.status(CandidateStatus.PR_OPEN).setCiRetriggers(retriggers + 1));
+                    writer.appendEvent(branchPushed(candidate.bugId(), job.jobId(), branch, prNumber, newSha));
+                    writer.appendEvent(NewEvent.of(EventTypes.CI_RETRIGGER)
+                            .bug(candidate.bugId())
+                            .job(job.jobId())
+                            .with("head_sha", newSha)
+                            .with("count", retriggers + 1)
+                            .with("cause", "ci_unrelated"));
                     writer.appendEvent(new NewEvent(
                             EventTypes.STATUS_CHANGED,
                             Optional.of(candidate.bugId()),
@@ -438,7 +496,12 @@ public class ResultProcessor {
             }
         } else if (result.outcome() == Outcome.CANNOT_BACKPORT) {
             gateway.closePull(ctx, prNumber, "Cannot backport: " + result.summary());
-            handleCannotBackport(candidate, job, result);
+            store.run(Durability.NORMAL, writer -> writer.appendEvent(NewEvent.of(EventTypes.PR_CLOSED)
+                    .bug(candidate.bugId())
+                    .job(job.jobId())
+                    .with("pr", prNumber)
+                    .with("reason", "cannot_backport")));
+            handleCannotBackport(candidate, job, result, Optional.of(branch));
         } else {
             closeCandidatePr(candidate, prNumber, "Fix failed: " + result.summary());
         }
@@ -460,7 +523,12 @@ public class ResultProcessor {
         });
     }
 
-    private void handleCannotBackport(Candidate candidate, Job job, JobResult result) {
+    /**
+     * @param prBranch the branch of the PR that a {@code fix} job just closed, if any. When the candidate goes back to
+     *                 waiting on prerequisites the branch is deleted and {@code branch}/{@code pr_number} are cleared,
+     *                 so that the author job of T2 starts afresh once the prerequisites are merged.
+     */
+    private void handleCannotBackport(Candidate candidate, Job job, JobResult result, Optional<String> prBranch) {
         store.run(Durability.NORMAL, writer -> {
             boolean isSecurity = candidate.security();
             PrerequisiteResolution resolution = prereqService.resolvePrerequisites(
@@ -470,7 +538,12 @@ public class ResultProcessor {
                     isSecurity);
 
             if (resolution.status() == PrerequisiteResolution.Status.BLOCKED) {
-                writer.updateCandidate(candidate.bugId(), Optional.empty(), CandidatePatch.status(CandidateStatus.BLOCKED));
+                CandidatePatch patch = CandidatePatch.status(CandidateStatus.BLOCKED);
+                if (prBranch.isPresent()) {
+                    gateway.deleteBranch(OpContext.bug(candidate.bugId()), prBranch.get());
+                    patch.clearBranch().clearPrNumber();
+                }
+                writer.updateCandidate(candidate.bugId(), Optional.empty(), patch);
                 writer.appendEvent(new NewEvent(
                         EventTypes.STATUS_CHANGED,
                         Optional.of(candidate.bugId()),
@@ -544,6 +617,10 @@ public class ResultProcessor {
                     Optional.empty(),
                     Map.of("to", CandidateStatus.CLOSED.wire(), "reason", reason)
             ));
+            writer.appendEvent(NewEvent.of(EventTypes.PR_CLOSED)
+                    .bug(candidate.bugId())
+                    .with("pr", prNumber)
+                    .with("reason", reason));
         });
         closeCandidateIssue(candidate.bugId(), CandidateStatus.CLOSED, reason);
     }

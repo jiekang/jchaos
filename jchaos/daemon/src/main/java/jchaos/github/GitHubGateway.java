@@ -204,4 +204,11 @@ public interface GitHubGateway {
 
     /** {@code PUT /pulls/{n}/update-branch} with {@code expected_head_sha}: the merge-train sync (T7). */
     UpdateBranchResult updateBranch(OpContext ctx, int number, String expectedHeadSha);
+
+    /**
+     * {@code POST /actions/runs/{runId}/rerun-failed-jobs}: runs the failed jobs of a completed CI run again, and the
+     * jobs that depend on them, instead of the whole run. The run keeps its id and the head commit does not change.
+     * Needs the Actions write permission of the token.
+     */
+    RerunResult rerunFailedJobs(OpContext ctx, long runId);
 }

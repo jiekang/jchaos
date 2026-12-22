@@ -12,7 +12,8 @@ import jchaos.github.RateLimitedException;
 
 /**
  * Checks clock skew between the daemon host and GitHub (architecture 3.4, 10.2).
- * Refuses startup / fails doctor check if skew exceeds tolerance (300s).
+ * Refuses startup / fails doctor check if skew exceeds tolerance (300s). If GitHub is unreachable or rate limited the
+ * skew cannot be measured: the check is skipped (not failed), so an outage does not stop the daemon from starting.
  */
 @ApplicationScoped
 public class ClockSkewCheck implements DoctorCheck {
@@ -46,9 +47,9 @@ public class ClockSkewCheck implements DoctorCheck {
         try {
             serverTime = gateway.serverTime();
         } catch (RateLimitedException e) {
-            return Result.fail("rate limited until " + e.resetAt());
+            return Result.skipped("GitHub rate limited until " + e.resetAt() + "; clock not checked");
         } catch (GitHubUnavailableException e) {
-            return Result.fail("cannot reach GitHub: " + e.getMessage());
+            return Result.skipped("cannot reach GitHub: " + e.getMessage() + "; clock not checked");
         } catch (RuntimeException e) {
             return Result.fail("failed to read server time: " + e.getMessage());
         }

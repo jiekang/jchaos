@@ -15,8 +15,8 @@ import java.util.Map;
 import java.util.Optional;
 import jchaos.config.EnvSecrets;
 import jchaos.config.JchaosConfig;
-import jchaos.dispatch.DefaultLaunchPlanner;
 import jchaos.dispatch.Dispatcher;
+import jchaos.dispatch.ProductionLaunchPlanner;
 import jchaos.fakes.GitFixture;
 import jchaos.fakes.TestConfig;
 import jchaos.git.DefaultProcessRunner;
@@ -150,8 +150,8 @@ public final class StageWorld implements AutoCloseable {
                 config,
                 clock,
                 supervisor,
-                new CommandConsumer(store, config, clock, podman, scheduler, new DiskGuard(store, mirror)),
-                new DefaultLaunchPlanner(config));
+                new CommandConsumer(store, config, clock, podman, scheduler, new DiskGuard(store, mirror), null),
+                new ProductionLaunchPlanner(config, store, gateway, mirror, null, null));
         publicationClock = new ShiftedClock(clock);
         LabelMirror labelMirror = new LabelMirror(gateway);
         publication = new PublicationLoop(

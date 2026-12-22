@@ -24,6 +24,7 @@ import jchaos.model.CandidateStatus;
 import jchaos.model.JobKind;
 import jchaos.model.JobState;
 import jchaos.model.Ulid;
+import jchaos.release.ReleaseOrchestrator;
 import jchaos.scan.DailyScheduler;
 import jchaos.store.CandidatePatch;
 import jchaos.store.Durability;
@@ -56,8 +57,32 @@ class CommandConsumerTest {
     RecordingPodman podman;
     Scanner scanner;
     Guard guard;
+    Releases releases;
     CommandConsumer consumer;
     Ulid ulid;
+
+    static final class Releases extends ReleaseOrchestrator {
+        final List<String> calls = new ArrayList<>();
+        boolean fail;
+        String error;
+
+        Releases() {
+            super(null, null, null, null, null, null);
+        }
+
+        @Override
+        public boolean handleReleaseVerifyCommand(String tag, String branch, StringBuilder errorOut) {
+            calls.add(tag + " " + branch);
+            if (fail) {
+                throw new IllegalStateException("the mirror is down");
+            }
+            if (error != null) {
+                errorOut.append(error);
+                return false;
+            }
+            return true;
+        }
+    }
 
     static final class Scanner extends DailyScheduler {
         int calls;
@@ -98,7 +123,8 @@ class CommandConsumerTest {
         podman = new RecordingPodman();
         scanner = new Scanner();
         guard = new Guard(store);
-        consumer = new CommandConsumer(store, config, clock, podman.client(), scanner, guard);
+        releases = new Releases();
+        consumer = new CommandConsumer(store, config, clock, podman.client(), scanner, guard, releases);
     }
 
     @AfterEach
@@ -582,15 +608,40 @@ class CommandConsumerTest {
     // ---- release-verify
 
     @Test
-    void releaseVerifyIsRejectedUntilItIsSupported() throws IOException {
-        String id = send(OperatorCommand.Name.RELEASE_VERIFY, Map.of("tag", "jdk-11.0.30", "branch", "release/11.0.30"));
+    void releaseVerifyHandsTheTagAndTheBranchToTheOrchestratorAndRecordsTheCommand() throws IOException {
+        String id = send(OperatorCommand.Name.RELEASE_VERIFY, Map.of("tag", "jdk-11.0.30", "branch", "release/jdk-11.0.30-fix"));
+
+        consumer.processPending();
+
+        assertThat(releases.calls).containsExactly("jdk-11.0.30 release/jdk-11.0.30-fix");
+        assertThat(store.commandApplied(id)).isTrue();
+        assertThat(pendingFiles()).isEmpty();
+        assertThat(rejectedFiles()).isEmpty();
+    }
+
+    @Test
+    void releaseVerifyTheOrchestratorRefusesIsRejectedWithItsReason() throws IOException {
+        releases.error = "Release jdk-11.0.30 is not in verification_failed state";
+        String id = send(OperatorCommand.Name.RELEASE_VERIFY, Map.of("tag", "jdk-11.0.30", "branch", "release/jdk-11.0.30-fix"));
 
         consumer.processPending();
 
         assertThat(store.commandApplied(id)).isFalse();
         assertThat(rejectedFiles()).hasSize(1);
         assertThat(detail(events(EventTypes.COMMAND_REJECTED).get(0)).get("reason").asText())
-                .isEqualTo("release-verify is not supported yet");
+                .isEqualTo("Release jdk-11.0.30 is not in verification_failed state");
+    }
+
+    @Test
+    void aFailingReleaseVerifyRejectsTheCommand() throws IOException {
+        releases.fail = true;
+        String id = send(OperatorCommand.Name.RELEASE_VERIFY, Map.of("tag", "jdk-11.0.30", "branch", "release/jdk-11.0.30-fix"));
+
+        consumer.processPending();
+
+        assertThat(store.commandApplied(id)).isFalse();
+        assertThat(detail(events(EventTypes.COMMAND_REJECTED).get(0)).get("reason").asText())
+                .isEqualTo("the release verification failed: IllegalStateException");
     }
 
     // ---- what the events never hold

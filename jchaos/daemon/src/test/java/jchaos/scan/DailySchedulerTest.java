@@ -333,4 +333,35 @@ class DailySchedulerTest {
         scheduler.scanNow();
         assertThat(store.syncState(SyncKeys.SCAN_FAILED_SINCE)).isEmpty();
     }
+
+    @Test
+    void testJanitorRunsAfterCompletedScanInProductionOnly() throws IOException {
+        int[] passes = {0};
+        scheduler.janitor = new jchaos.pr.Janitor(store, null, config, clock, null) {
+            @Override
+            public synchronized void runJanitorPass() {
+                passes[0]++;
+            }
+        };
+
+        // Stage mode: the scan completes and the janitor does not run
+        scheduler.config = TestConfig.of(home, Map.of("jchaos.scan.since", "2026-11-15", "jchaos.mode", "stage"));
+        scheduler.scanNow();
+        assertThat(passes[0]).isZero();
+
+        // Production mode: the scan (already up to date) completes and the janitor runs
+        scheduler.config = TestConfig.of(home, Map.of("jchaos.scan.since", "2026-11-15", "jchaos.mode", "production"));
+        scheduler.scanNow();
+        assertThat(passes[0]).isEqualTo(1);
+
+        // A failed scan does not run the janitor
+        Path upstreamBak = tmp.resolve("upstream-bak");
+        Files.move(upstream, upstreamBak);
+        try {
+            scheduler.scanNow();
+        } finally {
+            Files.move(upstreamBak, upstream);
+        }
+        assertThat(passes[0]).isEqualTo(1);
+    }
 }

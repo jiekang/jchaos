@@ -42,14 +42,15 @@ import jchaos.watch.CiEvidenceStore;
 import org.jboss.logging.Logger;
 
 /**
- * Plans every job kind (architecture 5.3, 7.2, 7.3, 14.3): the {@code job.json} of the agent kinds, where the
- * workspace starts, the feedback files of a {@code fix}, and the version of a {@code release}. {@code triage} is
- * planned by {@link DefaultLaunchPlanner}, which is all that stage mode needs.
+ * Plans every job kind (architecture 3.5.4, 5.3, 7.2, 7.3, 14.3): the {@code job.json} of the agent kinds, where the
+ * workspace starts, the feedback files of a {@code fix}, and the version of a {@code release}. Stage mode dispatches
+ * {@code triage} only, so it needs nothing else of this class.
  *
  * <p>The planner reads state only; it writes nothing. A job it cannot plan yet (no PR head on {@code origin}, no
  * feedback that applies, no release record) is answered with an empty result and stays {@code QUEUED}.
  *
  * <ul>
+ *   <li>{@code triage}: a fresh workspace on the base branch tip and the candidate's upstream commit.
  *   <li>{@code author}: the {@code master} tip, branch {@code backport/<bug>-<slug>}.
  *   <li>{@code review}: detached at the head the review was queued for. {@code base_sha} is the {@code master} tip the
  *       diff is taken against, {@code test_targets} are those of the latest author or fix result.
@@ -72,7 +73,7 @@ public class ProductionLaunchPlanner implements LaunchPlanner {
     /** At most this many failed CI jobs go into {@code ci-failure.log}. */
     private static final int MAX_CI_JOBS = 3;
     /** The log bytes asked for per failed CI job. */
-    private static final int CI_LOG_BYTES = 80_000;
+    private static final int CI_LOG_BYTES = 200 * 1024;
     /** The upstream commit of a {@code release} job input, which has no candidate: never written to a file. */
     private static final String NO_COMMIT = "0".repeat(40);
 
@@ -82,7 +83,6 @@ public class ProductionLaunchPlanner implements LaunchPlanner {
     private final MirrorManager mirror;
     private final ResultProcessor results;
     private final CiEvidenceStore evidence;
-    private final DefaultLaunchPlanner triage;
     private final int hostCores;
 
     @Inject
@@ -111,7 +111,6 @@ public class ProductionLaunchPlanner implements LaunchPlanner {
         this.results = results;
         this.evidence = evidence;
         this.hostCores = hostCores;
-        this.triage = new DefaultLaunchPlanner(config, hostCores);
     }
 
     @Override
@@ -120,13 +119,19 @@ public class ProductionLaunchPlanner implements LaunchPlanner {
             return notYet(job, "the candidate is in terminal status " + candidate.get().status().wire());
         }
         return switch (job.kind()) {
-            case TRIAGE -> triage.plan(job, candidate);
+            case TRIAGE -> candidate.map(c -> planTriage(job, c));
             case AUTHOR -> candidate.flatMap(c -> planAuthor(job, c));
             case REVIEW -> candidate.flatMap(c -> planReview(job, c));
             case FIX -> candidate.flatMap(c -> planFix(job, c));
             case CI_ASSESS -> candidate.flatMap(c -> planCiAssess(job, c));
             case RELEASE -> planRelease(job);
         };
+    }
+
+    // ---- triage
+
+    private LaunchRequest planTriage(Job job, Candidate candidate) {
+        return LaunchRequest.agent(inputOf(job, candidate), new WorktreeBase.BaseTip());
     }
 
     // ---- author

@@ -79,6 +79,43 @@ public class MergeGate {
     }
 
     /**
+     * Records the result of an evaluation as {@code gate_evaluated}, unless the newest {@code gate_evaluated} event of
+     * {@code bugId} (a candidate, or the release tag of a version-bump PR) already says the same for the same head. The
+     * train evaluates on every cycle, so only a change is an event.
+     */
+    public void recordEvaluation(String bugId, String headSha, Evaluation eval) {
+        NewEvent event = NewEvent.of(EventTypes.GATE_EVALUATED)
+                .bug(bugId)
+                .with("head_sha", headSha)
+                .with("G1", eval.g1() ? "pass" : "fail")
+                .with("G2", eval.g2() ? "pass" : "fail")
+                .with("G3", eval.g3() ? "pass" : "fail")
+                .with("G4", eval.g4() ? "pass" : "fail")
+                .with("G5", eval.g5() ? "pass" : "fail");
+        store.run(Durability.NORMAL, writer -> {
+            boolean unchanged = writer.eventsOf(bugId, EVENT_SCAN).stream()
+                    .filter(e -> EventTypes.GATE_EVALUATED.equals(e.type()))
+                    .findFirst()
+                    .flatMap(Event::detailJson)
+                    .map(detail -> sameDetail(detail, event.detail()))
+                    .orElse(false);
+            if (!unchanged) {
+                writer.appendEvent(event);
+            }
+        });
+    }
+
+    private static boolean sameDetail(String json, java.util.Map<String, Object> expected) {
+        try {
+            JsonNode node = JSON.readTree(json);
+            return expected.entrySet().stream()
+                    .allMatch(e -> node.hasNonNull(e.getKey()) && node.get(e.getKey()).asText().equals(e.getValue().toString()));
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /**
      * Evaluates all merge gates G1 through G5 for the given candidate and current PR head SHA.
      *
      * @param candidate      the candidate row
@@ -188,11 +225,13 @@ public class MergeGate {
             return true;
         }
 
-        if (parents.size() == 2 && parents.contains(reviewedSha)) {
-            String otherParent = parents.get(0).equals(reviewedSha) ? parents.get(1) : parents.get(0);
-
+        // A master sync merge: first parent is the reviewed head, second parent is already on master
+        // (an ancestor of, or equal to, the current master tip). A second parent that descends from master,
+        // or any other commit, would bring unreviewed code in, so it never inherits the approval.
+        if (parents.size() == 2 && parents.get(0).equals(reviewedSha)) {
+            String otherParent = parents.get(1);
             String originBaseSha = mirror.resolve(mirror.originBase()).orElse("");
-            return !originBaseSha.isBlank() && (mirror.isAncestor(otherParent, originBaseSha) || mirror.isAncestor(originBaseSha, otherParent));
+            return !originBaseSha.isBlank() && mirror.isAncestor(otherParent, originBaseSha);
         }
 
         return false;

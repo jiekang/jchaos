@@ -274,6 +274,18 @@ Implement fixes to jchaos to cancel non-terminal jobs on candidate closure and f
 
 Plan and orchestrate using subtasks, an architecture assessment of jchaos. The architecture docs and the implementation should align. Summarize and note deviations, missing implementations, etc. in docs/assessment.md
 
+Create a local-runbook.md that has instructions to build jchaos, the jchaos agent image, and then transfer it to a machinectl user via tmp, to then run via systemctl
+
+Orchestrate work on @jchaos/docs/assessment.md Use subtasks for every single P item. Follow the suggested order of work.
+
+Remove the DefaultLaunchPlanner and move things into ProductionLaunchPlanner.
+
+Change jchaos daemon to rerun failed jobs instead of everything for the GitHub Actions CI. Update docs as well for the new token permissions. It is fine to grant Actions write. This should apply to everywhere a GitHub Action CI run is being checked.
+
 TODO
 
-Simplify ci-assess to always run when there is a ci failure, regardless of build or test. It should also waive if build failures seem unrelated.
+Feed ci failure into the review/fix loop
+
+Update GH user for commits
+
+Remove mac x64 from GH actions

@@ -32,6 +32,7 @@ import jchaos.scan.DailyScheduler;
 import jchaos.store.CandidatePatch;
 import jchaos.store.CandidatePrerequisite;
 import jchaos.store.Durability;
+import jchaos.store.EventTypes;
 import jchaos.store.JobPatch;
 import jchaos.store.NewCandidate;
 import jchaos.store.NewJob;
@@ -134,12 +135,17 @@ class DispatcherTest {
         config = TestConfig.of(home, overrides);
         store = SqliteStateStore.open(home.resolve("state.db"), clock);
         supervisor = new RecordingSupervisor(store, config, clock, order);
-        dispatcher = dispatcher(new DefaultLaunchPlanner(config, 8));
+        dispatcher = dispatcher(triagePlanner());
+    }
+
+    /** A planner that plans {@code triage}, which needs none of the collaborators of the other kinds. */
+    private ProductionLaunchPlanner triagePlanner() {
+        return new ProductionLaunchPlanner(config, null, null, null, null, null, 8);
     }
 
     private Dispatcher dispatcher(LaunchPlanner planner) {
         CommandConsumer consumer = new CommandConsumer(
-                store, config, clock, new RecordingPodman().client(), new NoScan(), new DiskGuard(store, null)) {
+                store, config, clock, new RecordingPodman().client(), new NoScan(), new DiskGuard(store, null), null) {
             @Override
             public synchronized int processPending() {
                 order.add("commands");
@@ -230,7 +236,9 @@ class DispatcherTest {
 
     @Test
     void aJobThatCannotBePlannedStaysQueuedAndTheOthersStillLaunch() {
-        // The default planner plans triage only: author and review are held for WP4.5 and phase 5.
+        ProductionLaunchPlanner planner = triagePlanner();
+        dispatcher = dispatcher((job, candidate) ->
+                job.kind() == JobKind.TRIAGE ? planner.plan(job, candidate) : Optional.empty());
         String review = job(candidate(), JobKind.REVIEW);
         String author = job(candidate(), JobKind.AUTHOR);
         String triage = queueTriage();
@@ -323,7 +331,7 @@ class DispatcherTest {
         String third = queueTriage();
 
         // A new Dispatcher, as after a restart: the count comes from the rows, not from memory.
-        dispatcher = dispatcher(new DefaultLaunchPlanner(config, 8));
+        dispatcher = dispatcher(triagePlanner());
         assertThat(dispatcher.dispatch()).containsExactly(second);
         assertThat(state(third)).isEqualTo(JobState.QUEUED);
     }
@@ -462,6 +470,15 @@ class DispatcherTest {
 
         Files.delete(pause);
         assertThat(dispatcher.dispatch()).containsExactly(triage);
+
+        // one event per change of the file, not one per tick
+        assertThat(store.eventsByType(EventTypes.PAUSED, 0, 10))
+                .singleElement()
+                .satisfies(e -> assertThat(e.detailJson().orElseThrow()).contains("\"source\":\"file\""));
+        assertThat(store.eventsByType(EventTypes.RESUMED, 0, 10))
+                .singleElement()
+                .satisfies(e -> assertThat(e.detailJson().orElseThrow()).contains("\"source\":\"file\""));
+        assertThat(store.syncState(SyncKeys.PAUSE_FILE_SEEN)).contains("false");
     }
 
     @Test
@@ -481,8 +498,14 @@ class DispatcherTest {
         store.run(Durability.NORMAL, writer -> writer.putSyncState(SyncKeys.DISPATCH_PAUSED_UNTIL, until.toString()));
 
         assertThat(dispatcher.dispatch()).isEmpty();
+        assertThat(store.eventsByType(EventTypes.RESUMED, 0, 10)).isEmpty();
         clock.advance(Duration.ofMinutes(31));
         assertThat(dispatcher.dispatch()).containsExactly(triage);
+
+        assertThat(store.syncState(SyncKeys.DISPATCH_PAUSED_UNTIL)).isEmpty();
+        assertThat(store.eventsByType(EventTypes.RESUMED, 0, 10))
+                .singleElement()
+                .satisfies(e -> assertThat(e.detailJson().orElseThrow()).contains("\"source\":\"bob_outage\""));
     }
 
     // ---- the tick
@@ -520,14 +543,14 @@ class DispatcherTest {
         queueTriage();
         List<String> steps = new ArrayList<>();
         CommandConsumer failing = new CommandConsumer(
-                store, config, clock, new RecordingPodman().client(), new NoScan(), new DiskGuard(store, null)) {
+                store, config, clock, new RecordingPodman().client(), new NoScan(), new DiskGuard(store, null), null) {
             @Override
             public synchronized int processPending() {
                 steps.add("commands");
                 throw new IllegalStateException("boom");
             }
         };
-        Dispatcher broken = new Dispatcher(store, config, clock, supervisor, failing, new DefaultLaunchPlanner(config, 8));
+        Dispatcher broken = new Dispatcher(store, config, clock, supervisor, failing, triagePlanner());
 
         broken.tick();
 

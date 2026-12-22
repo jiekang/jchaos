@@ -22,6 +22,7 @@ import jchaos.config.PrivateFiles;
 import jchaos.model.CandidateStatus;
 import jchaos.model.JobState;
 import jchaos.podman.PodmanClient;
+import jchaos.release.ReleaseOrchestrator;
 import jchaos.scan.DailyScheduler;
 import jchaos.store.Candidate;
 import jchaos.store.CandidatePatch;
@@ -67,6 +68,7 @@ public class CommandConsumer {
     private final PodmanClient podman;
     private final DailyScheduler scanner;
     private final DiskGuard diskGuard;
+    private final ReleaseOrchestrator releases;
 
     @Inject
     public CommandConsumer(
@@ -75,13 +77,15 @@ public class CommandConsumer {
             Clock clock,
             PodmanClient podman,
             DailyScheduler scanner,
-            DiskGuard diskGuard) {
+            DiskGuard diskGuard,
+            ReleaseOrchestrator releases) {
         this.store = store;
         this.config = config;
         this.clock = clock;
         this.podman = podman;
         this.scanner = scanner;
         this.diskGuard = diskGuard;
+        this.releases = releases;
     }
 
     /**
@@ -196,7 +200,21 @@ public class CommandConsumer {
                 store.appendEvent(applied(command));
                 yield Optional.empty();
             }
-            case RELEASE_VERIFY -> Optional.of("release-verify is not supported yet");
+            case RELEASE_VERIFY -> {
+                StringBuilder error = new StringBuilder();
+                boolean accepted;
+                try {
+                    accepted = releases.handleReleaseVerifyCommand(
+                            command.args().get("tag"), command.args().get("branch"), error);
+                } catch (RuntimeException e) {
+                    yield Optional.of("the release verification failed: " + e.getClass().getSimpleName());
+                }
+                if (!accepted) {
+                    yield Optional.of(error.toString());
+                }
+                store.appendEvent(applied(command));
+                yield Optional.empty();
+            }
         };
     }
 

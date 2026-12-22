@@ -16,10 +16,15 @@ import java.util.Set;
 import jchaos.config.EnvSecrets;
 import jchaos.config.JchaosConfig;
 import jchaos.fakes.MutableClock;
+import jchaos.fakes.RecordingGitHubGateway;
 import jchaos.fakes.TestConfig;
 import jchaos.gate.CiTracker;
+import jchaos.git.GitMirrorManager;
+import jchaos.git.MirrorManager;
 import jchaos.github.DefaultGitHubGateway;
 import jchaos.github.Labels;
+import jchaos.github.PullSnapshot;
+import jchaos.github.ReviewSnapshot;
 import jchaos.model.CandidateStatus;
 import jchaos.model.JobKind;
 import jchaos.model.JobState;
@@ -30,9 +35,11 @@ import jchaos.store.CiRun;
 import jchaos.store.Durability;
 import jchaos.store.Event;
 import jchaos.store.EventTypes;
+import jchaos.store.Intent;
 import jchaos.store.Job;
 import jchaos.store.JobPatch;
 import jchaos.store.NewCandidate;
+import jchaos.store.NewEvent;
 import jchaos.store.NewJob;
 import jchaos.store.SqliteStateStore;
 import jchaos.store.SyncKeys;
@@ -257,6 +264,83 @@ class LedgerWatcherTest {
         assertThat(revertedEvents).hasSize(1);
         assertThat(revertedEvents.get(0).bugId()).contains("JDK-1234567");
         assertThat(revertedEvents.get(0).detailJson().orElseThrow()).contains("status:discovered");
+    }
+
+    private void insertTamperedIssueFixture() {
+        store.run(Durability.NORMAL, writer -> {
+            writer.insertCandidate(new NewCandidate(
+                    "JDK-1234567",
+                    "A cool fix",
+                    "0123456789abcdef0123456789abcdef01234567"));
+            writer.updateCandidate("JDK-1234567", Optional.empty(), CandidatePatch.create().setIssueNumber(10));
+        });
+        stubControlIssueNotFound();
+        stubIssues("""
+                [
+                  {
+                    "number": 10,
+                    "title": "[backport] JDK-1234567: A cool fix",
+                    "body": "desc",
+                    "state": "open",
+                    "labels": [{"name": "backport"}],
+                    "updated_at": "2026-12-02T10:00:00Z"
+                  }
+                ]
+                """);
+    }
+
+    @Test
+    void testIssueCursorNotAdvancedWhenIssueProcessingFails() {
+        insertTamperedIssueFixture();
+        stubPullsNotModified();
+        wireMock.stubFor(put(urlEqualTo("/repos/jiekang/jchaos/issues/10/labels"))
+                .willReturn(aResponse().withStatus(500).withBody("{}")));
+
+        watcher.tick();
+
+        // The cycle failed while processing the issue: neither the ETag nor the watermark moved.
+        assertThat(store.syncState(SyncKeys.ISSUES_ETAG)).isEmpty();
+        assertThat(store.syncState(SyncKeys.ISSUES_WATERMARK)).isEmpty();
+        assertThat(store.syncState(SyncKeys.LAST_WATCH_OK)).isEmpty();
+
+        // The next cycle fetches the issue again (no If-None-Match) and repairs the labels.
+        wireMock.resetRequests();
+        wireMock.stubFor(put(urlEqualTo("/repos/jiekang/jchaos/issues/10/labels"))
+                .willReturn(aResponse().withStatus(200).withBody("[]")));
+        stubPullsNotModified();
+        clock.set(T0.plusSeconds(60));
+        watcher.tick();
+
+        wireMock.verify(1, putRequestedFor(urlEqualTo("/repos/jiekang/jchaos/issues/10/labels")));
+        wireMock.verify(getRequestedFor(urlPathEqualTo("/repos/jiekang/jchaos/issues"))
+                .withQueryParam("labels", equalTo("backport"))
+                .withoutHeader("If-None-Match"));
+        assertThat(store.syncState(SyncKeys.ISSUES_ETAG)).contains("\"etag_issues\"");
+        assertThat(store.syncState(SyncKeys.ISSUES_WATERMARK)).contains(T0.minusSeconds(60).toString());
+    }
+
+    @Test
+    void testIssueCursorNotAdvancedWhenLaterStepOfCycleFails() {
+        stubControlIssueNotFound();
+        stubIssues("[]");
+        wireMock.stubFor(get(urlPathEqualTo("/repos/jiekang/jchaos/pulls"))
+                .withQueryParam("state", equalTo("open"))
+                .willReturn(aResponse().withStatus(500).withBody("{}")));
+
+        watcher.tick();
+
+        // Issues were read, but the pulls step failed: the cursor is not committed.
+        assertThat(store.syncState(SyncKeys.ISSUES_ETAG)).isEmpty();
+        assertThat(store.syncState(SyncKeys.ISSUES_WATERMARK)).isEmpty();
+        assertThat(store.syncState(SyncKeys.LAST_WATCH_OK)).isEmpty();
+
+        // A completed cycle commits the cursor together with last_watch_ok.
+        stubPullsNotModified();
+        watcher.tick();
+
+        assertThat(store.syncState(SyncKeys.ISSUES_ETAG)).contains("\"etag_issues\"");
+        assertThat(store.syncState(SyncKeys.ISSUES_WATERMARK)).contains(T0.minusSeconds(120).toString());
+        assertThat(store.syncState(SyncKeys.LAST_WATCH_OK)).contains(T0.toString());
     }
 
     @Test
@@ -589,5 +673,450 @@ class LedgerWatcherTest {
 
         List<Event> cancelEvents = store.eventsByType(EventTypes.JOB_CANCELLED, 0, 10);
         assertThat(cancelEvents).anyMatch(e -> e.jobId().filter("job-fix-3"::equals).isPresent());
+
+        List<Event> prClosed = store.eventsByType(EventTypes.PR_CLOSED, 0, 10);
+        assertThat(prClosed).hasSize(1);
+        assertThat(prClosed.get(0).bugId()).contains(bugId);
+        assertThat(prClosed.get(0).detailJson().orElseThrow())
+                .contains("\"pr\":" + prNum)
+                .contains("\"reason\":\"max_fix_attempts_reached\"");
+    }
+
+    @Test
+    void testT14CiTimeoutMeasuresElapsedTimeFromBranchPushedNotCandidateUpdatedAt() {
+        JchaosConfig prodConfig = TestConfig.of(home, Map.of(
+                "jchaos.repo.slug", "jiekang/jchaos",
+                "jchaos.repo.base-branch", "master",
+                "jchaos.mode", "production",
+                "jchaos.ci.start-timeout", "30m",
+                "jchaos.limits.max-ci-retriggers", "2"));
+
+        RecordingGitHubGateway recordGateway = new RecordingGitHubGateway();
+        CiTracker ciTracker = new CiTracker(store, recordGateway, prodConfig, clock);
+
+        String retriggerSha = "3333333333333333333333333333333333333333";
+        MirrorManager testMirror = new GitMirrorManager(
+                home,
+                "master",
+                new GitMirrorManager.Remote("https://github.com/jiekang/jchaos.git", jchaos.git.GitCommand.Protocol.HTTPS),
+                new GitMirrorManager.Remote("https://github.com/openjdk/jdk.git", jchaos.git.GitCommand.Protocol.HTTPS),
+                Optional::empty,
+                new jchaos.git.DefaultProcessRunner(clock),
+                new jchaos.git.MirrorLock(),
+                clock) {
+            @Override
+            public String createEmptyCommit(String parentSha, String message) {
+                return retriggerSha;
+            }
+        };
+
+        LedgerWatcher prodWatcher = new LedgerWatcher(
+                store, recordGateway, prodConfig, clock,
+                null, ciTracker, null, null, null, testMirror, null, null, null, null);
+
+        String bugId = "JDK-8212350";
+        String headSha = "1111111111111111111111111111111111111111";
+        String branch = "backport/JDK-8212350-fix";
+        recordGateway.pushBranch(jchaos.github.OpContext.bug(bugId), branch, headSha, false);
+        int prNum = recordGateway.ensurePull(jchaos.github.OpContext.bug(bugId), new jchaos.github.Markers.BackportMarker(bugId, headSha), branch, "Title", "Body").value().number();
+
+        // At T0: Candidate is created and branch_pushed event is recorded
+        store.run(Durability.NORMAL, writer -> {
+            writer.insertCandidate(new NewCandidate(bugId, "Fix 1", headSha));
+            writer.updateCandidate(bugId, Optional.empty(), CandidatePatch.create()
+                    .setStatus(CandidateStatus.PR_OPEN)
+                    .setBranch(branch)
+                    .setPrNumber(prNum));
+            writer.appendEvent(NewEvent.of(EventTypes.BRANCH_PUSHED)
+                    .bug(bugId)
+                    .with("branch", branch)
+                    .with("pr", prNum)
+                    .with("head_sha", headSha));
+        });
+
+        // At T0 + 10m: Unrelated write happens, resetting candidate.updatedAt() to T0 + 10m
+        clock.set(T0.plusSeconds(600));
+        store.run(Durability.NORMAL, writer -> {
+            writer.updateCandidate(bugId, Optional.empty(), CandidatePatch.create().setSecurity(true));
+        });
+
+        // At T0 + 35m: Elapsed time from push is 35m (> 30m startTimeout).
+        // If updatedAt was used, elapsed time would only be 25m (< 30m) and T14 would not fire.
+        clock.set(T0.plusSeconds(2100));
+
+        prodWatcher.tick();
+
+        Candidate candidate = store.candidate(bugId).orElseThrow();
+        assertThat(candidate.ciRetriggers()).isEqualTo(1);
+
+        List<Event> retriggers = store.eventsByType(EventTypes.CI_RETRIGGER, 0, 10);
+        assertThat(retriggers).hasSize(1);
+        assertThat(retriggers.get(0).bugId()).contains(bugId);
+        assertThat(retriggers.get(0).detailJson().orElseThrow())
+                .contains("\"head_sha\":\"" + retriggerSha + "\"")
+                .contains("\"count\":1")
+                .contains("\"cause\":\"ci_unavailable\"");
+    }
+
+    @Test
+    void testT14CancelledRunHasItsFailedJobsRerunWithoutACommitAndTheTimeoutRestarts() {
+        JchaosConfig prodConfig = TestConfig.of(home, Map.of(
+                "jchaos.repo.slug", "jiekang/jchaos",
+                "jchaos.repo.base-branch", "master",
+                "jchaos.mode", "production",
+                "jchaos.ci.timeout", "60m",
+                "jchaos.limits.max-ci-retriggers", "2"));
+
+        RecordingGitHubGateway recordGateway = new RecordingGitHubGateway();
+        CiTracker ciTracker = new CiTracker(store, recordGateway, prodConfig, clock);
+
+        MirrorManager testMirror = new GitMirrorManager(
+                home,
+                "master",
+                new GitMirrorManager.Remote("https://github.com/jiekang/jchaos.git", jchaos.git.GitCommand.Protocol.HTTPS),
+                new GitMirrorManager.Remote("https://github.com/openjdk/jdk.git", jchaos.git.GitCommand.Protocol.HTTPS),
+                Optional::empty,
+                new jchaos.git.DefaultProcessRunner(clock),
+                new jchaos.git.MirrorLock(),
+                clock) {
+            @Override
+            public String createEmptyCommit(String parentSha, String message) {
+                throw new AssertionError("a completed run is re-run, no empty commit is made");
+            }
+        };
+
+        LedgerWatcher prodWatcher = new LedgerWatcher(
+                store, recordGateway, prodConfig, clock,
+                null, ciTracker, null, null, null, testMirror, null, null, null, null);
+
+        String bugId = "JDK-8212352";
+        String headSha = "1111111111111111111111111111111111111111";
+        String branch = "backport/JDK-8212352-fix";
+        recordGateway.pushBranch(jchaos.github.OpContext.bug(bugId), branch, headSha, false);
+        int prNum = recordGateway.ensurePull(jchaos.github.OpContext.bug(bugId), new jchaos.github.Markers.BackportMarker(bugId, headSha), branch, "Title", "Body").value().number();
+
+        store.run(Durability.NORMAL, writer -> {
+            writer.insertCandidate(new NewCandidate(bugId, "Fix 3", headSha));
+            writer.updateCandidate(bugId, Optional.empty(), CandidatePatch.create()
+                    .setStatus(CandidateStatus.PR_OPEN)
+                    .setBranch(branch)
+                    .setPrNumber(prNum));
+            writer.appendEvent(NewEvent.of(EventTypes.BRANCH_PUSHED)
+                    .bug(bugId)
+                    .with("branch", branch)
+                    .with("pr", prNum)
+                    .with("head_sha", headSha));
+            writer.upsertCiRun(new CiRun(prNum, headSha, OptionalLong.of(7001L), Optional.empty(),
+                    Optional.of("completed"), Optional.of("cancelled"), Optional.of("[\"test-linux-x64\"]"), T0));
+        });
+
+        // Two hours after the push the run is cancelled: its failed jobs run again, on the same head
+        clock.set(T0.plusSeconds(7200));
+        prodWatcher.tick();
+
+        assertThat(recordGateway.rerunRuns).containsExactly(7001L);
+        assertThat(recordGateway.remoteBranchesMap.get(branch)).isEqualTo(headSha);
+        assertThat(store.candidate(bugId).orElseThrow().ciRetriggers()).isEqualTo(1);
+        CiRun recorded = store.ciRun(prNum, headSha).orElseThrow();
+        assertThat(recorded.status()).contains("queued");
+        assertThat(recorded.conclusion()).isEmpty();
+        assertThat(recorded.failedJobsJson()).isEmpty();
+        assertThat(store.eventsByType(EventTypes.CI_RETRIGGER, 0, 10))
+                .singleElement()
+                .satisfies(e -> assertThat(e.detailJson().orElseThrow())
+                        .contains("\"head_sha\":\"" + headSha + "\"", "\"count\":1", "\"cause\":\"ci_unavailable\"",
+                                "\"method\":\"rerun_failed_jobs\""));
+
+        // The re-run has not completed after ten minutes: ci.timeout counts from the re-run, not from the push
+        clock.set(T0.plusSeconds(7800));
+        prodWatcher.tick();
+
+        assertThat(recordGateway.rerunRuns).containsExactly(7001L);
+        assertThat(store.candidate(bugId).orElseThrow().ciRetriggers()).isEqualTo(1);
+    }
+
+    @Test
+    void testT14FallsBackToTheEmptyCommitWhenGitHubCannotRerunTheRun() {
+        JchaosConfig prodConfig = TestConfig.of(home, Map.of(
+                "jchaos.repo.slug", "jiekang/jchaos",
+                "jchaos.repo.base-branch", "master",
+                "jchaos.mode", "production",
+                "jchaos.limits.max-ci-retriggers", "2"));
+
+        RecordingGitHubGateway recordGateway = new RecordingGitHubGateway();
+        recordGateway.rerunResult = jchaos.github.RerunResult.NOT_RERUNNABLE;
+        CiTracker ciTracker = new CiTracker(store, recordGateway, prodConfig, clock);
+
+        String retriggerSha = "3333333333333333333333333333333333333333";
+        MirrorManager testMirror = new GitMirrorManager(
+                home,
+                "master",
+                new GitMirrorManager.Remote("https://github.com/jiekang/jchaos.git", jchaos.git.GitCommand.Protocol.HTTPS),
+                new GitMirrorManager.Remote("https://github.com/openjdk/jdk.git", jchaos.git.GitCommand.Protocol.HTTPS),
+                Optional::empty,
+                new jchaos.git.DefaultProcessRunner(clock),
+                new jchaos.git.MirrorLock(),
+                clock) {
+            @Override
+            public String createEmptyCommit(String parentSha, String message) {
+                return retriggerSha;
+            }
+        };
+
+        LedgerWatcher prodWatcher = new LedgerWatcher(
+                store, recordGateway, prodConfig, clock,
+                null, ciTracker, null, null, null, testMirror, null, null, null, null);
+
+        String bugId = "JDK-8212353";
+        String headSha = "1111111111111111111111111111111111111111";
+        String branch = "backport/JDK-8212353-fix";
+        recordGateway.pushBranch(jchaos.github.OpContext.bug(bugId), branch, headSha, false);
+        int prNum = recordGateway.ensurePull(jchaos.github.OpContext.bug(bugId), new jchaos.github.Markers.BackportMarker(bugId, headSha), branch, "Title", "Body").value().number();
+
+        store.run(Durability.NORMAL, writer -> {
+            writer.insertCandidate(new NewCandidate(bugId, "Fix 4", headSha));
+            writer.updateCandidate(bugId, Optional.empty(), CandidatePatch.create()
+                    .setStatus(CandidateStatus.PR_OPEN)
+                    .setBranch(branch)
+                    .setPrNumber(prNum));
+            writer.appendEvent(NewEvent.of(EventTypes.BRANCH_PUSHED)
+                    .bug(bugId)
+                    .with("branch", branch)
+                    .with("pr", prNum)
+                    .with("head_sha", headSha));
+            writer.upsertCiRun(new CiRun(prNum, headSha, OptionalLong.of(7002L), Optional.empty(),
+                    Optional.of("completed"), Optional.of("timed_out"), Optional.empty(), T0));
+        });
+
+        clock.set(T0.plusSeconds(600));
+        prodWatcher.tick();
+
+        assertThat(recordGateway.rerunRuns).containsExactly(7002L);
+        assertThat(store.candidate(bugId).orElseThrow().ciRetriggers()).isEqualTo(1);
+        assertThat(store.eventsByType(EventTypes.CI_RETRIGGER, 0, 10))
+                .singleElement()
+                .satisfies(e -> assertThat(e.detailJson().orElseThrow())
+                        .contains("\"head_sha\":\"" + retriggerSha + "\"")
+                        .doesNotContain("rerun_failed_jobs"));
+    }
+
+    @Test
+    void testT14RecordedIntentGuardReusesRecordedPushCommit() {
+        JchaosConfig prodConfig = TestConfig.of(home, Map.of(
+                "jchaos.repo.slug", "jiekang/jchaos",
+                "jchaos.repo.base-branch", "master",
+                "jchaos.mode", "production",
+                "jchaos.ci.start-timeout", "30m",
+                "jchaos.limits.max-ci-retriggers", "2"));
+
+        RecordingGitHubGateway recordGateway = new RecordingGitHubGateway();
+        CiTracker ciTracker = new CiTracker(store, recordGateway, prodConfig, clock);
+
+        String recordedSha = "4444444444444444444444444444444444444444";
+        MirrorManager testMirror = new GitMirrorManager(
+                home,
+                "master",
+                new GitMirrorManager.Remote("https://github.com/jiekang/jchaos.git", jchaos.git.GitCommand.Protocol.HTTPS),
+                new GitMirrorManager.Remote("https://github.com/openjdk/jdk.git", jchaos.git.GitCommand.Protocol.HTTPS),
+                Optional::empty,
+                new jchaos.git.DefaultProcessRunner(clock),
+                new jchaos.git.MirrorLock(),
+                clock) {
+            @Override
+            public String createEmptyCommit(String parentSha, String message) {
+                throw new AssertionError("createEmptyCommit should not be called when recorded intent exists");
+            }
+        };
+
+        LedgerWatcher prodWatcher = new LedgerWatcher(
+                store, recordGateway, prodConfig, clock,
+                null, ciTracker, null, null, null, testMirror, null, null, null, null);
+
+        String bugId = "JDK-8212351";
+        String headSha = "1111111111111111111111111111111111111111";
+        String branch = "backport/JDK-8212351-fix";
+        recordGateway.pushBranch(jchaos.github.OpContext.bug(bugId), branch, headSha, false);
+        int prNum = recordGateway.ensurePull(jchaos.github.OpContext.bug(bugId), new jchaos.github.Markers.BackportMarker(bugId, headSha), branch, "Title", "Body").value().number();
+
+        store.run(Durability.NORMAL, writer -> {
+            writer.insertCandidate(new NewCandidate(bugId, "Fix 2", headSha));
+            writer.updateCandidate(bugId, Optional.empty(), CandidatePatch.create()
+                    .setStatus(CandidateStatus.PR_OPEN)
+                    .setBranch(branch)
+                    .setPrNumber(prNum));
+            writer.appendEvent(NewEvent.of(EventTypes.BRANCH_PUSHED)
+                    .bug(bugId)
+                    .with("branch", branch)
+                    .with("pr", prNum)
+                    .with("head_sha", headSha));
+        });
+
+        // Record an open push_branch intent for this candidate and branch
+        Intent.begin(store, "push_branch", branch + ":" + recordedSha, Optional.of(bugId), Optional.empty());
+
+        // Advance clock past start-timeout
+        clock.set(T0.plusSeconds(2100));
+
+        prodWatcher.tick();
+
+        Candidate candidate = store.candidate(bugId).orElseThrow();
+        assertThat(candidate.ciRetriggers()).isEqualTo(1);
+
+        List<Event> retriggers = store.eventsByType(EventTypes.CI_RETRIGGER, 0, 10);
+        assertThat(retriggers).hasSize(1);
+        assertThat(retriggers.get(0).bugId()).contains(bugId);
+        assertThat(retriggers.get(0).detailJson().orElseThrow())
+                .contains("\"head_sha\":\"" + recordedSha + "\"");
+    }
+
+    @Test
+    void testT14DoesNotRetriggerWhenPausedOrPrClosed() {
+        JchaosConfig prodConfig = TestConfig.of(home, Map.of(
+                "jchaos.repo.slug", "jiekang/jchaos",
+                "jchaos.repo.base-branch", "master",
+                "jchaos.mode", "production",
+                "jchaos.ci.start-timeout", "30m",
+                "jchaos.limits.max-ci-retriggers", "2"));
+
+        RecordingGitHubGateway recordGateway = new RecordingGitHubGateway();
+        CiTracker ciTracker = new CiTracker(store, recordGateway, prodConfig, clock);
+
+        MirrorManager testMirror = new GitMirrorManager(
+                home,
+                "master",
+                new GitMirrorManager.Remote("https://github.com/jiekang/jchaos.git", jchaos.git.GitCommand.Protocol.HTTPS),
+                new GitMirrorManager.Remote("https://github.com/openjdk/jdk.git", jchaos.git.GitCommand.Protocol.HTTPS),
+                Optional::empty,
+                new jchaos.git.DefaultProcessRunner(clock),
+                new jchaos.git.MirrorLock(),
+                clock) {
+            @Override
+            public String createEmptyCommit(String parentSha, String message) {
+                return "3333333333333333333333333333333333333333";
+            }
+        };
+
+        LedgerWatcher prodWatcher = new LedgerWatcher(
+                store, recordGateway, prodConfig, clock,
+                null, ciTracker, null, null, null, testMirror, null, null, null, null);
+
+        String bugId = "JDK-8212352";
+        String headSha = "1111111111111111111111111111111111111111";
+        String branch = "backport/JDK-8212352-fix";
+        recordGateway.pushBranch(jchaos.github.OpContext.bug(bugId), branch, headSha, false);
+        int prNum = recordGateway.ensurePull(jchaos.github.OpContext.bug(bugId), new jchaos.github.Markers.BackportMarker(bugId, headSha), branch, "Title", "Body").value().number();
+
+        store.run(Durability.NORMAL, writer -> {
+            writer.insertCandidate(new NewCandidate(bugId, "Fix 3", headSha));
+            writer.updateCandidate(bugId, Optional.empty(), CandidatePatch.create()
+                    .setStatus(CandidateStatus.PR_OPEN)
+                    .setBranch(branch)
+                    .setPrNumber(prNum));
+            writer.appendEvent(NewEvent.of(EventTypes.BRANCH_PUSHED)
+                    .bug(bugId)
+                    .with("branch", branch)
+                    .with("pr", prNum)
+                    .with("head_sha", headSha));
+        });
+
+        // Advance clock past timeout
+        clock.set(T0.plusSeconds(2100));
+
+        // 1. When dispatch is paused:
+        store.run(Durability.NORMAL, writer -> writer.putSyncState(SyncKeys.DISPATCH_PAUSED, "true"));
+        prodWatcher.tick();
+        assertThat(store.candidate(bugId).orElseThrow().ciRetriggers()).isZero();
+
+        // 2. Resume dispatch, but close the PR on GitHub:
+        store.run(Durability.NORMAL, writer -> writer.putSyncState(SyncKeys.DISPATCH_PAUSED, "false"));
+        recordGateway.closePull(jchaos.github.OpContext.bug(bugId), prNum, "Closed by human");
+        prodWatcher.tick();
+        assertThat(store.candidate(bugId).orElseThrow().ciRetriggers()).isZero();
+    }
+
+    @Test
+    void testProcessPullsReconcilesDaemonReview() {
+        JchaosConfig prodConfig = TestConfig.of(home, Map.of(
+                "jchaos.repo.slug", "jiekang/jchaos",
+                "jchaos.repo.base-branch", "master",
+                "jchaos.mode", "production"));
+
+        RecordingGitHubGateway recordGateway = new RecordingGitHubGateway();
+        CiTracker ciTracker = new CiTracker(store, recordGateway, prodConfig, clock);
+        jchaos.pr.ResultProcessor resultProcessor = new jchaos.pr.ResultProcessor(store, recordGateway, null, null, null, prodConfig, clock);
+
+        LedgerWatcher prodWatcher = new LedgerWatcher(
+                store, recordGateway, prodConfig, clock,
+                null, ciTracker, resultProcessor, null, null, null, null, null, null, null);
+
+        String bugId = "JDK-8212353";
+        String headSha = "1111111111111111111111111111111111111111";
+        String branch = "backport/JDK-8212353-fix";
+        String jobId = "01JREVIEW00000000000000001";
+
+        recordGateway.pushBranch(jchaos.github.OpContext.bug(bugId), branch, headSha, false);
+        int prNum = recordGateway.ensurePull(jchaos.github.OpContext.bug(bugId), new jchaos.github.Markers.BackportMarker(bugId, headSha), branch, "Title", "Body").value().number();
+
+        // Seed a succeeded REVIEW job
+        store.run(Durability.NORMAL, writer -> {
+            writer.insertCandidate(new NewCandidate(bugId, "Fix 4", headSha));
+            writer.updateCandidate(bugId, Optional.empty(), CandidatePatch.create()
+                    .setStatus(CandidateStatus.REVIEWING)
+                    .setBranch(branch)
+                    .setPrNumber(prNum));
+            writer.insertJob(new NewJob(jobId, bugId, JobKind.REVIEW, bugId + headSha));
+            writer.transitionJob(jobId, JobState.QUEUED, JobPatch.to(JobState.RUNNING));
+            writer.transitionJob(jobId, JobState.RUNNING, JobPatch.to(JobState.SUCCEEDED)
+                    .setResultJson("{\"schema\":\"jchaos.result.v1\",\"kind\":\"review\",\"bug_id\":\"" + bugId + "\",\"outcome\":\"APPROVE\",\"summary\":\"looks good\",\"head_sha\":\"" + headSha + "\"}"));
+        });
+
+        // Seed a review on GitHub from daemon's login
+        recordGateway.seedReview(prNum, new ReviewSnapshot(101L, recordGateway.authenticatedLogin(), headSha, "looks good"));
+
+        prodWatcher.tick();
+
+        // Verify review_posted event was recorded
+        List<Event> events = store.eventsByType(EventTypes.REVIEW_POSTED, 0, 10);
+        assertThat(events).hasSize(1);
+        assertThat(events.get(0).bugId()).contains(bugId);
+        assertThat(events.get(0).jobId()).contains(jobId);
+    }
+
+    @Test
+    void testPollCiSkipsCompletedCiRun() {
+        JchaosConfig prodConfig = TestConfig.of(home, Map.of(
+                "jchaos.repo.slug", "jiekang/jchaos",
+                "jchaos.repo.base-branch", "master",
+                "jchaos.mode", "production"));
+
+        RecordingGitHubGateway recordGateway = new RecordingGitHubGateway();
+        CiTracker ciTracker = new CiTracker(store, recordGateway, prodConfig, clock);
+
+        LedgerWatcher prodWatcher = new LedgerWatcher(
+                store, recordGateway, prodConfig, clock,
+                null, ciTracker, null, null, null, null, null, null, null, null);
+
+        String bugId = "JDK-8212354";
+        String headSha = "1111111111111111111111111111111111111111";
+        String branch = "backport/JDK-8212354-fix";
+
+        recordGateway.pushBranch(jchaos.github.OpContext.bug(bugId), branch, headSha, false);
+        int prNum = recordGateway.ensurePull(jchaos.github.OpContext.bug(bugId), new jchaos.github.Markers.BackportMarker(bugId, headSha), branch, "Title", "Body").value().number();
+
+        // Seed a completed CI run in store
+        store.run(Durability.NORMAL, writer -> {
+            writer.insertCandidate(new NewCandidate(bugId, "Fix 5", headSha));
+            writer.updateCandidate(bugId, Optional.empty(), CandidatePatch.create()
+                    .setStatus(CandidateStatus.PR_OPEN)
+                    .setBranch(branch)
+                    .setPrNumber(prNum));
+            writer.upsertCiRun(new CiRun(prNum, headSha, OptionalLong.of(999L), Optional.of("2222222222222222222222222222222222222222"),
+                    Optional.of("completed"), Optional.of("success"), Optional.empty(), T0));
+        });
+
+        prodWatcher.tick();
+
+        // No CI_RUN_OBSERVED event should be added because polling was skipped
+        assertThat(store.eventsByType(EventTypes.CI_RUN_OBSERVED, 0, 10)).isEmpty();
     }
 }

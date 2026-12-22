@@ -27,9 +27,11 @@ import jchaos.store.Candidate;
 import jchaos.store.CandidatePatch;
 import jchaos.store.Durability;
 import jchaos.store.EventTypes;
+import jchaos.store.InsertJobResult;
 import jchaos.store.Job;
 import jchaos.store.JobPatch;
 import jchaos.store.NewEvent;
+import jchaos.store.NewJob;
 import jchaos.store.StateStore;
 import jchaos.store.StateWriter;
 import jchaos.watch.prereq.PrerequisiteService;
@@ -73,27 +75,46 @@ public class MergeTrain {
         this.clock = clock;
     }
 
+    /** Outcome of a train step for an open version-bump PR. */
+    private enum BumpStep {
+        /** No open version-bump PR is on the train: backport PRs may proceed. */
+        NONE,
+        /** The version-bump PR was merged, updated or closed. */
+        ADVANCED,
+        /** The version-bump PR is open but not mergeable yet (e.g. waiting for CI): the train is held. */
+        HOLD
+    }
+
     /**
      * Advances the merge train by one step for the highest-priority PR.
-     * Version-bump PRs have top priority over backport candidate PRs.
+     * Version-bump PRs have top priority over backport candidate PRs: while one is open and not yet mergeable
+     * (waiting for CI, or its branch update is in flight), the train is held so that no backport PR merges ahead of it.
      *
      * @return true if a PR was merged or updated
      */
     public boolean advanceTrain() {
-        if (processVersionBumpTrain()) {
-            return true;
+        BumpStep bumpStep = processVersionBumpTrain();
+        if (bumpStep != BumpStep.NONE) {
+            return bumpStep == BumpStep.ADVANCED;
         }
 
-        List<Candidate> candidates = getOrderedTrainCandidates();
-        if (candidates.isEmpty()) {
-            return false;
+        // Only G1-approved PRs enter the train: an unapproved PR must neither block the head of the queue
+        // nor be update-branch'ed before it has been approved.
+        for (Candidate candidate : getOrderedTrainCandidates()) {
+            if (isG1Approved(candidate)) {
+                return processTrainCandidate(candidate);
+            }
         }
-
-        Candidate nextCandidate = candidates.get(0);
-        return processTrainCandidate(nextCandidate);
+        return false;
     }
 
-    private boolean processVersionBumpTrain() {
+    private boolean isG1Approved(Candidate candidate) {
+        return gateway.remoteBranch(candidate.branch().orElseThrow())
+                .map(headSha -> mergeGate.evaluateG1(candidate, headSha))
+                .orElse(false);
+    }
+
+    private BumpStep processVersionBumpTrain() {
         jchaos.release.Schedule schedule = jchaos.release.Schedule.of(
                 config.release().schedule(),
                 config.repo().tagPrefix().orElse(""),
@@ -105,20 +126,28 @@ public class MergeTrain {
         for (jchaos.release.ScheduledRelease rel : schedule.entries()) {
             Optional<String> bumpJsonOpt = store.syncState("release_bump:" + rel.tag());
             if (bumpJsonOpt.isPresent()) {
+                jchaos.release.ReleaseBumpRecord bump;
                 try {
-                    jchaos.release.ReleaseBumpRecord bump = mapper.readValue(bumpJsonOpt.get(), jchaos.release.ReleaseBumpRecord.class);
-                    if (bump.state() == jchaos.release.BumpState.OPENED && bump.bumpPr() != null && bump.bumpBranch() != null) {
-                        return processVersionBumpCandidate(rel, bump, mapper);
-                    }
+                    bump = mapper.readValue(bumpJsonOpt.get(), jchaos.release.ReleaseBumpRecord.class);
                 } catch (Exception e) {
                     LOG.error("Failed to parse release_bump for " + rel.tag(), e);
+                    continue;
+                }
+                if (bump.state() == jchaos.release.BumpState.OPENED && bump.bumpPr() != null && bump.bumpBranch() != null) {
+                    try {
+                        return processVersionBumpCandidate(rel, bump, mapper);
+                    } catch (Exception e) {
+                        // A failure while evaluating an open version-bump PR must not release the train to backport PRs
+                        LOG.error("Failed to process version-bump PR #" + bump.bumpPr() + " for " + rel.tag(), e);
+                        return BumpStep.HOLD;
+                    }
                 }
             }
         }
-        return false;
+        return BumpStep.NONE;
     }
 
-    private boolean processVersionBumpCandidate(
+    private BumpStep processVersionBumpCandidate(
             jchaos.release.ScheduledRelease rel,
             jchaos.release.ReleaseBumpRecord bump,
             com.fasterxml.jackson.databind.ObjectMapper mapper) {
@@ -128,7 +157,7 @@ public class MergeTrain {
 
         Optional<String> remoteHeadOpt = gateway.remoteBranch(branch);
         if (remoteHeadOpt.isEmpty()) {
-            return false;
+            return BumpStep.NONE;
         }
         String headSha = remoteHeadOpt.get();
         String originBaseSha = mirror.resolve(mirror.originBase()).orElse("");
@@ -140,8 +169,9 @@ public class MergeTrain {
             if (cleanMerge) {
                 UpdateBranchResult res = gateway.updateBranch(ctx, prNumber, headSha);
                 if (res == UpdateBranchResult.ACCEPTED) {
+                    recordBranchUpdated(rel.tag(), prNumber, headSha);
                     LOG.info("Updated version-bump branch " + branch + " to sync with master tip");
-                    return true;
+                    return BumpStep.ADVANCED;
                 }
             } else {
                 gateway.closePull(ctx, prNumber, "Version bump merge conflict");
@@ -149,19 +179,26 @@ public class MergeTrain {
                         jchaos.release.BumpState.CLOSED, branch, prNumber, originBaseSha);
                 try {
                     String json = mapper.writeValueAsString(closed);
-                    store.run(Durability.NORMAL, writer -> writer.putSyncState("release_bump:" + rel.tag(), json));
+                    store.run(Durability.NORMAL, writer -> {
+                        writer.putSyncState("release_bump:" + rel.tag(), json);
+                        writer.appendEvent(NewEvent.of(EventTypes.PR_CLOSED)
+                                .bug(rel.tag())
+                                .with("pr", prNumber)
+                                .with("reason", "version_bump_merge_conflict"));
+                    });
                 } catch (Exception e) {
                     LOG.error("Failed to update closed bump record for " + rel.tag(), e);
                 }
-                return true;
+                return BumpStep.ADVANCED;
             }
-            return false;
+            return BumpStep.HOLD;
         }
 
         String targetUpdate = jchaos.release.bump.VersionNumbers.extractUpdate(rel.version());
         String targetDate = rel.date().toString();
 
         MergeGate.Evaluation eval = mergeGate.evaluateVersionBump(prNumber, originBaseSha, headSha, targetUpdate, targetDate);
+        mergeGate.recordEvaluation(rel.tag(), headSha, eval);
         if (eval.allPassed()) {
             String commitTitle = "Release prep: " + rel.version();
             String commitMsg = "Release prep: " + rel.version() + "\n\nAssisted-by: IBM Bob";
@@ -178,11 +215,12 @@ public class MergeTrain {
                 } catch (Exception e) {
                     LOG.error("Failed to update merged bump record for " + rel.tag(), e);
                 }
-                return true;
+                return BumpStep.ADVANCED;
             }
         }
 
-        return false;
+        // Open but not mergeable yet (CI pending or failing): hold the train so backport PRs cannot starve it
+        return BumpStep.HOLD;
     }
 
     /**
@@ -241,6 +279,7 @@ public class MergeTrain {
             if (decision.action() == T7MergeDriftTrigger.Action.UPDATE_BRANCH) {
                 UpdateBranchResult res = gateway.updateBranch(ctx, prNumber, headSha);
                 if (res == UpdateBranchResult.ACCEPTED) {
+                    recordBranchUpdated(candidate.bugId(), prNumber, headSha);
                     gateway.setPullLabels(ctx, prNumber, jchaos.publish.LabelMirror.pullLabelsFor(mergeGate.evaluateG1(candidate, headSha), false, candidate.security()));
                     LOG.info("updated branch for PR #" + prNumber + " to sync with master tip");
                     return true;
@@ -248,7 +287,16 @@ public class MergeTrain {
             } else if (decision.action() == T7MergeDriftTrigger.Action.QUEUE_FIX && decision.job().isPresent()) {
                 store.run(Durability.NORMAL, writer -> {
                     writer.updateCandidate(candidate.bugId(), Optional.of(CandidateStatus.REVIEWING), CandidatePatch.status(CandidateStatus.FIXING));
-                    writer.insertJob(decision.job().get());
+                    NewJob fixJob = decision.job().get();
+                    if (writer.insertJob(fixJob) == InsertJobResult.INSERTED) {
+                        writer.appendEvent(NewEvent.of(EventTypes.JOB_QUEUED)
+                                .bug(candidate.bugId())
+                                .job(fixJob.jobId())
+                                .with("kind", JobKind.FIX.wire())
+                                .with("attempt", fixJob.attempt())
+                                .with("reason", "merge_drift_conflict")
+                                .with("head_sha", headSha));
+                    }
                     writer.appendEvent(new NewEvent(
                             EventTypes.STATUS_CHANGED,
                             Optional.of(candidate.bugId()),
@@ -260,8 +308,18 @@ public class MergeTrain {
             } else if (decision.action() == T7MergeDriftTrigger.Action.CLOSE_CEILING_REACHED) {
                 gateway.closePull(ctx, prNumber, "Fix ceiling reached during merge drift conflict");
                 store.run(Durability.NORMAL, writer -> {
-                    writer.updateCandidate(candidate.bugId(), Optional.empty(), CandidatePatch.status(CandidateStatus.CLOSED).setFailureReason("fix_ceiling_drift"));
+                    if (writer.updateCandidate(candidate.bugId(), Optional.empty(), CandidatePatch.status(CandidateStatus.CLOSED).setFailureReason("fix_ceiling_drift"))) {
+                        writer.appendEvent(NewEvent.of(EventTypes.STATUS_CHANGED)
+                                .bug(candidate.bugId())
+                                .with("from", candidate.status().wire())
+                                .with("to", CandidateStatus.CLOSED.wire())
+                                .with("reason", "fix_ceiling_drift"));
+                    }
                     cancelActiveJobs(writer, candidate.bugId(), "fix_ceiling_drift");
+                    writer.appendEvent(NewEvent.of(EventTypes.PR_CLOSED)
+                            .bug(candidate.bugId())
+                            .with("pr", prNumber)
+                            .with("reason", "fix_ceiling_drift"));
                 });
                 resultProcessor.closeCandidateIssue(candidate.bugId(), CandidateStatus.CLOSED, "Fix ceiling reached");
                 return true;
@@ -271,11 +329,20 @@ public class MergeTrain {
 
         // Branch already contains master tip: evaluate MergeGate G1-G5
         MergeGate.Evaluation eval = mergeGate.evaluate(candidate, prNumber, headSha);
+        mergeGate.recordEvaluation(candidate.bugId(), headSha, eval);
         if (eval.allPassed()) {
             return performMerge(candidate, prNumber, branch, headSha, ctx);
         }
 
         return false;
+    }
+
+    private void recordBranchUpdated(String bugId, int prNumber, String headSha) {
+        store.run(Durability.NORMAL, writer -> writer.appendEvent(NewEvent.of(EventTypes.BRANCH_UPDATED)
+                .bug(bugId)
+                .with("pr", prNumber)
+                .with("head_sha", headSha)
+                .with("reason", "master_sync")));
     }
 
     private boolean performMerge(Candidate candidate, int prNumber, String branch, String headSha, OpContext ctx) {

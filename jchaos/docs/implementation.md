@@ -75,8 +75,8 @@ timeout.
   below (checked for maintenance and known vulnerabilities before the pin, per the security rules). The versions are
   recorded in `pom.xml` and nowhere else in the docs.
 * **Quarkus extensions** (from [section 3.1.1](architecture/daemon-design.md#311-quarkus-building-blocks)):
-  `quarkus-scheduler`, `quarkus-rest-client-jackson`, `quarkus-picocli`, `quarkus-logging-json`, `quarkus-arc`
-  (included), `quarkus-config-yaml` is **not** used (properties only).
+  `quarkus-scheduler`, `quarkus-picocli`, `quarkus-logging-json`, `quarkus-arc`
+  (included; Jackson for JSON, JDK `HttpClient` for GitHub access), `quarkus-config-yaml` is **not** used (properties only).
 * **Other dependencies:** `org.xerial:sqlite-jdbc`, `org.flywaydb:flyway-core`, a JSON Schema validator
   (`com.networknt:json-schema-validator`, draft 2020-12). Test scope: JUnit 5 (`quarkus-junit`), AssertJ, WireMock,
   Awaitility.
@@ -90,9 +90,8 @@ timeout.
   * `cd jchaos/daemon && ./mvnw verify` builds and runs unit tests.
   * `cd jchaos/daemon && ./mvnw verify -Pe2e` also runs the e2e tests ([section 13.4](#134-test-strategy)).
   * Output: `jchaos/daemon/target/quarkus-app/` (the fast-jar), copied by the operator to `$JCHAOS_HOME/app/`.
-  * Agent image: first place the Bob Shell install in `jchaos/bobshell/`, then
-    `podman build -f jchaos/docker/Dockerfile.agent -t jchaos-agent:<version> jchaos/`. The build fails clearly when
-    `jchaos/bobshell/` is missing, and `<version>` includes the Bob Shell version ([section 7.1](architecture/agent-containers.md#71-image)).
+  * Agent image: first place the operator inputs in `jchaos/docker/` and `jchaos/bobshell/`, then run
+    `jchaos/scripts/build-agent-image.sh` (which checks inputs, reads the Bob version, and builds `jchaos-agent:<version>`, [section 7.1](architecture/agent-containers.md#71-image)).
 * **Dependency hygiene.** `mvn dependency:tree` is part of the build checklist. A lockfile equivalent is the pinned BOM
   plus explicit versions plus the enforcer `dependencyConvergence` rule. The vulnerability scan is a gate step, not part
   of the build (the build stays offline): after `verify`, run `jchaos/scripts/scan-deps.sh` (Trivy over
@@ -532,7 +531,7 @@ Promotion to production is allowed only after all steps pass and the production-
 | Design-gate review of the contracts (after WP1.2) | phase 2 | The only mandatory review before phase 8 |
 | Bob Shell install in `jchaos/bobshell/` and an Inference-scope `BOB_API_KEY` | phase 7 | Untracked, never committed |
 | `registry.access.redhat.com` is used by default (no login required) | WP7.1 | Use `BASE_IMAGE=registry.redhat.io/...` and `podman login registry.redhat.io` only if switching to the authenticated registry |
-| Fine-grained `GITHUB_API_KEY` limited to the target repository (Contents, Pull requests, Issues read/write, Actions read-only) | phase 8 | A second token for the scratch fork in WP8.3 |
+| Fine-grained `GITHUB_API_KEY` limited to the target repository (Contents, Pull requests, Issues, Actions read/write) | phase 8 | A second token for the scratch fork in WP8.3 |
 | Scratch fork with `master` seeded and Actions enabled | WP8.3 | |
 | Repository rulesets and branch protection | WP8.2 | [10.2](architecture/configuration-and-operations.md#102-deployment) |
 

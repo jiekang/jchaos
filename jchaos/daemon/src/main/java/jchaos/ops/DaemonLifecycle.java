@@ -152,7 +152,11 @@ public class DaemonLifecycle {
         LOG.infof("jchaosd started in %s mode", config.mode().wire());
     }
 
-    /** A failed or crashed check refuses the start; the message names the check and carries no secret. */
+    /**
+     * A failed or crashed check refuses the start; the message names the check and carries no secret. A skipped check
+     * (for example the token scopes or the clock when GitHub is unreachable) is logged as a warning and the start goes
+     * on, so that the daemon survives a GitHub outage.
+     */
     private static void runStartupCheck(DoctorCheck check) {
         DoctorCheck.Result result;
         try {
@@ -163,14 +167,22 @@ public class DaemonLifecycle {
         if (result.status() == DoctorCheck.Status.FAIL) {
             throw new StartupException(check.name() + ": " + result.message());
         }
+        if (result.status() == DoctorCheck.Status.SKIPPED) {
+            LOG.warnf("startup check %s skipped: %s", check.name(), result.message());
+        }
     }
 
     private boolean recordStart() {
         Optional<String> current = BootId.read(bootIdFile);
         Optional<String> previous = store.syncState(SyncKeys.BOOT_ID);
         boolean rebooted = current.isPresent() && previous.isPresent() && !current.get().equals(previous.get());
+        String mode = config.mode().wire();
+        Optional<String> previousMode = store.syncState(SyncKeys.MODE).filter(stored -> !stored.equals(mode));
         store.run(Durability.NORMAL, writer -> {
             current.ifPresent(id -> writer.putSyncState(SyncKeys.BOOT_ID, id));
+            writer.putSyncState(SyncKeys.MODE, mode);
+            previousMode.ifPresent(from ->
+                    writer.appendEvent(NewEvent.of(EventTypes.MODE_CHANGED).with("from", from).with("to", mode)));
             if (rebooted) {
                 writer.appendEvent(NewEvent.of(EventTypes.REBOOT_DETECTED));
             }

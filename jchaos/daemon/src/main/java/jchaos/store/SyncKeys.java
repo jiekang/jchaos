@@ -12,11 +12,20 @@ public final class SyncKeys {
     /** Kernel boot ID at the last startup (architecture 3.4.2). */
     public static final String BOOT_ID = "boot_id";
 
+    /** The operating mode at the last startup; a different {@code jchaos.mode} writes {@code mode_changed}. */
+    public static final String MODE = "mode";
+
     /** Timestamp of the last successful watch cycle, the heartbeat. */
     public static final String LAST_WATCH_OK = "last_watch_ok";
 
+    /** Timestamp written at the start of every watch cycle to indicate watcher liveness. */
+    public static final String LAST_HEARTBEAT_AT = "last_heartbeat_at";
+
     public static final String LAST_SCAN_OK = "last_scan_ok";
     public static final String LAST_SCAN_STARTED = "last_scan_started";
+
+    /** Timestamp of the last daily scan completion or catch-up scan. */
+    public static final String LAST_SCAN_AT = "last_scan_at";
 
     /** Start of the current daily scan failure; absent when the daily scan has succeeded. */
     public static final String SCAN_FAILED_SINCE = "scan_failed_since";
@@ -26,6 +35,9 @@ public final class SyncKeys {
 
     /** SHA of {@code refs/remotes/upstream-jdk/master} at the last scan, the high-water mark. */
     public static final String UPSTREAM_TIP = "upstream_tip";
+
+    /** SHA of {@code refs/remotes/upstream-jdk/master} at the last daily scan. */
+    public static final String UPSTREAM_JDK_TIP = "upstream_jdk_tip";
 
     public static final String ISSUES_WATERMARK = "issues_watermark";
     public static final String ISSUES_ETAG = "issues_etag";
@@ -60,6 +72,9 @@ public final class SyncKeys {
 
     /** End of a Bob-outage pause, or empty. */
     public static final String DISPATCH_PAUSED_UNTIL = "dispatch_paused_until";
+
+    /** {@code true} while the dispatcher last saw the {@code PAUSE} file. */
+    public static final String PAUSE_FILE_SEEN = "pause_file_seen";
 
     /** Consecutive Bob authentication or outage failures (alert at 3). */
     public static final String BOB_UNAVAILABLE_STREAK = "bob_unavailable_streak";

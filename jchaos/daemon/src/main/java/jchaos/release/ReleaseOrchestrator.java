@@ -18,6 +18,7 @@ import jchaos.git.MirrorManager;
 import jchaos.github.GitHubGateway;
 import jchaos.github.IssueSnapshot;
 import jchaos.github.OpContext;
+import jchaos.github.RerunResult;
 import jchaos.github.WorkflowRun;
 import jchaos.model.JobKind;
 import jchaos.model.JobState;
@@ -28,7 +29,9 @@ import jchaos.model.CandidateStatus;
 import jchaos.release.bump.VersionNumbers;
 import jchaos.store.Candidate;
 import jchaos.store.Durability;
+import jchaos.store.Event;
 import jchaos.store.EventTypes;
+import jchaos.store.InsertJobResult;
 import jchaos.store.Job;
 import jchaos.store.NewEvent;
 import jchaos.store.NewJob;
@@ -111,6 +114,7 @@ public class ReleaseOrchestrator {
                     Optional.empty(),
                     Map.of("release", missed.tag(), "state", ReleaseState.MISSED.name().toLowerCase())
             ));
+            writer.appendEvent(NewEvent.of(EventTypes.RELEASE_MISSED).bug(missed.tag()).with("tag", missed.tag()));
         });
         LOG.info("Recorded missed release for tag " + missed.tag());
     }
@@ -152,6 +156,7 @@ public class ReleaseOrchestrator {
      * 10 and 11) calls this for a cut that a crash interrupted.
      */
     public void completeCut(String tag, String releaseBranch, String baseSha) {
+        boolean alreadyVerifying = readReleaseRecord(tag).filter(r -> r.state() == ReleaseState.VERIFYING).isPresent();
         saveReleaseRecord(tag, new ReleaseRecord(ReleaseState.CUT, releaseBranch, baseSha, null, null, null));
 
         // Dispatch release job (T9)
@@ -170,6 +175,14 @@ public class ReleaseOrchestrator {
         }
 
         saveReleaseRecord(tag, new ReleaseRecord(ReleaseState.VERIFYING, releaseBranch, baseSha, null, null, null));
+        if (!alreadyVerifying) {
+            store.run(Durability.NORMAL, writer -> writer.appendEvent(NewEvent.of(EventTypes.RELEASE_BRANCH_CUT)
+                    .bug(tag)
+                    .with("tag", tag)
+                    .with("base_sha", baseSha)
+                    .with("branch", releaseBranch)));
+            recordVerifying(tag, releaseBranch, baseSha);
+        }
         LOG.info("Cut release branch " + releaseBranch + " at base SHA " + baseSha + " and queued release job for " + tag);
     }
 
@@ -234,32 +247,6 @@ public class ReleaseOrchestrator {
         String ciFailureReason = null;
         Long ciRunId = record.ciRunId();
 
-        if (releaseRunOpt.isPresent()) {
-            WorkflowRun run = releaseRunOpt.get();
-            ciRunId = run.runId();
-            if ("completed".equalsIgnoreCase(run.status())) {
-                if ("success".equalsIgnoreCase(run.conclusion().orElse(""))) {
-                    ciSuccess = true;
-                } else {
-                    ciSuccess = false;
-                    ciFailureReason = "CI_FAILED";
-                }
-            } else {
-                // In progress: check timeout
-                Duration timeout = config.ci().timeout();
-                if (now.isAfter(run.createdAt().plus(timeout))) {
-                    ciSuccess = false;
-                    ciFailureReason = "CI_TIMED_OUT";
-                }
-            }
-        } else {
-            // Not started: check start timeout
-            Duration startTimeout = config.ci().startTimeout();
-            // Fallback to startTimeout if no run found
-            // In test/prod environment, if start timeout passed:
-            // (we evaluate against start-timeout)
-        }
-
         // 2. Check Release job verification
         Optional<Job> latestJobOpt = store.latestJob(tag, JobKind.RELEASE);
         Boolean jobSuccess = null;
@@ -275,10 +262,49 @@ public class ReleaseOrchestrator {
             }
         }
 
+        if (releaseRunOpt.isPresent()) {
+            WorkflowRun run = releaseRunOpt.get();
+            ciRunId = run.runId();
+            List<Event> reruns = releaseReruns(tag, run.runId());
+            if ("completed".equalsIgnoreCase(run.status())) {
+                if ("success".equalsIgnoreCase(run.conclusion().orElse(""))) {
+                    ciSuccess = true;
+                } else {
+                    ciSuccess = false;
+                    ciFailureReason = "CI_FAILED";
+                }
+            } else {
+                // In progress: check timeout, counted from the start of the run or of its latest re-run
+                Duration timeout = config.ci().timeout();
+                Instant started = reruns.stream().map(Event::ts).max(Instant::compareTo)
+                        .filter(rerunAt -> rerunAt.isAfter(run.createdAt())).orElse(run.createdAt());
+                if (now.isAfter(started.plus(timeout))) {
+                    ciSuccess = false;
+                    ciFailureReason = "CI_TIMED_OUT";
+                }
+            }
+        } else {
+            // Not started: check start timeout
+            Duration startTimeout = config.ci().startTimeout();
+            if (latestJobOpt.isPresent()) {
+                Instant startTime = latestJobOpt.get().createdAt();
+                if (now.isAfter(startTime.plus(startTimeout))) {
+                    ciSuccess = false;
+                    ciFailureReason = "CI_NOT_STARTED";
+                }
+            }
+        }
+
         // Update ci_run_id if newly observed
         if (ciRunId != null && !ciRunId.equals(record.ciRunId())) {
             ReleaseRecord updated = new ReleaseRecord(record.state(), releaseBranch, baseSha, ciRunId, record.tag(), record.reason());
             saveReleaseRecord(tag, updated);
+        }
+
+        // A failed CI run is not the end of the release yet: run its failed jobs again, a limited number of times
+        if ("CI_FAILED".equals(ciFailureReason) && !Boolean.FALSE.equals(jobSuccess)
+                && rerunFailedCiJobs(tag, baseSha, releaseRunOpt.get(), ctx)) {
+            return;
         }
 
         // 3. Evaluate combined outcome
@@ -292,6 +318,50 @@ public class ReleaseOrchestrator {
         }
     }
 
+    /** The {@code ci_retrigger} events that re-ran failed jobs of the CI run of a release, oldest last. */
+    private List<Event> releaseReruns(String tag, long runId) {
+        List<Event> reruns = new ArrayList<>();
+        for (Event event : store.eventsOf(tag, 500)) {
+            if (!EventTypes.CI_RETRIGGER.equals(event.type())) {
+                continue;
+            }
+            try {
+                if (JSON.readTree(event.detailJson().orElse("{}")).path("run_id").asLong() == runId) {
+                    reruns.add(event);
+                }
+            } catch (JsonProcessingException ignored) {
+                // an event without readable detail is not a re-run of this run
+            }
+        }
+        return reruns;
+    }
+
+    /**
+     * Runs the failed jobs of the release's CI run again instead of the whole run, at most
+     * {@code limits.max-ci-retriggers} times per run. The branch is not touched.
+     *
+     * @return {@code true} if GitHub accepted the re-run, and the release keeps waiting for the run
+     */
+    private boolean rerunFailedCiJobs(String tag, String baseSha, WorkflowRun run, OpContext ctx) {
+        int used = releaseReruns(tag, run.runId()).size();
+        if (used >= config.limits().maxCiRetriggers()) {
+            return false;
+        }
+        if (gateway.rerunFailedJobs(ctx, run.runId()) != RerunResult.ACCEPTED) {
+            return false;
+        }
+        int count = used + 1;
+        store.run(Durability.NORMAL, writer -> writer.appendEvent(NewEvent.of(EventTypes.CI_RETRIGGER)
+                .bug(tag)
+                .with("head_sha", baseSha)
+                .with("run_id", run.runId())
+                .with("count", count)
+                .with("cause", "ci_failed")
+                .with("method", "rerun_failed_jobs")));
+        LOG.info("Re-ran the failed CI jobs of run " + run.runId() + " for release " + tag + " (" + count + ")");
+        return true;
+    }
+
     private void performTagging(ScheduledRelease rel, ReleaseRecord record, String baseSha, String releaseBranch, OpContext ctx) {
         String tag = rel.tag();
 
@@ -302,11 +372,25 @@ public class ReleaseOrchestrator {
             return;
         }
 
+        // The daemon never adds commits to the release branch: a tip other than base_sha means someone pushed to it.
+        // The tag still goes on base_sha (which is on the branch), with an alert and a note in the tag message.
+        Optional<String> driftedTip = gateway.remoteBranch(releaseBranch).filter(tip -> !tip.equals(baseSha));
+        driftedTip.ifPresent(tip -> alertEngine.raiseAlert(
+                ctx,
+                "release_branch_drift",
+                "Release branch " + releaseBranch + " tip " + tip + " differs from base SHA " + baseSha + "; tagging base SHA",
+                "release_branch_drift:" + tag));
+
         // Determine previous release tag and backports included
         Optional<String> previousTag = findPreviousReleaseTag(rel);
         List<String> backports = collectMergedBackportsSince(previousTag, baseSha);
 
         String tagMessage = buildTagMessage(rel, baseSha, releaseBranch, previousTag, backports, VERIFICATION_SUMMARY);
+        if (driftedTip.isPresent()) {
+            tagMessage = tagMessage.replace("\n\nAssisted-by:",
+                    "\nNote: release branch tip " + driftedTip.get() + " differs from base SHA " + baseSha
+                            + "; tagged base SHA.\n\nAssisted-by:");
+        }
 
         mirror.createAnnotatedTag(tag, baseSha, tagMessage);
         gateway.pushTag(ctx, tag);
@@ -360,6 +444,12 @@ public class ReleaseOrchestrator {
                     Optional.empty(),
                     Map.of("release", tag, "state", ReleaseState.TAGGED.name().toLowerCase(), "tag", tag)
             ));
+            NewEvent tagged = NewEvent.of(EventTypes.RELEASE_TAGGED)
+                    .bug(tag)
+                    .with("tag", tag)
+                    .with("base_sha", baseSha)
+                    .with("branch", record.releaseBranch());
+            writer.appendEvent(record.ciRunId() != null ? tagged.with("run_id", record.ciRunId()) : tagged);
         });
 
         LOG.info("Successfully verified and tagged release " + tag + " at " + baseSha);
@@ -393,6 +483,11 @@ public class ReleaseOrchestrator {
                     Optional.empty(),
                     Map.of("release", tag, "state", ReleaseState.VERIFICATION_FAILED.name().toLowerCase(), "reason", reason)
             ));
+            writer.appendEvent(NewEvent.of(EventTypes.VERIFICATION_FAILED)
+                    .bug(tag)
+                    .with("tag", tag)
+                    .with("branch", record.releaseBranch())
+                    .with("reason", reason));
         });
 
         LOG.warn("Release verification failed for " + tag + " with reason: " + reason);
@@ -446,16 +541,38 @@ public class ReleaseOrchestrator {
         // Accept command: update release record to VERIFYING
         ReleaseRecord verifying = new ReleaseRecord(ReleaseState.VERIFYING, branch, branchHeadSha, null, null, null);
         saveReleaseRecord(tag, verifying);
+        store.run(Durability.NORMAL, writer -> writer.appendEvent(NewEvent.of(EventTypes.RELEASE_VERIFIED)
+                .bug(tag)
+                .with("tag", tag)
+                .with("branch", branch)
+                .with("base_sha", branchHeadSha)));
+        recordVerifying(tag, branch, branchHeadSha);
 
         // Queue new release job
         String jobId = new Ulid(clock).next();
         NewJob releaseJob = new NewJob(jobId, tag, JobKind.RELEASE, tag + branchHeadSha, 1);
         store.run(Durability.NORMAL, writer -> {
-            writer.insertJob(releaseJob);
+            if (writer.insertJob(releaseJob) == InsertJobResult.INSERTED) {
+                writer.appendEvent(NewEvent.of(EventTypes.JOB_QUEUED)
+                        .bug(tag)
+                        .job(jobId)
+                        .with("kind", JobKind.RELEASE.wire())
+                        .with("attempt", 1)
+                        .with("reason", "release_verify")
+                        .with("base_sha", branchHeadSha));
+            }
         });
 
         LOG.info("Accepted release-verify command for " + tag + " on branch " + branch);
         return true;
+    }
+
+    private void recordVerifying(String tag, String releaseBranch, String baseSha) {
+        store.run(Durability.NORMAL, writer -> writer.appendEvent(NewEvent.of(EventTypes.RELEASE_VERIFYING)
+                .bug(tag)
+                .with("tag", tag)
+                .with("base_sha", baseSha)
+                .with("branch", releaseBranch)));
     }
 
     private Optional<String> findPreviousReleaseTag(ScheduledRelease current) {
@@ -472,13 +589,23 @@ public class ReleaseOrchestrator {
         return Optional.empty();
     }
 
+    /** The backports merged after the previous release's base commit, up to and including {@code currentBaseSha}. */
     private List<String> collectMergedBackportsSince(Optional<String> previousTag, String currentBaseSha) {
+        Optional<String> previousBase = previousTag.flatMap(this::readReleaseRecord).map(ReleaseRecord::baseSha);
         List<Candidate> merged = store.candidatesByStatus(Set.of(CandidateStatus.MERGED));
         List<String> result = new ArrayList<>();
         for (Candidate c : merged) {
-            if (c.mergeCommit().isPresent()) {
-                result.add(c.bugId() + ": " + c.title());
+            if (c.mergeCommit().isEmpty()) {
+                continue;
             }
+            String mergeCommit = c.mergeCommit().get();
+            if (!mirror.isAncestor(mergeCommit, currentBaseSha)) {
+                continue;
+            }
+            if (previousBase.isPresent() && mirror.isAncestor(mergeCommit, previousBase.get())) {
+                continue;
+            }
+            result.add(c.bugId() + ": " + c.title());
         }
         return result;
     }

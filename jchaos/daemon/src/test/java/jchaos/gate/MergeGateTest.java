@@ -318,6 +318,67 @@ class MergeGateTest {
         assertThat(mergeGate.evaluateG4(prNumber, SHA_HEAD)).isFalse();
     }
 
+    // ---- G1 carry-over across merge commits (P4-04)
+
+    private static final String SHA_MERGE = "3333333333333333333333333333333333333333";
+    private static final String SHA_MASTER_OLD = "4444444444444444444444444444444444444444";
+    private static final String SHA_MASTER_TIP = "5555555555555555555555555555555555555555";
+    private static final String SHA_MASTER_DESCENDANT = "6666666666666666666666666666666666666666";
+    private static final String SHA_OTHER = "7777777777777777777777777777777777777777";
+
+    /** A mirror whose merge commit has {@code parents} and whose master tip is {@link #SHA_MASTER_TIP}. */
+    private MergeGate gateWithMerge(List<String> parents, Set<String> ancestorsOfTip) {
+        Set<String> objects = Set.of(SHA_HEAD, SHA_MERGE, SHA_MASTER_OLD, SHA_MASTER_TIP, SHA_MASTER_DESCENDANT, SHA_OTHER);
+        MirrorManager stub = (MirrorManager) java.lang.reflect.Proxy.newProxyInstance(
+                MirrorManager.class.getClassLoader(), new Class<?>[] {MirrorManager.class}, (p, method, args) ->
+                        switch (method.getName()) {
+                            case "originBase" -> "refs/remotes/origin/master";
+                            case "resolve" -> Optional.of(SHA_MASTER_TIP);
+                            case "exists" -> objects.contains((String) args[0]);
+                            case "parents" -> parents;
+                            case "isEmptyCommit" -> false;
+                            case "isAncestor" -> SHA_MASTER_TIP.equals(args[1])
+                                    && (args[0].equals(args[1]) || ancestorsOfTip.contains((String) args[0]));
+                            default -> throw new UnsupportedOperationException(method.getName());
+                        });
+        return new MergeGate(store, stub, config, ciEvidenceStore, gateway);
+    }
+
+    private boolean carriesOver(String bugId, List<String> parents) {
+        Candidate cand = createCandidate(bugId, "backport/" + bugId, 200 + Integer.parseInt(bugId.substring(bugId.length() - 2)));
+        seedApprovedReview(bugId, SHA_HEAD);
+        return gateWithMerge(parents, Set.of(SHA_MASTER_OLD)).evaluateG1(cand, SHA_MERGE);
+    }
+
+    @Test
+    void g1CarriesOverToMasterSyncMergeWithReviewedHeadFirst() {
+        assertThat(carriesOver("JDK-8000020", List.of(SHA_HEAD, SHA_MASTER_TIP))).isTrue();
+        // An older master commit is still on master, so it is also a sync from master.
+        assertThat(carriesOver("JDK-8000021", List.of(SHA_HEAD, SHA_MASTER_OLD))).isTrue();
+    }
+
+    @Test
+    void g1DoesNotCarryOverWhenSecondParentDescendsFromMaster() {
+        // The second parent contains commits that are not on master: unreviewed code.
+        assertThat(carriesOver("JDK-8000022", List.of(SHA_HEAD, SHA_MASTER_DESCENDANT))).isFalse();
+    }
+
+    @Test
+    void g1DoesNotCarryOverWhenSecondParentIsUnrelatedToMaster() {
+        assertThat(carriesOver("JDK-8000023", List.of(SHA_HEAD, SHA_OTHER))).isFalse();
+    }
+
+    @Test
+    void g1DoesNotCarryOverWhenParentsAreInverted() {
+        // The reviewed head must be the first parent, as in an update-branch merge.
+        assertThat(carriesOver("JDK-8000024", List.of(SHA_MASTER_TIP, SHA_HEAD))).isFalse();
+    }
+
+    @Test
+    void g1DoesNotCarryOverWhenReviewedHeadIsNotAParent() {
+        assertThat(carriesOver("JDK-8000025", List.of(SHA_OTHER, SHA_MASTER_TIP))).isFalse();
+    }
+
     // ---- CA.5: W1 to W6 refused in turn
 
     @Test

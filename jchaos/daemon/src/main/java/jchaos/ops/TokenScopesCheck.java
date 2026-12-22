@@ -16,7 +16,8 @@ import jchaos.github.RateLimitedException;
  * <p>
  * Fine-grained tokens return no {@code X-OAuth-Scopes} header and pass as fine-grained.
  * Classic tokens must have {@code repo} (or {@code public_repo}) and must not have prohibited scopes
- * (workflow, Actions write, admin scopes).
+ * (workflow, admin scopes). The Actions write permission of a fine-grained token cannot be read from the header, so
+ * it is not checked.
  */
 @ApplicationScoped
 public class TokenScopesCheck implements DoctorCheck {
@@ -60,9 +61,9 @@ public class TokenScopesCheck implements DoctorCheck {
         try {
             header = gateway.tokenScopes();
         } catch (RateLimitedException e) {
-            return Result.fail("rate limited until " + e.resetAt());
+            return Result.skipped("GitHub rate limited until " + e.resetAt() + "; scopes not checked");
         } catch (GitHubUnavailableException e) {
-            return Result.fail("cannot reach GitHub: " + e.getMessage());
+            return Result.skipped("cannot reach GitHub: " + e.getMessage() + "; scopes not checked");
         } catch (RuntimeException e) {
             return Result.fail("failed to check token scopes: " + e.getMessage());
         }

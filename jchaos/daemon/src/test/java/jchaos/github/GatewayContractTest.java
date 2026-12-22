@@ -68,7 +68,8 @@ class GatewayContractTest {
                         "SET_PULL_LABELS",
                         "POST_REVIEW",
                         "MERGE_PULL",
-                        "UPDATE_BRANCH");
+                        "UPDATE_BRANCH",
+                        "RERUN_FAILED_JOBS");
         assertThat(GatewayOperation.LIST_ISSUES.isWrite()).isFalse();
         assertThat(GatewayOperation.ENSURE_ISSUE.isWrite()).isTrue();
         assertThat(GatewayOperation.ENSURE_LABEL.category()).isEqualTo(Category.LEDGER);

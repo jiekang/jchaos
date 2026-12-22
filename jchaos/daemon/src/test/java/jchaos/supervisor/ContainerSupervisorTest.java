@@ -25,11 +25,14 @@ import jchaos.git.GitMirrorManager;
 import jchaos.git.IntakeRepository;
 import jchaos.git.MirrorLock;
 import jchaos.git.WorktreeBase;
+import jchaos.model.CandidateStatus;
 import jchaos.model.JobKind;
 import jchaos.model.JobState;
 import jchaos.podman.ContainerSpec;
 import jchaos.result.JobContract;
 import jchaos.result.JobInput;
+import jchaos.store.Candidate;
+import jchaos.store.CandidatePatch;
 import jchaos.store.Durability;
 import jchaos.store.Event;
 import jchaos.store.EventTypes;
@@ -463,6 +466,7 @@ class ContainerSupervisorTest {
         assertThat(job.attempt()).isEqualTo(1);
         assertThat(worktree(id)).doesNotExist();
         assertThat(eventTypes(id)).contains(EventTypes.JOB_STARTED, EventTypes.JOB_LOST);
+        assertThat(eventTypes(id)).doesNotContain(EventTypes.CONTAINER_CRASH);
 
         tick();
         assertThat(job(id).state()).isEqualTo(JobState.QUEUED);
@@ -530,6 +534,8 @@ class ContainerSupervisorTest {
 
         assertThat(job(id).state()).isEqualTo(JobState.QUEUED);
         assertThat(lastEvent(id, EventTypes.JOB_LOST).detailJson().orElseThrow()).contains("CONTAINER_MISSING");
+        assertThat(lastEvent(id, EventTypes.CONTAINER_CRASH).detailJson().orElseThrow())
+                .contains("\"failure_reason\":\"CONTAINER_MISSING\"", "\"oom_killed\":false");
         assertThat(worktree(id)).doesNotExist();
         assertThat(jobDir(id)).doesNotExist();
     }
@@ -627,6 +633,32 @@ class ContainerSupervisorTest {
         tick();
 
         assertThat(job(id).failureReason()).contains("OOM_KILLED");
+        assertThat(lastEvent(id, EventTypes.CONTAINER_CRASH).detailJson().orElseThrow())
+                .contains("\"oom_killed\":true", "\"failure_reason\":\"OOM_KILLED\"", "\"container_id\"");
+        assertThat(lastEvent(id, EventTypes.CONTAINER_CRASH).bugId()).contains(BUG);
+    }
+
+    @Test
+    void aNonZeroExitWritesAContainerCrashEvent() {
+        podman.script = (spec, workspace, jobDir) -> Exit.exited(3);
+        String id = launchAuthor();
+
+        tick();
+
+        assertThat(lastEvent(id, EventTypes.CONTAINER_CRASH).detailJson().orElseThrow())
+                .contains("\"exit_code\":3", "\"oom_killed\":false", "\"failure_reason\":\"NON_ZERO_EXIT_3\"");
+    }
+
+    @Test
+    void aTimeoutAndASuccessWriteNoContainerCrashEvent() {
+        podman.script = (spec, workspace, jobDir) -> Exit.RUNNING;
+        String id = launchAuthor();
+
+        clock.advance(Duration.ofMinutes(91));
+        tick();
+
+        assertThat(job(id).failureReason()).contains("TIMEOUT");
+        assertThat(eventTypes(id)).doesNotContain(EventTypes.CONTAINER_CRASH);
     }
 
     @Test
@@ -1133,6 +1165,11 @@ class ContainerSupervisorTest {
                 .contains(clock.instant().plus(config.bob().outagePause()).toString());
         assertThat(store.syncState(SyncKeys.BOB_UNAVAILABLE_STREAK)).contains("1");
         assertThat(lastEvent(id, EventTypes.BOB_UNAVAILABLE).detailJson().orElseThrow()).contains("\"streak\":1");
+        assertThat(store.eventsByType(EventTypes.PAUSED, 0, 10))
+                .singleElement()
+                .satisfies(e -> assertThat(e.detailJson().orElseThrow()).contains(
+                        "\"source\":\"bob_outage\"",
+                        "\"until\":\"" + clock.instant().plus(config.bob().outagePause()) + "\""));
         assertThat(worktree(id)).doesNotExist();
     }
 
@@ -1147,6 +1184,8 @@ class ContainerSupervisorTest {
             assertThat(store.syncState(SyncKeys.BOB_UNAVAILABLE_STREAK)).contains(Integer.toString(i));
             assertThat(supervisor.launch(authorRequest(id))).isEqualTo(LaunchResult.STARTED);
         }
+        // the later failures extend the running pause: one paused event for the outage
+        assertThat(store.eventsByType(EventTypes.PAUSED, 0, 10)).hasSize(1);
     }
 
     @Test
@@ -1222,6 +1261,101 @@ class ContainerSupervisorTest {
         assertThat(worktree(id)).exists();
         assertThat(jobDir(id).resolve("container-stderr.log")).exists();
         assertThat(lastEvent(id, EventTypes.JOB_FAILED).detailJson().orElseThrow()).contains("\"will_retry\":false");
+    }
+
+    // ---- exhausted attempts and the candidate (P4-01)
+
+    private void candidateIn(CandidateStatus status) {
+        store.run(Durability.NORMAL, w -> {
+            w.insertCandidate(new jchaos.store.NewCandidate(BUG, "title", upstreamSha));
+            w.updateCandidate(BUG, Optional.empty(), CandidatePatch.status(status));
+        });
+    }
+
+    private void assertCandidateFailed(String jobId, CandidateStatus from) {
+        Candidate candidate = store.candidate(BUG).orElseThrow();
+        assertThat(candidate.status()).isEqualTo(CandidateStatus.FAILED);
+        assertThat(candidate.failureReason()).isPresent();
+        assertThat(candidate.failureReason()).isEqualTo(job(jobId).failureReason());
+        String detail = lastEvent(jobId, EventTypes.STATUS_CHANGED).detailJson().orElseThrow();
+        assertThat(detail)
+                .contains("\"from\":\"" + from.wire() + "\"")
+                .contains("\"to\":\"failed\"")
+                .contains("\"reason\":\"" + candidate.failureReason().orElseThrow() + "\"");
+    }
+
+    @Test
+    void anAuthorThatRunsOutOfAttemptsFailsItsCandidate() {
+        build(Map.of("jchaos.limits.max-attempts", "2"));
+        candidateIn(CandidateStatus.AUTHORING);
+        podman.script = (spec, workspace, jobDir) -> Exit.exited(1);
+        String id = launchAuthor();
+        tick();
+
+        // a retry leaves the candidate alone
+        assertThat(job(id).state()).isEqualTo(JobState.QUEUED);
+        assertThat(store.candidate(BUG).orElseThrow().status()).isEqualTo(CandidateStatus.AUTHORING);
+        assertThat(eventTypes(id)).doesNotContain(EventTypes.STATUS_CHANGED);
+
+        clock.advance(Duration.ofMinutes(6));
+        supervisor.launch(authorRequest(id));
+        tick();
+
+        assertThat(job(id).state()).isEqualTo(JobState.FAILED);
+        assertCandidateFailed(id, CandidateStatus.AUTHORING);
+    }
+
+    @Test
+    void aTriageThatRunsOutOfAttemptsFailsItsCandidate() {
+        build(Map.of("jchaos.limits.max-attempts", "1"));
+        candidateIn(CandidateStatus.DISCOVERED);
+        podman.script = (spec, workspace, jobDir) -> Exit.exited(1);
+        String id = newJob(JobKind.TRIAGE);
+        assertThat(supervisor.launch(triageRequest(id))).isEqualTo(LaunchResult.STARTED);
+        tick();
+
+        assertThat(job(id).state()).isEqualTo(JobState.FAILED);
+        assertCandidateFailed(id, CandidateStatus.DISCOVERED);
+    }
+
+    @Test
+    void aFixThatRunsOutOfAttemptsFailsItsCandidate() {
+        build(Map.of("jchaos.limits.max-attempts", "1"));
+        candidateIn(CandidateStatus.FIXING);
+        podman.script = (spec, workspace, jobDir) -> Exit.exited(1);
+        String id = newJob(JobKind.FIX);
+        assertThat(supervisor.launch(fixRequest(id, 1))).isEqualTo(LaunchResult.STARTED);
+        tick();
+
+        assertThat(job(id).state()).isEqualTo(JobState.FAILED);
+        assertCandidateFailed(id, CandidateStatus.FIXING);
+    }
+
+    @Test
+    void aReviewThatRunsOutOfAttemptsLeavesItsCandidateAsItIs() {
+        build(Map.of("jchaos.limits.max-attempts", "1"));
+        candidateIn(CandidateStatus.REVIEWING);
+        podman.script = (spec, workspace, jobDir) -> Exit.exited(1);
+        String id = newJob(JobKind.REVIEW);
+        assertThat(supervisor.launch(reviewRequest(id, originSha))).isEqualTo(LaunchResult.STARTED);
+        tick();
+
+        assertThat(job(id).state()).isEqualTo(JobState.FAILED);
+        assertThat(store.candidate(BUG).orElseThrow().status()).isEqualTo(CandidateStatus.REVIEWING);
+        assertThat(eventTypes(id)).doesNotContain(EventTypes.STATUS_CHANGED);
+    }
+
+    @Test
+    void anExhaustedJobDoesNotTouchACandidateThatIsAlreadyTerminal() {
+        build(Map.of("jchaos.limits.max-attempts", "1"));
+        candidateIn(CandidateStatus.CLOSED);
+        podman.script = (spec, workspace, jobDir) -> Exit.exited(1);
+        String id = launchAuthor();
+        tick();
+
+        assertThat(job(id).state()).isEqualTo(JobState.FAILED);
+        assertThat(store.candidate(BUG).orElseThrow().status()).isEqualTo(CandidateStatus.CLOSED);
+        assertThat(eventTypes(id)).doesNotContain(EventTypes.STATUS_CHANGED);
     }
 
     @Test

@@ -17,7 +17,7 @@ Three clocks drive the system:
 
 | Clock | Cadence | Purpose |
 |-------|---------|---------|
-| Daily scan | once per day (default 02:00 local) | Ingest new commits from `openjdk/jdk`, have an agent triage every commit, and publish the list of backport candidates |
+| Daily scan | once per day (default 02:00 UTC) | Ingest new commits from `openjdk/jdk`, have an agent triage every commit, and publish the list of backport candidates |
 | Ledger watch | every 60 seconds | Detect changes in the ledger (SQLite plus GitHub Issues/PRs) and spawn author, review, or fix agents |
 | Supervisor tick | every 5 seconds | Reap finished containers, enforce timeouts, start queued jobs within the concurrency cap |
 
@@ -142,7 +142,7 @@ tests of PR heads are run by the repository's existing OpenJDK GitHub Actions wo
 
 The daemon is **poll-based**. It exposes no network listener and receives no webhooks. Although it is a Quarkus
 application, its HTTP server is disabled and Quarkus is used for dependency injection, scheduling, configuration,
-the REST client, and lifecycle management ([section 3.1](architecture/daemon-design.md#31-process-model)).
+JDK `HttpClient` for GitHub access, and lifecycle management ([section 3.1](architecture/daemon-design.md#31-process-model)).
 
 ### 2.1 Branch model
 

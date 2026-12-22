@@ -35,7 +35,7 @@ public enum GatewayOperation {
     SET_ISSUE_LABELS(Category.LEDGER),
     ENSURE_LABEL(Category.LEDGER),
 
-    // Code writes: refs, pull requests, reviews, merges
+    // Code writes: refs, pull requests, reviews, merges, CI re-runs
     PUSH_BRANCH(Category.CODE),
     PUSH_TAG(Category.CODE),
     DELETE_BRANCH(Category.CODE),
@@ -45,7 +45,8 @@ public enum GatewayOperation {
     SET_PULL_LABELS(Category.CODE),
     POST_REVIEW(Category.CODE),
     MERGE_PULL(Category.CODE),
-    UPDATE_BRANCH(Category.CODE);
+    UPDATE_BRANCH(Category.CODE),
+    RERUN_FAILED_JOBS(Category.CODE);
 
     /** What an operation touches. */
     public enum Category {

@@ -159,6 +159,37 @@ class WriteCommandsTest {
         assertThat(err.toString()).contains("<bug>");
     }
 
+    // ---- release-verify
+
+    @Test
+    void releaseVerifyQueuesTheCommandWithTheTagAndTheBranch() throws IOException {
+        assertThat(run(new ReleaseVerifyCommand(), "jdk-11.0.30", "release/jdk-11.0.30-fix")).isZero();
+
+        OperatorCommand command = onlyCommand();
+        assertThat(command.command()).isEqualTo(Name.RELEASE_VERIFY);
+        assertThat(command.args())
+                .containsOnlyKeys("tag", "branch")
+                .containsEntry("tag", "jdk-11.0.30")
+                .containsEntry("branch", "release/jdk-11.0.30-fix");
+        assertThat(out.toString()).startsWith("queued release-verify (");
+    }
+
+    @Test
+    void releaseVerifyRefusesABranchThatIsNotAReleaseBranch() throws IOException {
+        assertThat(run(new ReleaseVerifyCommand(), "jdk-11.0.30", "master")).isEqualTo(2);
+
+        assertThat(files()).isEmpty();
+        assertThat(err.toString()).contains("not a release branch");
+    }
+
+    @Test
+    void releaseVerifyNeedsTheTagAndTheBranch() throws IOException {
+        assertThat(run(new ReleaseVerifyCommand(), "jdk-11.0.30")).isEqualTo(2);
+
+        assertThat(files()).isEmpty();
+        assertThat(err.toString()).contains("<branch>");
+    }
+
     // ---- the files
 
     @Test

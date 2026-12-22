@@ -61,7 +61,7 @@ public interface JchaosConfig {
     Ci ci();
 
     interface Scan {
-        /** Quartz-style cron expression in host local time. */
+        /** Quartz-style cron expression in UTC. */
         @WithDefault("0 0 2 * * ?")
         String cron();
 

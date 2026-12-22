@@ -10,7 +10,7 @@ import java.util.Optional;
  *
  * <ul>
  *   <li>{@code kind} and {@code bug_id} equal the job's;
- *   <li>{@code head_sha} equals the worktree {@code HEAD};
+ *   <li>for kinds with a worktree head check, {@code head_sha} (when present) equals the worktree {@code HEAD}; for {@code review} jobs, {@code head_sha} is optional in the agent result and the daemon injects the trusted launch head SHA into the stored result;
  *   <li>each {@code prerequisites[].commit} exists upstream and its subject starts with that bug's id (5.3.1);
  *   <li>{@code CI_UNRELATED} is accepted only while {@code ci_retriggers_left} was above 0.
  * </ul>

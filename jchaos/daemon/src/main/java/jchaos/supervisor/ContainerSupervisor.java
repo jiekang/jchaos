@@ -48,6 +48,7 @@ import jchaos.result.ResultChecker;
 import jchaos.result.ResultContext;
 import jchaos.result.UpstreamCommits;
 import jchaos.store.Candidate;
+import jchaos.store.CandidatePatch;
 import jchaos.store.Durability;
 import jchaos.store.Event;
 import jchaos.store.EventTypes;
@@ -55,6 +56,7 @@ import jchaos.store.Job;
 import jchaos.store.JobPatch;
 import jchaos.store.NewEvent;
 import jchaos.store.StateStore;
+import jchaos.store.StateWriter;
 import jchaos.store.SyncKeys;
 import jchaos.supervisor.classify.BobOutcomeClassifier;
 import jchaos.supervisor.classify.Classification;
@@ -87,6 +89,8 @@ public class ContainerSupervisor {
 
     private static final Logger LOG = Logger.getLogger(ContainerSupervisor.class);
     private static final ObjectMapper JSON = new ObjectMapper();
+    /** The kinds whose exhausted attempts make the candidate {@code failed}; {@code review} and {@code ci-assess} do not. */
+    private static final Set<JobKind> FAILS_CANDIDATE_WHEN_EXHAUSTED = Set.of(JobKind.TRIAGE, JobKind.AUTHOR, JobKind.FIX);
 
     /** The container name of a job. */
     public static String containerName(String jobId) {
@@ -252,7 +256,7 @@ public class ContainerSupervisor {
         } catch (RuntimeException e) {
             LOG.warnf("podman could not start the container of job %s: %s", job.jobId(), e.getClass().getSimpleName());
             removeContainerQuietly(spec.name());
-            markLost(job.jobId(), job.bugId(), "START_FAILED");
+            markLost(job, "START_FAILED");
             removeQuietly(job.jobId());
             return LaunchResult.START_FAILED;
         }
@@ -473,7 +477,7 @@ public class ContainerSupervisor {
         if (found.isEmpty()) {
             boolean leaseExpired = job.leaseUntil().map(until -> !until.isAfter(now)).orElse(true);
             if (job.containerId().isPresent() || leaseExpired) {
-                markLost(job.jobId(), job.bugId(), job.containerId().isPresent() ? "CONTAINER_MISSING" : "NO_CONTAINER");
+                markLost(job, job.containerId().isPresent() ? "CONTAINER_MISSING" : "NO_CONTAINER");
             }
             return;
         }
@@ -501,13 +505,22 @@ public class ContainerSupervisor {
         reap(job, state, timedOut);
     }
 
-    private void markLost(String jobId, String bugId, String reason) {
+    private void markLost(Job job, String reason) {
         store.run(Durability.FULL, writer -> {
             if (writer.transitionJob(
-                    jobId,
+                    job.jobId(),
                     JobState.RUNNING,
                     JobPatch.to(JobState.LOST).setFailureReason(reason).clearContainerId().clearLeaseUntil())) {
-                writer.appendEvent(NewEvent.of(EventTypes.JOB_LOST).bug(bugId).job(jobId).with("failure_reason", reason));
+                writer.appendEvent(NewEvent.of(EventTypes.JOB_LOST).bug(job.bugId()).job(job.jobId()).with("failure_reason", reason));
+                if (reason.equals("CONTAINER_MISSING") && job.containerId().isPresent()) {
+                    // A container that existed and vanished ended abnormally (a reboot or a start failure is not a crash).
+                    writer.appendEvent(NewEvent.of(EventTypes.CONTAINER_CRASH)
+                            .bug(job.bugId())
+                            .job(job.jobId())
+                            .with("container_id", job.containerId().get())
+                            .with("oom_killed", false)
+                            .with("failure_reason", reason));
+                }
             }
         });
     }
@@ -621,7 +634,7 @@ public class ContainerSupervisor {
                 } else if (!reapWithoutContainer(job)) {
                     boolean leaseExpired = job.leaseUntil().map(until -> !until.isAfter(now)).orElse(true);
                     if (rebooted || leaseExpired || job.containerId().isPresent()) {
-                        markLost(job.jobId(), job.bugId(), rebooted ? "REBOOT" : job.containerId().isPresent() ? "CONTAINER_MISSING" : "NO_CONTAINER");
+                        markLost(job, rebooted ? "REBOOT" : job.containerId().isPresent() ? "CONTAINER_MISSING" : "NO_CONTAINER");
                     }
                 }
                 JobState after = store.job(job.jobId()).map(Job::state).orElse(JobState.RUNNING);
@@ -945,7 +958,24 @@ public class ContainerSupervisor {
                             .with("attempt", job.attempt())
                             .with("streak", streak));
                     writer.putSyncState(SyncKeys.BOB_UNAVAILABLE_STREAK, Integer.toString(streak));
+                    // one paused event per outage pause: a further failure while it runs only extends it
+                    boolean pauseRunning = writer.syncState(SyncKeys.DISPATCH_PAUSED_UNTIL)
+                            .map(String::strip)
+                            .filter(text -> !text.isEmpty())
+                            .map(text -> {
+                                try {
+                                    return now.isBefore(Instant.parse(text));
+                                } catch (java.time.format.DateTimeParseException e) {
+                                    return true;
+                                }
+                            })
+                            .orElse(false);
                     writer.putSyncState(SyncKeys.DISPATCH_PAUSED_UNTIL, pausedUntil.toString());
+                    if (!pauseRunning) {
+                        writer.appendEvent(NewEvent.of(EventTypes.PAUSED)
+                                .with("source", "bob_outage")
+                                .with("until", pausedUntil.toString()));
+                    }
                 });
                 removeWorkspaces(job.jobId());
             }
@@ -985,9 +1015,25 @@ public class ContainerSupervisor {
                         failed = failed.with("not_before", notBefore.toString());
                     }
                     writer.appendEvent(failed);
+                    if (reason.equals(Classification.OOM_KILLED) || reason.startsWith(Classification.NON_ZERO_EXIT)) {
+                        // Abnormal container end (OOM, a signal, a crash): the alert rule of 12 reads this event.
+                        NewEvent crash = NewEvent.of(EventTypes.CONTAINER_CRASH)
+                                .bug(job.bugId())
+                                .job(job.jobId())
+                                .with("container_id", state.containerId())
+                                .with("oom_killed", state.oomKilled() || reason.equals(Classification.OOM_KILLED))
+                                .with("failure_reason", reason);
+                        if (exit.isPresent()) {
+                            crash = crash.with("exit_code", exit.getAsInt());
+                        }
+                        writer.appendEvent(crash);
+                    }
                     if (!retry && job.kind() == JobKind.CI_ASSESS) {
                         // Advisory: the candidate stays as it is and T8 proceeds (architecture 5.3, 8.3.1).
                         writer.appendEvent(ciAssessUnavailable(job, reason, trusted));
+                    }
+                    if (!retry && FAILS_CANDIDATE_WHEN_EXHAUSTED.contains(job.kind())) {
+                        failCandidate(writer, job, reason);
                     }
                 });
                 if (retry) {
@@ -996,6 +1042,29 @@ public class ContainerSupervisor {
                     intake.delete(job.jobId()); // the worktree and job directory stay for diagnosis, the intake need not
                 }
             }
+        }
+    }
+
+    /**
+     * A {@code triage}, {@code author} or {@code fix} job exhausted its attempts: the candidate becomes {@code failed}
+     * with the failure reason of the job (architecture 5.3, 4.2.1). The publication loop then mirrors the status and
+     * closes the issue. A candidate that is already terminal, or that does not exist, is left alone. A {@code review}
+     * that exhausts its attempts leaves the candidate as it is: a new head SHA gets a new review, and the operator can
+     * {@code cancel} the candidate.
+     */
+    private static void failCandidate(StateWriter writer, Job job, String reason) {
+        Optional<Candidate> candidate = writer.candidate(job.bugId());
+        if (candidate.isEmpty() || candidate.get().status().isTerminal()) {
+            return;
+        }
+        CandidateStatus from = candidate.get().status();
+        if (writer.updateCandidate(job.bugId(), Optional.of(from), CandidatePatch.status(CandidateStatus.FAILED).setFailureReason(reason))) {
+            writer.appendEvent(NewEvent.of(EventTypes.STATUS_CHANGED)
+                    .bug(job.bugId())
+                    .job(job.jobId())
+                    .with("from", from.wire())
+                    .with("to", CandidateStatus.FAILED.wire())
+                    .with("reason", reason));
         }
     }
 

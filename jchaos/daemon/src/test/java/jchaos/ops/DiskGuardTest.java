@@ -347,7 +347,7 @@ class DiskGuardTest {
         String id = finishedJob(JobKind.AUTHOR, JobState.FAILED);
         giveWorktree(id);
         CommandConsumer consumer = new CommandConsumer(
-                world.store, world.config, world.clock, world.podman, new DailyScheduler(), guard);
+                world.store, world.config, world.clock, world.podman, new DailyScheduler(), guard, null);
         String commandId = CommandFiles.write(world.home, world.clock, OperatorCommand.Name.GC, Map.of());
 
         consumer.processPending();

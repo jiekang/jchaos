@@ -1,5 +1,7 @@
 package jchaos.watch;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.scheduler.Scheduled;
 import io.quarkus.scheduler.Scheduled.ConcurrentExecution;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -14,6 +16,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import jchaos.config.JchaosConfig;
 import jchaos.config.Mode;
+import jchaos.gate.CiRerun;
 import jchaos.github.Conditional;
 import jchaos.github.GitHubAuthException;
 import jchaos.github.GitHubGateway;
@@ -24,6 +27,7 @@ import jchaos.github.Markers;
 import jchaos.github.OpContext;
 import jchaos.github.PullSnapshot;
 import jchaos.github.RateLimitedException;
+import jchaos.github.ReviewSnapshot;
 import jchaos.model.CandidateStatus;
 import jchaos.model.JobKind;
 import jchaos.model.JobState;
@@ -40,6 +44,7 @@ import jchaos.store.CandidatePrerequisite;
 import jchaos.store.CiAssessJob;
 import jchaos.store.CiRun;
 import jchaos.store.Durability;
+import jchaos.store.Event;
 import jchaos.store.EventTypes;
 import jchaos.store.InsertJobResult;
 import jchaos.store.Job;
@@ -66,6 +71,7 @@ import org.jboss.logging.Logger;
 public class LedgerWatcher {
 
     private static final Logger LOG = Logger.getLogger(LedgerWatcher.class);
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private final StateStore store;
     private final GitHubGateway gateway;
@@ -195,8 +201,9 @@ public class LedgerWatcher {
             // 1. Check control issue pause/resume via jchaos-paused label
             checkControlIssue();
 
-            // 2. Process conditional issues & system label protection
-            processIssues(now);
+            // 2. Process conditional issues & system label protection. The issue cursor (ETag and watermark) is only
+            // held here and committed with last_watch_ok at the end: a cycle that fails partway re-reads the issues.
+            IssueCursor issueCursor = processIssues(now);
 
             // 3. Process conditional pulls
             processPulls();
@@ -230,7 +237,11 @@ public class LedgerWatcher {
                 }
             }
 
-            store.run(Durability.NORMAL, writer -> writer.putSyncState(SyncKeys.LAST_WATCH_OK, nowStr));
+            store.run(Durability.NORMAL, writer -> {
+                issueCursor.etag().ifPresent(etag -> writer.putSyncState(SyncKeys.ISSUES_ETAG, etag));
+                writer.putSyncState(SyncKeys.ISSUES_WATERMARK, issueCursor.watermark().toString());
+                writer.putSyncState(SyncKeys.LAST_WATCH_OK, nowStr);
+            });
 
         } catch (GitHubAuthException e) {
             // A credential problem repeats every cycle until the token is fixed: one line, no stack trace.
@@ -293,18 +304,15 @@ public class LedgerWatcher {
         }
     }
 
-    private void processIssues(Instant now) {
+    /** Issue-sync position to persist once the whole cycle has completed. */
+    private record IssueCursor(Optional<String> etag, Instant watermark) {}
+
+    private IssueCursor processIssues(Instant now) {
         Optional<String> watermarkStr = store.syncState(SyncKeys.ISSUES_WATERMARK);
         Optional<String> issuesEtag = store.syncState(SyncKeys.ISSUES_ETAG);
         Optional<Instant> since = watermarkStr.map(Instant::parse);
 
         Conditional<List<IssueSnapshot>> issuesConditional = gateway.backportIssues(since, issuesEtag);
-
-        if (issuesConditional.etag().isPresent()) {
-            store.run(Durability.NORMAL, writer -> {
-                writer.putSyncState(SyncKeys.ISSUES_ETAG, issuesConditional.etag().get());
-            });
-        }
 
         if (issuesConditional.modified()) {
             List<IssueSnapshot> issues = issuesConditional.value().get();
@@ -313,11 +321,8 @@ public class LedgerWatcher {
             }
         }
 
-        // Advance issues_watermark in sync_state with 2-minute safety overlap
-        Instant newWatermark = now.minusSeconds(120);
-        store.run(Durability.NORMAL, writer -> {
-            writer.putSyncState(SyncKeys.ISSUES_WATERMARK, newWatermark.toString());
-        });
+        // The new watermark has a 2-minute safety overlap.
+        return new IssueCursor(issuesConditional.etag(), now.minusSeconds(120));
     }
 
     private void processSingleIssue(IssueSnapshot issue) {
@@ -392,12 +397,85 @@ public class LedgerWatcher {
             });
         }
 
+        if (prsConditional.modified()) {
+            List<PullSnapshot> pulls = prsConditional.value().orElse(List.of());
+            for (PullSnapshot pull : pulls) {
+                reconcileReviewsForPull(pull);
+            }
+        }
+
         if (config.mode() == Mode.STAGE) {
             // Stage mode skips all PR-related triggers.
             return;
         }
 
         // In production mode, process PR-related triggers (WP4.3).
+    }
+
+    private Optional<String> resolveOriginBase() {
+        if (mirror == null) {
+            return Optional.empty();
+        }
+        try {
+            return mirror.resolve(mirror.originBase());
+        } catch (Exception e) {
+            return Optional.empty();
+        }
+    }
+
+    private void reconcileReviewsForPull(PullSnapshot pull) {
+        String seenKey = "pr_seen:" + pull.number();
+        String currentSignature = pull.headSha() + ":" + pull.updatedAt();
+        Optional<String> previousSignature = store.syncState(seenKey);
+        if (previousSignature.isPresent() && previousSignature.get().equals(currentSignature)) {
+            return;
+        }
+
+        List<ReviewSnapshot> reviews = gateway.reviews(pull.number());
+        store.run(Durability.NORMAL, writer -> writer.putSyncState(seenKey, currentSignature));
+
+        if (resultProcessor == null) {
+            return;
+        }
+
+        Optional<Candidate> candidateOpt = store.candidateByPr(pull.number());
+        if (candidateOpt.isEmpty()) {
+            Optional<Markers.Marker> markerOpt = pull.marker();
+            if (markerOpt.isPresent() && markerOpt.get() instanceof Markers.BackportMarker backportMarker) {
+                candidateOpt = store.candidate(backportMarker.bugId());
+            }
+        }
+        if (candidateOpt.isEmpty()) {
+            return;
+        }
+
+        Candidate candidate = candidateOpt.get();
+        Optional<Job> latest = store.latestJob(candidate.bugId(), JobKind.REVIEW)
+                .filter(job -> job.state() == JobState.SUCCEEDED);
+        if (latest.isEmpty()) {
+            return;
+        }
+        String head = latest.flatMap(job -> {
+            try {
+                return job.resultJson().map(JobContract::parseResult);
+            } catch (RuntimeException e) {
+                return Optional.empty();
+            }
+        }).flatMap(JobResult::headSha).orElse(pull.headSha());
+
+        String jobId = latest.get().jobId();
+        boolean alreadyRecorded = store.eventsOf(candidate.bugId(), 500).stream()
+                .anyMatch(e -> EventTypes.REVIEW_POSTED.equals(e.type()) && e.jobId().filter(jobId::equals).isPresent());
+        if (alreadyRecorded) {
+            return;
+        }
+
+        String login = gateway.authenticatedLogin();
+        boolean posted = reviews.stream()
+                .anyMatch(review -> review.commitSha().equals(head) && review.authorLogin().equals(login));
+        if (posted) {
+            resultProcessor.recordReviewPosted(candidate.bugId(), jobId, pull.number(), head);
+        }
     }
 
     private void processTriageResults() {
@@ -629,7 +707,11 @@ public class LedgerWatcher {
                 String branch = candidate.branch().get();
                 Optional<String> remoteHead = gateway.remoteBranch(branch);
                 remoteHead.ifPresent(headSha -> {
-                    ciTracker.pollCi(prNumber, headSha);
+                    Optional<CiRun> existing = store.ciRun(prNumber, headSha);
+                    if (existing.isEmpty() || !"completed".equalsIgnoreCase(existing.get().status().orElse(""))) {
+                        String baseSha = resolveOriginBase().orElse(null);
+                        ciTracker.pollCi(prNumber, headSha, Optional.ofNullable(baseSha));
+                    }
                     Optional<CiRun> ciRunOpt = store.ciRun(prNumber, headSha);
 
                     // Reconcile PR labels if remote pull exists
@@ -761,6 +843,10 @@ public class LedgerWatcher {
                                     Optional.empty(),
                                     Map.of("to", CandidateStatus.CLOSED.wire(), "reason", "max_fix_attempts_reached")
                             ));
+                            writer.appendEvent(NewEvent.of(EventTypes.PR_CLOSED)
+                                    .bug(candidate.bugId())
+                                    .with("pr", prNumber)
+                                    .with("reason", "max_fix_attempts_reached"));
                         });
                         if (resultProcessor != null) {
                             resultProcessor.closeCandidateIssue(candidate.bugId(), CandidateStatus.CLOSED, "max_fix_attempts_reached");
@@ -784,7 +870,16 @@ public class LedgerWatcher {
                     jchaos.release.ReleaseBumpRecord bump = mapper.readValue(bumpJsonOpt.get(), jchaos.release.ReleaseBumpRecord.class);
                     if (bump.state() == jchaos.release.BumpState.OPENED && bump.bumpPr() != null && bump.bumpBranch() != null) {
                         Optional<String> remoteHead = gateway.remoteBranch(bump.bumpBranch());
-                        remoteHead.ifPresent(headSha -> ciTracker.pollCi(bump.bumpPr(), headSha));
+                        remoteHead.ifPresent(headSha -> {
+                            Optional<CiRun> existing = store.ciRun(bump.bumpPr(), headSha);
+                            if (existing.isEmpty() || !"completed".equalsIgnoreCase(existing.get().status().orElse(""))) {
+                                String baseSha = bump.baseSha();
+                                if (baseSha == null) {
+                                    baseSha = resolveOriginBase().orElse(null);
+                                }
+                                ciTracker.pollCi(bump.bumpPr(), headSha, Optional.ofNullable(baseSha));
+                            }
+                        });
                     }
                 } catch (Exception e) {
                     // ignore
@@ -794,6 +889,10 @@ public class LedgerWatcher {
     }
 
     private void evaluateCiTimeouts(Instant now) {
+        if (store.syncState(SyncKeys.DISPATCH_PAUSED).filter("true"::equals).isPresent()) {
+            return;
+        }
+
         List<Candidate> open = store.candidatesByStatus(Set.of(
                 CandidateStatus.PR_OPEN,
                 CandidateStatus.REVIEWING));
@@ -802,18 +901,38 @@ public class LedgerWatcher {
             if (candidate.prNumber().isPresent() && candidate.branch().isPresent()) {
                 int prNumber = candidate.prNumber().getAsInt();
                 String branch = candidate.branch().get();
+
+                if (candidate.issueNumber().isPresent()) {
+                    Optional<IssueSnapshot> issueOpt = gateway.issue(candidate.issueNumber().getAsInt());
+                    if (issueOpt.isPresent()) {
+                        IssueSnapshot issue = issueOpt.get();
+                        if (!issue.open() || issue.labels().contains(Labels.JCHAOS_PAUSED)) {
+                            continue;
+                        }
+                    }
+                }
+
+                Optional<PullSnapshot> pullOpt = gateway.pull(prNumber);
+                if (pullOpt.isPresent()) {
+                    PullSnapshot pull = pullOpt.get();
+                    if (!pull.open() || pull.merged() || pull.labels().contains(Labels.JCHAOS_PAUSED)) {
+                        continue;
+                    }
+                }
+
                 Optional<String> remoteHead = gateway.remoteBranch(branch);
                 if (remoteHead.isEmpty()) {
                     continue;
                 }
                 String headSha = remoteHead.get();
                 Optional<CiRun> ciRunOpt = store.ciRun(prNumber, headSha);
+                Instant pushTime = resolvePushTime(candidate, headSha);
 
                 jchaos.watch.triggers.T14CiUnavailableTrigger.Action action =
                         jchaos.watch.triggers.T14CiUnavailableTrigger.evaluate(
                                 prNumber,
                                 headSha,
-                                candidate.updatedAt(),
+                                pushTime,
                                 ciRunOpt,
                                 now,
                                 config.ci().startTimeout(),
@@ -822,9 +941,38 @@ public class LedgerWatcher {
                                 config.limits().maxCiRetriggers());
 
                 if (action == jchaos.watch.triggers.T14CiUnavailableTrigger.Action.RETRIGGER_CI) {
-                    if (mirror != null) {
+                    // Run the failed jobs of the head's completed CI run again: the head does not change
+                    boolean rerun;
+                    try {
+                        rerun = recordedPushOf(candidate.bugId(), branch).isEmpty()
+                                && CiRerun.rerunFailedJobs(store, gateway, config, clock,
+                                        OpContext.bug(candidate.bugId()), prNumber, headSha);
+                    } catch (Exception e) {
+                        LOG.warn("failed to re-run the failed CI jobs for " + candidate.bugId(), e);
+                        continue;
+                    }
+                    if (rerun) {
+                        int retriggers = candidate.ciRetriggers() + 1;
+                        store.run(Durability.NORMAL, writer -> {
+                            writer.updateCandidate(candidate.bugId(), Optional.empty(), CandidatePatch.create().setCiRetriggers(retriggers));
+                            writer.appendEvent(new NewEvent(
+                                    EventTypes.STATUS_CHANGED,
+                                    Optional.of(candidate.bugId()),
+                                    Optional.empty(),
+                                    Map.of("reason", "ci_timeout_retriggered", "ci_retriggers", String.valueOf(retriggers), "head_sha", headSha)
+                            ));
+                            writer.appendEvent(NewEvent.of(EventTypes.CI_RETRIGGER)
+                                    .bug(candidate.bugId())
+                                    .with("head_sha", headSha)
+                                    .with("count", retriggers)
+                                    .with("cause", "ci_unavailable")
+                                    .with("method", "rerun_failed_jobs"));
+                        });
+                    } else if (mirror != null) {
                         try {
-                            String newSha = mirror.createEmptyCommit(headSha, "Retrigger CI\n\nAssisted-by: IBM Bob");
+                            String newSha = recordedPushOf(candidate.bugId(), branch).orElseGet(() -> {
+                                return mirror.createEmptyCommit(headSha, "Retrigger CI\n\nAssisted-by: IBM Bob");
+                            });
                             OpContext ctx = OpContext.bug(candidate.bugId());
                             gateway.pushBranch(ctx, branch, newSha, true);
                             gateway.setPullLabels(ctx, prNumber, LabelMirror.pullLabelsFor(false, false, candidate.security()));
@@ -837,6 +985,16 @@ public class LedgerWatcher {
                                         Optional.empty(),
                                         Map.of("reason", "ci_timeout_retriggered", "ci_retriggers", String.valueOf(retriggers), "head_sha", newSha)
                                 ));
+                                writer.appendEvent(NewEvent.of(EventTypes.BRANCH_PUSHED)
+                                        .bug(candidate.bugId())
+                                        .with("branch", branch)
+                                        .with("pr", prNumber)
+                                        .with("head_sha", newSha));
+                                writer.appendEvent(NewEvent.of(EventTypes.CI_RETRIGGER)
+                                        .bug(candidate.bugId())
+                                        .with("head_sha", newSha)
+                                        .with("count", retriggers)
+                                        .with("cause", "ci_unavailable"));
                             });
                         } catch (Exception e) {
                             LOG.warn("failed to retrigger CI for " + candidate.bugId(), e);
@@ -855,6 +1013,10 @@ public class LedgerWatcher {
                                 Optional.empty(),
                                 Map.of("to", CandidateStatus.FAILED.wire(), "reason", "CI_UNAVAILABLE")
                         ));
+                        writer.appendEvent(NewEvent.of(EventTypes.PR_CLOSED)
+                                .bug(candidate.bugId())
+                                .with("pr", prNumber)
+                                .with("reason", "CI_UNAVAILABLE"));
                     });
                     if (resultProcessor != null) {
                         resultProcessor.closeCandidateIssue(candidate.bugId(), CandidateStatus.FAILED, "CI_UNAVAILABLE");
@@ -862,6 +1024,59 @@ public class LedgerWatcher {
                 }
             }
         }
+    }
+
+    /** When CI was last started for the head: its push, or the latest re-run of its failed jobs. */
+    private Instant resolvePushTime(Candidate candidate, String headSha) {
+        for (Event event : store.eventsOf(candidate.bugId(), 500)) {
+            if (EventTypes.BRANCH_PUSHED.equals(event.type()) || EventTypes.CI_RETRIGGER.equals(event.type())) {
+                try {
+                    JsonNode detail = JSON.readTree(event.detailJson().orElse("{}"));
+                    if (headSha.equals(detail.path("head_sha").asText())) {
+                        return event.ts();
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        for (Event event : store.eventsOf(candidate.bugId(), 500)) {
+            if (EventTypes.BRANCH_PUSHED.equals(event.type())) {
+                return event.ts();
+            }
+        }
+        return candidate.createdAt();
+    }
+
+    private Optional<String> recordedPushOf(String bugId, String branch) {
+        for (Event event : store.openIntents()) {
+            if (event.bugId().filter(bugId::equals).isPresent()) {
+                try {
+                    JsonNode detail = JSON.readTree(event.detailJson().orElse("{}"));
+                    if ("push_branch".equals(detail.path("action").asText())) {
+                        String target = detail.path("target").asText();
+                        if (target.startsWith(branch + ":") && target.length() > branch.length() + 1) {
+                            return Optional.of(target.substring(branch.length() + 1));
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        for (Event event : store.eventsOf(bugId, 50)) {
+            if (EventTypes.INTENT.equals(event.type())) {
+                try {
+                    JsonNode detail = JSON.readTree(event.detailJson().orElse("{}"));
+                    if ("push_branch".equals(detail.path("action").asText())) {
+                        String target = detail.path("target").asText();
+                        if (target.startsWith(branch + ":") && target.length() > branch.length() + 1) {
+                            return Optional.of(target.substring(branch.length() + 1));
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return Optional.empty();
     }
 
     private void cancelActiveJobs(StateWriter writer, String bugId, String reason) {

@@ -15,10 +15,12 @@ import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import jchaos.config.JchaosConfig;
+import jchaos.config.Mode;
 import jchaos.git.MirrorManager;
 import jchaos.git.UpstreamCommit;
 import jchaos.model.JobKind;
 import jchaos.model.Ulid;
+import jchaos.pr.Janitor;
 import jchaos.store.Durability;
 import jchaos.store.EventTypes;
 import jchaos.store.InsertJobResult;
@@ -51,6 +53,9 @@ public class DailyScheduler {
 
     @Inject
     Clock clock;
+
+    @Inject
+    Janitor janitor;
 
     /**
      * Daily scan run scheduled according to {@code jchaos.scan.cron} expression.
@@ -97,9 +102,21 @@ public class DailyScheduler {
     }
 
     /**
-     * Performs the scan immediately (on-demand scan).
+     * Performs the scan immediately (on-demand scan). In production mode the stale-PR janitor runs after a scan
+     * that completed (architecture 8.4).
      */
     public synchronized void scanNow() {
+        if (scan() && janitor != null && config.mode() == Mode.PRODUCTION) {
+            try {
+                janitor.runJanitorPass();
+            } catch (Exception e) {
+                LOG.warn("Janitor pass after the daily scan failed", e);
+            }
+        }
+    }
+
+    /** @return whether the scan completed, including the case that upstream had no new commits */
+    private boolean scan() {
         LOG.info("Starting upstream JDK scan...");
 
         // 1. Fetch upstream-jdk (outside write transaction to hold mirror lock only, not state database writer)
@@ -108,7 +125,7 @@ public class DailyScheduler {
         } catch (Exception e) {
             LOG.error("Failed to fetch upstream JDK mirror", e);
             recordScanFailure();
-            return;
+            return false;
         }
 
         // 2. Resolve new tip
@@ -116,7 +133,7 @@ public class DailyScheduler {
         if (newTipOpt.isEmpty()) {
             LOG.error("Could not resolve upstream master tip: refs/remotes/upstream-jdk/master");
             recordScanFailure();
-            return;
+            return false;
         }
         String newTip = newTipOpt.get();
 
@@ -149,7 +166,7 @@ public class DailyScheduler {
                     writer.putSyncState(SyncKeys.LAST_SCAN_OK, nowStr);
                     writer.removeSyncState(SyncKeys.SCAN_FAILED_SINCE);
                 });
-                return;
+                return true;
             }
 
             boolean isAncestor = mirrorManager.isAncestor(storedTip, newTip);
@@ -283,6 +300,7 @@ public class DailyScheduler {
 
             return null;
         });
+        return true;
     }
 
     private void recordScanFailure() {

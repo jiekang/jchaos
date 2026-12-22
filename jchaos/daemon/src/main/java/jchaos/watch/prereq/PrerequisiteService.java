@@ -75,6 +75,11 @@ public class PrerequisiteService {
             // Verify commit
             Optional<String> verifiedCommit = verifyCommit(digits, req.commit());
             if (verifiedCommit.isEmpty()) {
+                writer.appendEvent(new NewEvent(
+                        EventTypes.PREREQUISITE_UNRESOLVED,
+                        Optional.of(dependentBugId),
+                        Optional.empty(),
+                        Map.of("prerequisite_bug_id", prereqBugId, "commit", req.commit().orElse(""))));
                 return PrerequisiteResolution.unresolved(prereqBugId);
             }
             String commitSha = verifiedCommit.get();

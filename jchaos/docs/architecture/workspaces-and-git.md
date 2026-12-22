@@ -2,7 +2,7 @@
 
 # 9. Workspaces and Git Handling
 
-One persistent **bare mirror** on the host holds the `origin` (`jiekang/jchaos`) and upstream remotes. Each task gets a **`git worktree`**
+One persistent **bare mirror** on the host holds the `origin` (`jiekang/jchaos`) and upstream remotes. Each task gets a **reference clone workspace** (`worktrees/<job_id>/`, using `objects/info/alternates` to the mirror, [section 9.2](#92-implementation-decisions-and-deviations-wp21))
 bind-mounted into its container, with a **shared ccache volume**. Work is based on the base branch of `origin` (`repo.base-branch`, default **`master`**), which holds
 the JDK 11 tree. The `jchaos` branch holds only the jchaos system ([section 2.1](../architecture.md#21-branch-model)) and is never used as a
 worktree base.
@@ -16,7 +16,7 @@ $JCHAOS_HOME/
 ├── PAUSE                    # optional, pauses dispatching (operator kill switch)
 ├── commands/                # JSON command files written by jchaosctl, consumed by the daemon
 ├── mirror.git/              # persistent bare repo: origin (jiekang/jchaos), upstream-jdk (openjdk/jdk)
-├── worktrees/<job_id>/      # per-job git worktree, bind-mounted into the container (UNTRUSTED, see the trust boundary below)
+├── worktrees/<job_id>/      # per-job reference clone workspace, bind-mounted into the container (UNTRUSTED, see the trust boundary below)
 ├── intake/<job_id>.git/     # daemon-owned bare repository that receives the agent's commits (author and fix jobs)
 ├── jobs/<job_id>/           # job.json, result.json, result.bundle, agent.log, bob.jsonl, build.log, jtreg.log, release.log (UNTRUSTED output)
 ├── ci-evidence/<pr>-<sha>-<run_id>/  # daemon-private ci-failure.log for the CI waiver check (0700, file 0600, never mounted)
@@ -53,10 +53,7 @@ $JCHAOS_HOME/
 * **Git identity.** Every commit made by an agent or by the daemon uses `jchaos <jchaos@users.noreply.github.com>`.
   The agent gets it through `git -c user.name=... -c user.email=...` on its commands when git has no identity, and the
   daemon sets it through `GIT_AUTHOR_*` and `GIT_COMMITTER_*` environment variables for its own commits and tags.
-* Only the daemon pushes to GitHub. Because git worktrees share one object store, a container's `.git` file points into
-  `mirror.git`. The mirror is mounted read-only apart from the worktree's own admin directory, which therefore belongs
-  to the agent (see below). Reference clones, whose `.git` directory lies entirely inside the job's own directory and
-  whose objects come from the read-only mirror through alternates, are the fallback if this mount layout does not work.
+* Only the daemon pushes to GitHub. Workspaces use reference clones whose `.git` directory lies inside the job's own directory (`worktrees/<job_id>/.git`) and whose objects come from the read-only mirror through `objects/info/alternates` ([section 9.2](#92-implementation-decisions-and-deviations-wp21)).
   A reference clone needs a mirror that is never pruned while a workspace can still use it: the daemon runs no automatic `gc`
   (`gc.auto=0` on every command) and prunes only as the last step of the disk guard (below).
 * The `jchaos` branch is fetched into the mirror like any other `origin` head, but no worktree is created from it. The

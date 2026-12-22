@@ -29,14 +29,15 @@ stateDiagram-v2
     MERGING --> MERGED
     REVIEWING --> CLOSED: REJECT, fix ceiling, or stale
     REVIEWING --> FAILED: CI unavailable and no retrigger left (T14)
-    FIXING --> CLOSED: fix ceiling reached or CANNOT_BACKPORT
+    FIXING --> CLOSED: fix ceiling reached, REJECT, or stale
+    FIXING --> FAILED: CANNOT_BACKPORT without prerequisites
     MERGED --> [*]
     EXCLUDED --> [*]
     FAILED --> [*]
     CLOSED --> [*]
 ```
 
-All of `MERGED`, `EXCLUDED`, `FAILED`, and `CLOSED` are terminal. Nothing reopens them.
+All of `MERGED`, `EXCLUDED`, `FAILED`, and `CLOSED` are terminal. Nothing reopens them. Note that `MERGING` is a logical / transient state in the PR state machine; the merge train transitions candidates directly from `REVIEWING` to `MERGED` upon successful squash merge.
 
 ## 8.2 Opening a PR
 
@@ -124,19 +125,27 @@ waiver ([section 8.3.1](#831-ci-assessment-and-the-ci-waiver)). In every other c
 granted, T8 starts a `fix` job with `ci-failure.log`, and
 the fix agent first judges whether the failure is related to the PR. If it is, the agent fixes it as for any
 feedback. If it is **unrelated** (a flaky test, an environment or runner problem), the agent returns the outcome
-`CI_UNRELATED` with its evidence in `summary`, and the daemon pushes an **empty commit** (message `Retrigger CI`, the
-daemon identity, parent equal to the PR head) to the PR branch, which starts a new run. The empty commit is a daemon
-sync commit, so G1 carries over to it and no re-review is needed. At most `limits.max-ci-retriggers` (default **2**)
-retriggers per PR are made (`candidates.ci_retriggers`, shared with T14). A further `CI_UNRELATED` is treated like a related failure, so the `fix` job must change
-code, or the ceiling of `limits.max-fix-attempts` closes the PR. Every `fix` job, including one that ends in
-`CI_UNRELATED`, counts toward that ceiling.
+`CI_UNRELATED` with its evidence in `summary`, and the daemon **runs the failed jobs of the CI run again**
+(`POST /actions/runs/{run_id}/rerun-failed-jobs`, which needs the Actions write permission of the token, [section 11](security-model.md#11-security-model)).
+Only the failed jobs, and the jobs that depend on them, run again, not the whole run. The run keeps its id and the PR
+head does not change, so G1 and the PR labels stay as they are and no re-review is needed. The daemon sets the recorded
+run to `queued` (dropping its conclusion, failed jobs and waiver) and polls it again. Only if GitHub has no completed
+run to re-run for the head (the run never started, is still in progress, is too old, or the token cannot write Actions)
+does the daemon push an **empty commit** instead (message `Retrigger CI`, the daemon identity, parent equal to the PR
+head), which starts a new run of every job. The empty commit is a daemon sync commit, so G1 carries over to it and no
+re-review is needed. At most `limits.max-ci-retriggers` (default **2**)
+retriggers per PR are made, whichever way (`candidates.ci_retriggers`, shared with T14). Once the retrigger limit is reached, `ci_retriggers_left` is 0, so any further `CI_UNRELATED` fix result is rejected as an invalid result (or closes the PR if the limit is reached), requiring the `fix` job to change code, or the ceiling of `limits.max-fix-attempts` closes the PR. Every `fix` job, including one that ends in
+`CI_UNRELATED`, counts toward that ceiling. A re-run keeps the run id, so it is not assessed again by `ci-assess` (the
+fingerprint `pr_number:head_sha:run_id` is the same), and a new failure of it goes to T8.
 
 **CI unavailable (T14).** A run that never starts within `ci.start-timeout` of the push (no run for the head SHA is
 listed), concludes `cancelled` or `timed_out`, or does not complete within `ci.timeout` is an
 infrastructure fault, not a PR fault. T8 never fires for such a run, and a run cancelled by the superseding push of a
-newer head belongs to the older head, which is not read. There is nothing for an agent to fix, so no `fix` job runs. The daemon pushes the same
-empty `Retrigger CI` commit as above (a sync commit, so G1 carries over), counted against `limits.max-ci-retriggers`
-together with the `CI_UNRELATED` retriggers. When none is left, the daemon closes the PR with a comment and the
+newer head belongs to the older head, which is not read. There is nothing for an agent to fix, so no `fix` job runs. For a
+run that concluded `cancelled` or `timed_out`, the daemon runs the failed jobs again as above. For a run that never
+started, or is still in progress after `ci.timeout` (GitHub only re-runs a completed run), it pushes the same
+empty `Retrigger CI` commit (a sync commit, so G1 carries over). Either is counted against `limits.max-ci-retriggers`
+together with the `CI_UNRELATED` retriggers, and the `ci.timeout` is counted again from the re-run. When none is left, the daemon closes the PR with a comment and the
 candidate becomes `failed` with `failure_reason = "CI_UNAVAILABLE"`.
 
 ### 8.3.1 CI assessment and the CI waiver
@@ -213,7 +222,7 @@ does **not** become `failed`, and T8 proceeds.
 
 * It applies to **one head SHA and one CI run**. Any new head (a `fix` commit, an `update-branch` commit, or a
   retrigger commit) starts a new CI run with no waiver, and the label is removed on any push. A waiver never carries
-  over to a sync commit, unlike G1.
+  over to a sync commit, unlike G1. A re-run of the failed jobs of a run drops the waiver of that run too.
 * It covers test jobs only. A failed build job, a cancelled or timed-out run, and a run that never started are
   never waived.
 * It does **not** change the release: the CI run of a release branch must be fully green, with no waiver and no
@@ -242,7 +251,9 @@ does not carry over to the `update-branch` commit, so a PR whose branch has to b
 replaced by a daemon check that the diff touches only `make/autoconf/version-numbers` and equals the expected two-line
 change. No `review` job runs for it, and it does not count toward `limits.max-open-prs`. It has the **top priority on the
 train**, ahead of `cpu-security` PRs: it needs no review, so as soon as it is open it is the next PR to be brought up to
-date once the PR currently being merged has landed.
+date once the PR currently being merged has landed. While it is open and not yet mergeable (for example waiting for its
+CI run), it **holds the train**: no other PR is brought up to date or merged until it has merged or been closed, so
+backport PRs cannot starve it or move `master` under its CI run.
 
 ## 8.4 Terminal outcomes
 
@@ -255,3 +266,20 @@ action (review, fix, merge) or closes them with a reason comment.
 `failed`), the daemon closes its issue after setting the final `status:*` label: as completed for `merged`,
 and as not planned for the others. Open issues are therefore only in-flight work (including `staged` candidates in
 stage mode).
+
+**Branch retention.** The daemon deletes a `backport/*` branch in two cases only: after the PR is **merged**
+(`finishMerged`, which the recovery pass repeats), and when a `CANNOT_BACKPORT` result with prerequisites makes the
+candidate `blocked`, because the next `author` job must start on a fresh branch ([section 5.3.1](jobs-and-scheduling.md#531-prerequisite-sequencing-and-cascading-failures)).
+The branch of a PR that the daemon or the janitor **closes** without merging (stale PR, closed outside the daemon, fix
+ceiling or CI timeout reached, merge-drift conflict) or of a candidate that ends `failed` is **kept**. This is a
+decision, not an omission: the branch holds the agent's commits and is the only record of what was attempted, so it
+stays available for diagnosis and, with the workspace left behind for a failed job ([section 7.5](agent-containers.md#75-container-failure-modes-and-crash-recovery-policies)),
+for a post-mortem. Branch names carry the bug id, so a kept branch never collides with another candidate, and the
+daemon never force-pushes over one ([section 8.2](#82-opening-a-pr)). The cost is a few stale refs, which the operator
+removes by hand (`git push origin --delete backport/<bug>-<slug>`) when the diagnosis is done.
+
+**Exhausted jobs.** A `triage`, `author`, or `fix` job that exhausts `limits.max-attempts` makes its candidate `failed`
+(with the job's failure reason in `candidates.failure_reason`) and closes its issue as not planned, as above. A `review` job that exhausts its attempts does **not**
+fail the candidate: it stays `reviewing`, the same head SHA is not reviewed again, a new head SHA gets a new `review`,
+and the operator can end the candidate with `jchaosctl cancel`
+([section 5.3](jobs-and-scheduling.md#53-dispatch-rules)).

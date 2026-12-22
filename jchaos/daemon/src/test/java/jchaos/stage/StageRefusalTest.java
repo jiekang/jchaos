@@ -27,7 +27,6 @@ import java.util.function.Consumer;
 import jchaos.config.EnvSecrets;
 import jchaos.config.JchaosConfig;
 import jchaos.config.Mode;
-import jchaos.dispatch.DefaultLaunchPlanner;
 import jchaos.dispatch.DispatchRules;
 import jchaos.dispatch.Dispatcher;
 import jchaos.dispatch.LaunchPlanner;
@@ -336,7 +335,8 @@ class StageRefusalTest {
                         @Override
                         public synchronized void scanNow() {}
                     },
-                    new DiskGuard(store, null));
+                    new DiskGuard(store, null),
+                    null);
             dispatcher = new Dispatcher(store, config, clock, supervisor, consumer, planner.apply(config));
         }
 
@@ -397,15 +397,6 @@ class StageRefusalTest {
             assertThat(store.jobsByState(EnumSet.of(JobState.QUEUED))).hasSize(48);
             assertThat(store.jobsByState(EnumSet.of(JobState.RUNNING, JobState.SUCCEEDED, JobState.FAILED))).isEmpty();
         }
-
-        @Test
-        void theDefaultPlannerKeepsAnAuthorJobQueuedInStageModeToo() throws Exception {
-            build(Mode.STAGE, DefaultLaunchPlanner::new);
-            String author = job(store, candidate(store, CandidateStatus.QUEUED, false), JobKind.AUTHOR);
-
-            assertThat(dispatcher.dispatch()).isEmpty();
-            assertThat(state(author)).isEqualTo(JobState.QUEUED);
-        }
     }
 
     // ---- layer 3
@@ -460,6 +451,7 @@ class StageRefusalTest {
             calls.put(GatewayOperation.POST_REVIEW, g -> g.postReview(ctx, 10, SHA, ReviewEvent.COMMENT, "verdict"));
             calls.put(GatewayOperation.MERGE_PULL, g -> g.mergePull(ctx, 10, SHA, "title", "message"));
             calls.put(GatewayOperation.UPDATE_BRANCH, g -> g.updateBranch(ctx, 10, SHA));
+            calls.put(GatewayOperation.RERUN_FAILED_JOBS, g -> g.rerunFailedJobs(ctx, 12345L));
             return calls;
         }
 
@@ -472,7 +464,7 @@ class StageRefusalTest {
                 }
             }
 
-            assertThat(codeWrites().keySet()).isEqualTo(code).hasSize(10);
+            assertThat(codeWrites().keySet()).isEqualTo(code).hasSize(11);
         }
 
         @Test

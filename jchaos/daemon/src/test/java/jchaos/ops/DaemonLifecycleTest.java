@@ -109,6 +109,22 @@ class DaemonLifecycleTest {
         assertThat(InstanceLock.isHeld(home.resolve(InstanceLock.FILE_NAME))).isFalse();
     }
 
+    @Test
+    void aSkippedCheckDoesNotRefuseTheStart() {
+        startupChecks = List.of(
+                check("git version", DoctorCheck.Result.pass("git 2.56.1")),
+                check("token scopes", DoctorCheck.Result.skipped("cannot reach GitHub")),
+                check("clock skew", DoctorCheck.Result.skipped("GitHub rate limited")));
+        DaemonLifecycle lifecycle = lifecycle(KEYS);
+
+        lifecycle.start();
+        try {
+            assertThat(InstanceLock.isHeld(home.resolve(InstanceLock.FILE_NAME))).isTrue();
+        } finally {
+            lifecycle.stop();
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"podman", "image", "egress proxy"})
     void startRefusesWhenAPodmanImageOrEgressCheckFailsAndTakesNothing(String failing) {
@@ -165,6 +181,31 @@ class DaemonLifecycleTest {
         assertThat(store.syncState(SyncKeys.BOOT_ID)).contains("boot-1");
         assertThat(store.countEvents(EventTypes.REBOOT_DETECTED, Instant.EPOCH)).isZero();
         daemon.stop();
+    }
+
+    @Test
+    void startRecordsTheModeAndWritesModeChangedOnlyWhenItDiffersFromTheStoredMode() {
+        DaemonLifecycle first = lifecycle(KEYS);
+        first.start();
+        first.stop();
+        assertThat(store.syncState(SyncKeys.MODE)).contains("stage");
+        assertThat(store.eventsByType(EventTypes.MODE_CHANGED, 0, 10)).isEmpty();
+
+        DaemonLifecycle same = lifecycle(KEYS);
+        same.start();
+        same.stop();
+        assertThat(store.eventsByType(EventTypes.MODE_CHANGED, 0, 10)).isEmpty();
+
+        config = TestConfig.of(home, Map.of("jchaos.mode", "production"));
+        DaemonLifecycle changed = lifecycle(KEYS);
+        changed.start();
+        changed.stop();
+
+        assertThat(store.syncState(SyncKeys.MODE)).contains("production");
+        assertThat(store.eventsByType(EventTypes.MODE_CHANGED, 0, 10))
+                .singleElement()
+                .satisfies(e -> assertThat(e.detailJson().orElseThrow())
+                        .contains("\"from\":\"stage\"", "\"to\":\"production\""));
     }
 
     private jchaos.publish.PublicationLoop publicationLoop(jchaos.github.GitHubGateway gateway) {

@@ -11,7 +11,7 @@
 # The operator's inputs (see jchaos/docker/SHA256SUMS and architecture 7.2.3):
 #   jchaos/docker/boot-jdk.tar.gz, jchaos/docker/jtreg.zip, jchaos/docker/ccache.tar.xz  with their checksums in SHA256SUMS
 #   jchaos/bobshell/                                       the Bob Shell install (bin/bob, or <name>/bin/bob)
-#   registry.access.redhat.com is used by default (no login required); to use registry.redhat.io pass BASE_IMAGE
+#   registry.fedoraproject.org/fedora-minimal is used by default (no login required); to override pass BASE_IMAGE
 # Environment: BASE_IMAGE overrides the pinned base image of Dockerfile.agent (for a trial or after a digest refresh).
 #
 # Bob runs here only for `bob --version`, with a throwaway HOME and no key. It needs Node 22.15 or later on this host;

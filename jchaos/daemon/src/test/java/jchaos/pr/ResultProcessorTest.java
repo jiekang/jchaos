@@ -95,7 +95,7 @@ class ResultProcessorTest {
         String bugId = "JDK-8000001";
         Candidate cand = new Candidate(
                 bugId,
-                "Fix foo issue",
+                "Fix foo issue @alice #12",
                 SHA_BASE,
                 false,
                 Optional.of(TriageVerdict.ACCEPT),
@@ -145,6 +145,29 @@ class ResultProcessorTest {
 
         assertThat(gateway.pushedBranches).contains(updated.branch().get());
         assertThat(store.activeJob(bugId, JobKind.REVIEW)).isPresent();
+        // the PR title is built by Templates.backportPrTitle: mentions and issue references are neutralised (P4-11)
+        assertThat(gateway.pulls().get(updated.prNumber().getAsInt()).title())
+                .isEqualTo("Backport JDK-8000001: Fix foo issue @\u200Balice #\u200B12");
+
+        java.util.List<jchaos.store.Event> opened = store.eventsByType(jchaos.store.EventTypes.PR_OPENED, 0, 10);
+        assertThat(opened).hasSize(1);
+        assertThat(opened.get(0).bugId()).contains(bugId);
+        assertThat(opened.get(0).jobId()).contains(jobId);
+        assertThat(opened.get(0).detailJson().orElseThrow())
+                .contains("\"pr\":" + updated.prNumber().getAsInt())
+                .contains("\"branch\":\"" + updated.branch().get() + "\"")
+                .contains("\"head_sha\":\"1111111111111111111111111111111111111111\"");
+
+        assertThat(store.eventsByType(jchaos.store.EventTypes.BRANCH_PUSHED, 0, 10))
+                .singleElement()
+                .satisfies(e -> {
+                    assertThat(e.bugId()).contains(bugId);
+                    assertThat(e.jobId()).contains(jobId);
+                    assertThat(e.detailJson().orElseThrow())
+                            .contains("\"pr\":" + updated.prNumber().getAsInt())
+                            .contains("\"branch\":\"" + updated.branch().get() + "\"")
+                            .contains("\"head_sha\":\"1111111111111111111111111111111111111111\"");
+                });
     }
 
     @Test
@@ -204,6 +227,12 @@ class ResultProcessorTest {
         Optional<Job> fixJob = store.activeJob(bugId, JobKind.FIX);
         assertThat(fixJob).isPresent();
         assertThat(fixJob.get().attempt()).isEqualTo(1);
+
+        java.util.List<jchaos.store.Event> queued = store.eventsByType(jchaos.store.EventTypes.JOB_QUEUED, 0, 10);
+        assertThat(queued).hasSize(1);
+        assertThat(queued.get(0).bugId()).contains(bugId);
+        assertThat(queued.get(0).jobId()).contains(fixJob.get().jobId());
+        assertThat(queued.get(0).detailJson().orElseThrow()).contains("\"kind\":\"fix\"");
     }
 
     @Test
@@ -256,6 +285,13 @@ class ResultProcessorTest {
 
         var events = store.eventsByType(jchaos.store.EventTypes.JOB_CANCELLED, 0, 10);
         assertThat(events).anyMatch(e -> e.jobId().filter(extraJobId::equals).isPresent());
+
+        var closed = store.eventsByType(jchaos.store.EventTypes.PR_CLOSED, 0, 10);
+        assertThat(closed).hasSize(1);
+        assertThat(closed.get(0).bugId()).contains(bugId);
+        assertThat(closed.get(0).detailJson().orElseThrow())
+                .contains("\"pr\":102")
+                .contains("Review rejected");
     }
 
     @Test
@@ -279,5 +315,197 @@ class ResultProcessorTest {
         Job cancelledJob = store.job("job-merged-queued").orElseThrow();
         assertThat(cancelledJob.state()).isEqualTo(JobState.CANCELLED);
         assertThat(cancelledJob.failureReason()).contains("merged");
+    }
+
+    @Test
+    void fixCannotBackportWithPrerequisitesClearsBranchAndPrSoAuthorIsRetriggered() {
+        String bugId = "JDK-8000004";
+        String prereqId = "JDK-8000005";
+        String branch = "backport/JDK-8000004-needs-prereq";
+        store.run(Durability.NORMAL, w -> {
+            w.insertCandidate(new NewCandidate(bugId, "Needs prereq", SHA_BASE));
+            w.updateCandidate(bugId, Optional.empty(), jchaos.store.CandidatePatch.status(CandidateStatus.FIXING)
+                    .setPrNumber(104)
+                    .setBranch(branch)
+                    .setIssueNumber(14));
+        });
+
+        // The fix job reports that the backport needs a prerequisite that is not merged yet
+        PrerequisiteService blockedOnPrereq = new PrerequisiteService(mirror, config) {
+            @Override
+            public jchaos.watch.prereq.PrerequisiteResolution resolvePrerequisites(
+                    jchaos.store.StateWriter writer,
+                    String dependentBugId,
+                    java.util.List<jchaos.result.JobResult.Prerequisite> reported,
+                    boolean dependentSecurity) {
+                writer.insertCandidate(new NewCandidate(prereqId, "Prereq", SHA_BASE));
+                writer.updateCandidate(prereqId, Optional.empty(), jchaos.store.CandidatePatch.status(CandidateStatus.MERGING));
+                var edge = new jchaos.store.CandidatePrerequisite(dependentBugId, prereqId, SHA_BASE);
+                writer.addPrerequisite(edge);
+                return jchaos.watch.prereq.PrerequisiteResolution.blocked(java.util.List.of(edge));
+            }
+        };
+        ResultProcessor blockingProcessor = new ResultProcessor(
+                store, gateway, mirror,
+                new IntakeRepository(new jchaos.git.DefaultProcessRunner(clock), home, new jchaos.git.MirrorLock()),
+                blockedOnPrereq, config, clock);
+
+        String jobId = "job-fix-1";
+        String json = """
+                {
+                  "schema": "jchaos.result.v1",
+                  "kind": "fix",
+                  "bug_id": "JDK-8000004",
+                  "outcome": "CANNOT_BACKPORT",
+                  "summary": "Needs JDK-8000005",
+                  "prerequisites": [{"bug_id": "JDK-8000005", "commit": "0123456789abcdef0123456789abcdef01234567"}]
+                }
+                """;
+        store.run(Durability.NORMAL, w -> {
+            w.insertJob(new NewJob(jobId, bugId, JobKind.FIX, "fp", 1));
+            w.transitionJob(jobId, JobState.QUEUED, JobPatch.to(JobState.RUNNING));
+            w.transitionJob(jobId, JobState.RUNNING, JobPatch.to(JobState.SUCCEEDED).setResultJson(json));
+        });
+
+        blockingProcessor.processCandidate(store.candidate(bugId).orElseThrow());
+
+        Candidate blocked = store.candidate(bugId).orElseThrow();
+        assertThat(blocked.status()).isEqualTo(CandidateStatus.BLOCKED);
+        assertThat(blocked.branch()).isEmpty();
+        assertThat(blocked.prNumber()).isEmpty();
+        assertThat(gateway.deletedBranches).containsExactly(branch);
+
+        // The prerequisite merges: the dependent is promoted and T2 creates a fresh author job
+        blockingProcessor.recordMerged(store.candidate(prereqId).orElseThrow(), "merge-commit-sha-456");
+
+        store.run(Durability.NORMAL, w -> {
+            Candidate promoted = w.candidate(bugId).orElseThrow();
+            assertThat(promoted.status()).isEqualTo(CandidateStatus.QUEUED);
+            Optional<NewJob> author = jchaos.watch.triggers.T2AuthorTrigger.evaluate(
+                    "job-author-2", promoted, w.prerequisitesOf(bugId), w::candidate, 1);
+            assertThat(author).isPresent();
+        });
+    }
+
+    @Test
+    void fixCiUnrelatedPushesRetriggerCommitAndEmitsCiRetrigger() {
+        String bugId = "JDK-8000006";
+        String branch = "backport/JDK-8000006-flaky";
+        String retriggerSha = "2222222222222222222222222222222222222222";
+        store.run(Durability.NORMAL, w -> {
+            w.insertCandidate(new NewCandidate(bugId, "Flaky CI", SHA_BASE));
+            w.updateCandidate(bugId, Optional.empty(), jchaos.store.CandidatePatch.status(CandidateStatus.FIXING)
+                    .setPrNumber(106)
+                    .setBranch(branch)
+                    .setIssueNumber(16));
+        });
+        gateway.remoteBranchesMap.put(branch, "1111111111111111111111111111111111111111");
+
+        MirrorManager retriggerMirror = new GitMirrorManager(
+                home,
+                "master",
+                new GitMirrorManager.Remote("https://github.com/jiekang/jchaos.git", jchaos.git.GitCommand.Protocol.HTTPS),
+                new GitMirrorManager.Remote("https://github.com/openjdk/jdk.git", jchaos.git.GitCommand.Protocol.HTTPS),
+                Optional::empty,
+                new jchaos.git.DefaultProcessRunner(clock),
+                new jchaos.git.MirrorLock(),
+                clock) {
+            @Override
+            public String createEmptyCommit(String parentSha, String message) {
+                return retriggerSha;
+            }
+        };
+        ResultProcessor retriggerProcessor = new ResultProcessor(
+                store, gateway, retriggerMirror,
+                new IntakeRepository(new jchaos.git.DefaultProcessRunner(clock), home, new jchaos.git.MirrorLock()),
+                new PrerequisiteService(retriggerMirror, config), config, clock);
+
+        String jobId = "job-fix-ci-1";
+        String json = """
+                {
+                  "schema": "jchaos.result.v1",
+                  "kind": "fix",
+                  "bug_id": "JDK-8000006",
+                  "outcome": "CI_UNRELATED",
+                  "summary": "Unrelated CI failure"
+                }
+                """;
+        store.run(Durability.NORMAL, w -> {
+            w.insertJob(new NewJob(jobId, bugId, JobKind.FIX, "fp", 1));
+            w.transitionJob(jobId, JobState.QUEUED, JobPatch.to(JobState.RUNNING));
+            w.transitionJob(jobId, JobState.RUNNING, JobPatch.to(JobState.SUCCEEDED).setResultJson(json));
+        });
+
+        retriggerProcessor.processCandidate(store.candidate(bugId).orElseThrow());
+
+        assertThat(store.candidate(bugId).orElseThrow().ciRetriggers()).isEqualTo(1);
+        java.util.List<jchaos.store.Event> retriggers = store.eventsByType(jchaos.store.EventTypes.CI_RETRIGGER, 0, 10);
+        assertThat(retriggers).hasSize(1);
+        assertThat(retriggers.get(0).bugId()).contains(bugId);
+        assertThat(retriggers.get(0).jobId()).contains(jobId);
+        assertThat(retriggers.get(0).detailJson().orElseThrow())
+                .contains("\"head_sha\":\"" + retriggerSha + "\"")
+                .contains("\"count\":1")
+                .contains("\"cause\":\"ci_unrelated\"");
+        assertThat(store.eventsByType(jchaos.store.EventTypes.BRANCH_PUSHED, 0, 10))
+                .singleElement()
+                .satisfies(e -> assertThat(e.detailJson().orElseThrow()).contains("\"head_sha\":\"" + retriggerSha + "\""));
+    }
+
+    @Test
+    void fixCiUnrelatedRerunsTheFailedJobsOfACompletedRunWithoutPushingACommit() {
+        String bugId = "JDK-8000007";
+        String branch = "backport/JDK-8000007-flaky";
+        String head = "1111111111111111111111111111111111111111";
+        long runId = 4242L;
+        store.run(Durability.NORMAL, w -> {
+            w.insertCandidate(new NewCandidate(bugId, "Flaky CI", SHA_BASE));
+            w.updateCandidate(bugId, Optional.empty(), jchaos.store.CandidatePatch.status(CandidateStatus.FIXING)
+                    .setPrNumber(107)
+                    .setBranch(branch)
+                    .setIssueNumber(17));
+            w.upsertCiRun(new jchaos.store.CiRun(
+                    107,
+                    head,
+                    java.util.OptionalLong.of(runId),
+                    Optional.of(SHA_BASE),
+                    Optional.of("completed"),
+                    Optional.of("failure"),
+                    Optional.of("[{\"id\":1,\"name\":\"test-linux-x64-tier1\"}]"),
+                    T0));
+        });
+        gateway.remoteBranchesMap.put(branch, head);
+
+        String jobId = "job-fix-ci-2";
+        String json = """
+                {
+                  "schema": "jchaos.result.v1",
+                  "kind": "fix",
+                  "bug_id": "JDK-8000007",
+                  "outcome": "CI_UNRELATED",
+                  "summary": "Unrelated CI failure"
+                }
+                """;
+        store.run(Durability.NORMAL, w -> {
+            w.insertJob(new NewJob(jobId, bugId, JobKind.FIX, "fp", 1));
+            w.transitionJob(jobId, JobState.QUEUED, JobPatch.to(JobState.RUNNING));
+            w.transitionJob(jobId, JobState.RUNNING, JobPatch.to(JobState.SUCCEEDED).setResultJson(json));
+        });
+
+        processor.processCandidate(store.candidate(bugId).orElseThrow());
+
+        assertThat(gateway.rerunRuns).containsExactly(runId);
+        assertThat(gateway.remoteBranchesMap).containsEntry(branch, head);
+        assertThat(store.eventsByType(jchaos.store.EventTypes.BRANCH_PUSHED, 0, 10)).isEmpty();
+        Candidate after = store.candidate(bugId).orElseThrow();
+        assertThat(after.ciRetriggers()).isEqualTo(1);
+        assertThat(after.status()).isEqualTo(CandidateStatus.PR_OPEN);
+        assertThat(store.ciRun(107, head).orElseThrow().status()).contains("queued");
+        assertThat(store.eventsByType(jchaos.store.EventTypes.CI_RETRIGGER, 0, 10))
+                .singleElement()
+                .satisfies(e -> assertThat(e.detailJson().orElseThrow())
+                        .contains("\"method\":\"rerun_failed_jobs\"")
+                        .contains("\"count\":1")
+                        .contains("\"cause\":\"ci_unrelated\""));
     }
 }

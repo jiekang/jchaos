@@ -113,6 +113,13 @@ class PrerequisiteServiceTest {
 
         assertThat(resolution.status()).isEqualTo(PrerequisiteResolution.Status.UNRESOLVED);
         assertThat(resolution.failureReason()).contains("PREREQUISITE_UNRESOLVED (JDK-8000002)");
+        assertThat(store.eventsByType(EventTypes.PREREQUISITE_UNRESOLVED, 0, 10))
+                .singleElement()
+                .satisfies(e -> {
+                    assertThat(e.bugId()).contains("JDK-8000001");
+                    assertThat(e.detailJson().orElseThrow())
+                            .contains("\"prerequisite_bug_id\":\"JDK-8000002\"", "\"commit\":\"" + SHA2 + "\"");
+                });
     }
 
     @Test

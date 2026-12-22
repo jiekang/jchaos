@@ -177,6 +177,12 @@ class ReleaseOrchestratorTest {
         assertThat(bump.bumpBranch()).isEqualTo("release-prep/11.0.34");
         int prNum = bump.bumpPr();
 
+        List<jchaos.store.Event> bumpOpened = store.eventsByType(jchaos.store.EventTypes.RELEASE_BUMP_OPENED, 0, 10);
+        assertThat(bumpOpened).hasSize(1);
+        assertThat(bumpOpened.get(0).bugId()).contains("jdk-11.0.34-ga");
+        assertThat(bumpOpened.get(0).detailJson().orElseThrow())
+                .contains("\"tag\":\"jdk-11.0.34-ga\"", "\"pr\":" + prNum);
+
         String bumpSha = gateway.remoteBranchesMap.get("release-prep/11.0.34");
         assertThat(bumpSha).isNotNull();
 
@@ -229,6 +235,23 @@ class ReleaseOrchestratorTest {
         assertThat(rec.releaseBranch()).startsWith("release/jdk-11.0.34-ga-");
         assertThat(gateway.pushedBranches).contains(rec.releaseBranch());
 
+        assertThat(store.eventsByType(jchaos.store.EventTypes.RELEASE_BRANCH_CUT, 0, 10))
+                .singleElement()
+                .satisfies(e -> {
+                    assertThat(e.bugId()).contains("jdk-11.0.34-ga");
+                    assertThat(e.detailJson().orElseThrow()).contains(
+                            "\"tag\":\"jdk-11.0.34-ga\"",
+                            "\"base_sha\":\"" + rec.baseSha() + "\"",
+                            "\"branch\":\"" + rec.releaseBranch() + "\"");
+                });
+
+        List<jchaos.store.Event> verifying = store.eventsByType(jchaos.store.EventTypes.RELEASE_VERIFYING, 0, 10);
+        assertThat(verifying).hasSize(1);
+        assertThat(verifying.get(0).bugId()).contains("jdk-11.0.34-ga");
+        assertThat(verifying.get(0).detailJson().orElseThrow())
+                .contains("\"tag\":\"jdk-11.0.34-ga\"", "\"branch\":\"" + rec.releaseBranch() + "\"");
+        assertThat(store.eventsByType(jchaos.store.EventTypes.RELEASE_TAGGED, 0, 10)).isEmpty();
+
         Job releaseJob = store.activeJob("jdk-11.0.34-ga", JobKind.RELEASE).orElseThrow();
 
         // CI run completes on release branch
@@ -248,10 +271,71 @@ class ReleaseOrchestratorTest {
         ReleaseRecord tagged = releaseOrchestrator.readReleaseRecord("jdk-11.0.34-ga").orElseThrow();
         assertThat(tagged.state()).isEqualTo(ReleaseState.TAGGED);
         assertThat(gateway.pushedTags).contains("jdk-11.0.34-ga");
+
+        List<jchaos.store.Event> taggedEvents = store.eventsByType(jchaos.store.EventTypes.RELEASE_TAGGED, 0, 10);
+        assertThat(taggedEvents).hasSize(1);
+        assertThat(taggedEvents.get(0).bugId()).contains("jdk-11.0.34-ga");
+        assertThat(taggedEvents.get(0).detailJson().orElseThrow())
+                .contains("\"tag\":\"jdk-11.0.34-ga\"", "\"base_sha\":\"" + v34Sha + "\"");
     }
 
     @Test
-    void failingCiProducesVerificationFailureAndNoTag() {
+    void failedCiJobsOfAReleaseAreRerunInsteadOfTheWholeRunAndTheReleaseIsTaggedWhenTheyPass() {
+        clock.set(Instant.parse("2027-01-19T06:00:00Z"));
+        watcher.tick();
+
+        ReleaseRecord rec = releaseOrchestrator.readReleaseRecord("jdk-11.0.34-ga").orElseThrow();
+        Job releaseJob = store.activeJob("jdk-11.0.34-ga", JobKind.RELEASE).orElseThrow();
+        store.run(Durability.NORMAL, w -> {
+            w.transitionJob(releaseJob.jobId(), JobState.QUEUED, JobPatch.to(JobState.RUNNING));
+            w.transitionJob(releaseJob.jobId(), JobState.RUNNING, JobPatch.to(JobState.SUCCEEDED));
+        });
+
+        // CI run fails
+        gateway.workflowRunsMap.put(baseSha, List.of(
+                new WorkflowRun(3002, "CI", baseSha, rec.releaseBranch(), "completed", Optional.of("failure"), clock.instant())
+        ));
+        watcher.tick();
+
+        // Its failed jobs run again, the release keeps waiting and nothing is pushed
+        assertThat(gateway.rerunRuns).containsExactly(3002L);
+        assertThat(releaseOrchestrator.readReleaseRecord("jdk-11.0.34-ga").orElseThrow().state())
+                .isEqualTo(ReleaseState.VERIFYING);
+        assertThat(store.eventsByType(jchaos.store.EventTypes.VERIFICATION_FAILED, 0, 50)).isEmpty();
+        assertThat(store.eventsByType(jchaos.store.EventTypes.CI_RETRIGGER, 0, 10))
+                .singleElement()
+                .satisfies(e -> {
+                    assertThat(e.bugId()).contains("jdk-11.0.34-ga");
+                    assertThat(e.detailJson().orElseThrow())
+                            .contains("\"run_id\":3002", "\"count\":1", "\"cause\":\"ci_failed\"",
+                                    "\"method\":\"rerun_failed_jobs\"");
+                });
+
+        // The re-run is in progress: the old run's timeout does not apply, the release waits
+        clock.set(Instant.parse("2027-01-19T08:30:00Z"));
+        gateway.workflowRunsMap.put(baseSha, List.of(
+                new WorkflowRun(3002, "CI", baseSha, rec.releaseBranch(), "in_progress", Optional.empty(),
+                        Instant.parse("2027-01-19T05:00:00Z"))
+        ));
+        watcher.tick();
+        assertThat(releaseOrchestrator.readReleaseRecord("jdk-11.0.34-ga").orElseThrow().state())
+                .isEqualTo(ReleaseState.VERIFYING);
+
+        // The re-run passes
+        gateway.workflowRunsMap.put(baseSha, List.of(
+                new WorkflowRun(3002, "CI", baseSha, rec.releaseBranch(), "completed", Optional.of("success"),
+                        Instant.parse("2027-01-19T05:00:00Z"))
+        ));
+        watcher.tick();
+
+        assertThat(releaseOrchestrator.readReleaseRecord("jdk-11.0.34-ga").orElseThrow().state())
+                .isEqualTo(ReleaseState.TAGGED);
+        assertThat(gateway.pushedTags).contains("jdk-11.0.34-ga");
+        assertThat(gateway.rerunRuns).containsExactly(3002L);
+    }
+
+    @Test
+    void failingCiProducesVerificationFailureAndNoTagOnceTheRerunsAreUsedUp() {
         clock.set(Instant.parse("2027-01-19T06:00:00Z"));
         watcher.tick();
 
@@ -264,17 +348,62 @@ class ReleaseOrchestratorTest {
             w.transitionJob(releaseJob.jobId(), JobState.RUNNING, JobPatch.to(JobState.SUCCEEDED));
         });
 
-        // CI run fails
+        // CI run fails, and keeps failing after the two re-runs of limits.max-ci-retriggers
         gateway.workflowRunsMap.put(baseSha, List.of(
                 new WorkflowRun(3002, "CI", baseSha, rec.releaseBranch(), "completed", Optional.of("failure"), clock.instant())
         ));
 
         watcher.tick();
+        watcher.tick();
+        assertThat(gateway.rerunRuns).containsExactly(3002L, 3002L);
+        assertThat(releaseOrchestrator.readReleaseRecord("jdk-11.0.34-ga").orElseThrow().state())
+                .isEqualTo(ReleaseState.VERIFYING);
 
+        watcher.tick();
+
+        assertThat(gateway.rerunRuns).containsExactly(3002L, 3002L);
         ReleaseRecord failed = releaseOrchestrator.readReleaseRecord("jdk-11.0.34-ga").orElseThrow();
         assertThat(failed.state()).isEqualTo(ReleaseState.VERIFICATION_FAILED);
         assertThat(failed.reason()).isEqualTo("CI_FAILED");
         assertThat(gateway.pushedTags).doesNotContain("jdk-11.0.34-ga");
+        List<jchaos.store.Event> events = store.eventsByType(jchaos.store.EventTypes.VERIFICATION_FAILED, 0, 50);
+        assertThat(events).hasSize(1);
+        assertThat(events.get(0).bugId()).contains("jdk-11.0.34-ga");
+        assertThat(events.get(0).detailJson().orElseThrow()).contains("\"tag\":\"jdk-11.0.34-ga\"", "\"reason\":\"CI_FAILED\"");
+    }
+
+    @Test
+    void ciNeverStartedTimesOutAndFailsVerification() {
+        clock.set(Instant.parse("2027-01-19T06:00:00Z"));
+        watcher.tick();
+
+        ReleaseRecord rec = releaseOrchestrator.readReleaseRecord("jdk-11.0.34-ga").orElseThrow();
+        assertThat(rec.state()).isEqualTo(ReleaseState.VERIFYING);
+
+        Job releaseJob = store.activeJob("jdk-11.0.34-ga", JobKind.RELEASE).orElseThrow();
+        store.run(Durability.NORMAL, w -> {
+            w.transitionJob(releaseJob.jobId(), JobState.QUEUED, JobPatch.to(JobState.RUNNING));
+            w.transitionJob(releaseJob.jobId(), JobState.RUNNING, JobPatch.to(JobState.SUCCEEDED));
+        });
+
+        // 10 minutes later (start-timeout is 15m): CI has not started, but still within timeout
+        clock.set(Instant.parse("2027-01-19T06:10:00Z"));
+        watcher.tick();
+
+        ReleaseRecord stillVerifying = releaseOrchestrator.readReleaseRecord("jdk-11.0.34-ga").orElseThrow();
+        assertThat(stillVerifying.state()).isEqualTo(ReleaseState.VERIFYING);
+
+        // 20 minutes later (past start-timeout of 15m): CI never started
+        clock.set(Instant.parse("2027-01-19T06:20:00Z"));
+        watcher.tick();
+
+        ReleaseRecord failed = releaseOrchestrator.readReleaseRecord("jdk-11.0.34-ga").orElseThrow();
+        assertThat(failed.state()).isEqualTo(ReleaseState.VERIFICATION_FAILED);
+        assertThat(failed.reason()).isEqualTo("CI_NOT_STARTED");
+        assertThat(gateway.pushedTags).doesNotContain("jdk-11.0.34-ga");
+        assertThat(store.eventsByType(jchaos.store.EventTypes.VERIFICATION_FAILED, 0, 50))
+                .singleElement()
+                .satisfies(e -> assertThat(e.detailJson().orElseThrow()).contains("\"reason\":\"CI_NOT_STARTED\""));
     }
 
     @Test
@@ -287,6 +416,12 @@ class ReleaseOrchestratorTest {
         // 11.0.34 is missed
         ReleaseRecord r34 = releaseOrchestrator.readReleaseRecord("jdk-11.0.34-ga").orElseThrow();
         assertThat(r34.state()).isEqualTo(ReleaseState.MISSED);
+        assertThat(store.eventsByType(jchaos.store.EventTypes.RELEASE_MISSED, 0, 10))
+                .singleElement()
+                .satisfies(e -> {
+                    assertThat(e.bugId()).contains("jdk-11.0.34-ga");
+                    assertThat(e.detailJson().orElseThrow()).contains("\"tag\":\"jdk-11.0.34-ga\"");
+                });
 
         // 11.0.35 is active/verifying
         ReleaseRecord r35 = releaseOrchestrator.readReleaseRecord("jdk-11.0.35-ga").orElseThrow();
@@ -334,9 +469,146 @@ class ReleaseOrchestratorTest {
 
         ReleaseRecord updated = releaseOrchestrator.readReleaseRecord(tag).orElseThrow();
         assertThat(updated.state()).isEqualTo(ReleaseState.VERIFYING);
+        assertThat(store.eventsByType(jchaos.store.EventTypes.RELEASE_VERIFYING, 0, 10))
+                .singleElement()
+                .satisfies(e -> assertThat(e.detailJson().orElseThrow())
+                        .contains("\"tag\":\"" + tag + "\"", "\"branch\":\"" + customBranch + "\""));
+        assertThat(store.eventsByType(jchaos.store.EventTypes.RELEASE_VERIFIED, 0, 10))
+                .singleElement()
+                .satisfies(e -> {
+                    assertThat(e.bugId()).contains(tag);
+                    assertThat(e.detailJson().orElseThrow()).contains(
+                            "\"tag\":\"" + tag + "\"",
+                            "\"branch\":\"" + customBranch + "\"",
+                            "\"base_sha\":\"" + fixSha + "\"");
+                });
+        assertThat(store.eventsByType(jchaos.store.EventTypes.RELEASE_BRANCH_CUT, 0, 10)).isEmpty();
         assertThat(updated.baseSha()).isEqualTo(fixSha);
         assertThat(updated.releaseBranch()).isEqualTo(customBranch);
+
+        Job releaseJob = store.latestJob(tag, JobKind.RELEASE).orElseThrow();
+        List<jchaos.store.Event> queued = store.eventsByType(jchaos.store.EventTypes.JOB_QUEUED, 0, 10);
+        assertThat(queued).hasSize(1);
+        assertThat(queued.get(0).bugId()).contains(tag);
+        assertThat(queued.get(0).jobId()).contains(releaseJob.jobId());
+        assertThat(queued.get(0).detailJson().orElseThrow()).contains("\"kind\":\"release\"");
     }
+
+    @Test
+    void tagMessageListsOnlyBackportsMergedSincePreviousRelease() {
+        String sha34 = advanceMaster("Backport JDK-8000001", "2027-01-18T12:00:00Z");
+        mergeBackport("JDK-8000001", "First backport", sha34);
+        cutVerifyAndTag("jdk-11.0.34-ga", sha34, Instant.parse("2027-01-19T06:00:00Z"));
+
+        String sha35 = advanceMaster("Backport JDK-8000002", "2027-02-15T12:00:00Z");
+        mergeBackport("JDK-8000002", "Second backport", sha35);
+        cutVerifyAndTag("jdk-11.0.35-ga", sha35, Instant.parse("2027-02-16T06:00:00Z"));
+
+        String first = tagMessage("jdk-11.0.34-ga");
+        assertThat(first).contains("Backports (1):", "* JDK-8000001: First backport");
+
+        String second = tagMessage("jdk-11.0.35-ga");
+        assertThat(second).contains("Previous release: jdk-11.0.34-ga", "Backports (1):", "* JDK-8000002: Second backport");
+        assertThat(second).doesNotContain("JDK-8000001");
+    }
+
+    @Test
+    void tagMessageCutsBackportListAtFiftyAndCountsTheRest() {
+        String sha34 = advanceMaster("Fifty five backports", "2027-01-18T12:00:00Z");
+        for (int i = 0; i < 55; i++) {
+            mergeBackport("JDK-80001%02d".formatted(i), "Backport " + i, sha34);
+        }
+        cutVerifyAndTag("jdk-11.0.34-ga", sha34, Instant.parse("2027-01-19T06:00:00Z"));
+
+        String message = tagMessage("jdk-11.0.34-ga");
+        assertThat(message).contains("Backports (55):").contains("... and 5 more\n");
+        assertThat(message.lines().filter(l -> l.startsWith("* JDK-")).count()).isEqualTo(50);
+    }
+
+    @Test
+    void releaseBranchTipDriftedFromBaseShaStillTagsBaseShaWithAlertAndTagMessageNote() {
+        String tag = "jdk-11.0.34-ga";
+        String driftedTip = "9999999999999999999999999999999999999999";
+        cutAndSucceed(tag);
+        String releaseBranch = releaseOrchestrator.readReleaseRecord(tag).orElseThrow().releaseBranch();
+
+        // Someone pushed to the release branch after the cut
+        gateway.remoteBranchesMap.put(releaseBranch, driftedTip);
+        watcher.tick();
+
+        assertThat(releaseOrchestrator.readReleaseRecord(tag).orElseThrow().state()).isEqualTo(ReleaseState.TAGGED);
+        assertThat(GitFixture.git(jchaos.git.GitCommand.mirrorPath(tmp.resolve("home")), "rev-list", "-n", "1", tag).strip())
+                .isEqualTo(baseSha);
+        assertThat(tagMessage(tag)).contains("release branch tip " + driftedTip + " differs from base SHA " + baseSha);
+        assertThat(store.eventsByType(jchaos.store.EventTypes.ALERT_RAISED, 0, 50))
+                .anyMatch(e -> e.detailJson().orElse("").contains("release_branch_drift"));
+    }
+
+    @Test
+    void releaseBranchTipEqualToBaseShaRaisesNoDriftAlertAndLeavesTagMessageUnchanged() {
+        String tag = "jdk-11.0.34-ga";
+        cutAndSucceed(tag);
+        watcher.tick();
+
+        assertThat(releaseOrchestrator.readReleaseRecord(tag).orElseThrow().state()).isEqualTo(ReleaseState.TAGGED);
+        assertThat(tagMessage(tag)).doesNotContain("differs from base SHA");
+        assertThat(store.eventsByType(jchaos.store.EventTypes.ALERT_RAISED, 0, 50))
+                .noneMatch(e -> e.detailJson().orElse("").contains("release_branch_drift"));
+    }
+
+    /** Cuts the release at {@code baseSha} and makes the release job and the CI run succeed, without ticking again. */
+    private void cutAndSucceed(String tag) {
+        clock.set(Instant.parse("2027-01-19T06:00:00Z"));
+        watcher.tick();
+        ReleaseRecord rec = releaseOrchestrator.readReleaseRecord(tag).orElseThrow();
+        assertThat(rec.state()).isEqualTo(ReleaseState.VERIFYING);
+        Job releaseJob = store.activeJob(tag, JobKind.RELEASE).orElseThrow();
+        gateway.workflowRunsMap.put(baseSha, List.of(
+                new WorkflowRun(3001, "CI", baseSha, rec.releaseBranch(), "completed", Optional.of("success"), clock.instant())));
+        store.run(Durability.NORMAL, w -> {
+            w.transitionJob(releaseJob.jobId(), JobState.QUEUED, JobPatch.to(JobState.RUNNING));
+            w.transitionJob(releaseJob.jobId(), JobState.RUNNING, JobPatch.to(JobState.SUCCEEDED));
+        });
+    }
+
+    /** A new commit on master, on origin and in the mirror. */
+    private String advanceMaster(String message, String isoDate) {
+        String sha = commit(upstreamSource, message, isoDate);
+        GitFixture.git(upstreamSource, "push", "--quiet", origin.toString(), "master");
+        mirror.fetchOrigin();
+        gateway.remoteBranchesMap.put("master", sha);
+        return sha;
+    }
+
+    private void mergeBackport(String bugId, String title, String mergeSha) {
+        store.run(Durability.NORMAL, w -> {
+            w.insertCandidate(new NewCandidate(bugId, title, "1111111111111111111111111111111111111111"));
+            w.updateCandidate(bugId, Optional.empty(), CandidatePatch.status(CandidateStatus.MERGED).setMergeCommit(mergeSha));
+        });
+    }
+
+    /** Cuts the release at {@code sha} on the schedule date, lets the release job and CI succeed, and tags it. */
+    private void cutVerifyAndTag(String tag, String sha, Instant at) {
+        clock.set(at);
+        watcher.tick();
+        ReleaseRecord rec = releaseOrchestrator.readReleaseRecord(tag).orElseThrow();
+        assertThat(rec.state()).isEqualTo(ReleaseState.VERIFYING);
+        Job releaseJob = store.activeJob(tag, JobKind.RELEASE).orElseThrow();
+        gateway.workflowRunsMap.put(sha, List.of(
+                new WorkflowRun(3001, "CI", sha, rec.releaseBranch(), "completed", Optional.of("success"), clock.instant())));
+        store.run(Durability.NORMAL, w -> {
+            w.transitionJob(releaseJob.jobId(), JobState.QUEUED, JobPatch.to(JobState.RUNNING));
+            w.transitionJob(releaseJob.jobId(), JobState.RUNNING, JobPatch.to(JobState.SUCCEEDED));
+        });
+        watcher.tick();
+        assertThat(releaseOrchestrator.readReleaseRecord(tag).orElseThrow().state()).isEqualTo(ReleaseState.TAGGED);
+    }
+
+    private String tagMessage(String tag) {
+        return GitFixture.git(jchaos.git.GitCommand.mirrorPath(tmp.resolve("home")), "tag", "-l", "--format=%(contents)", tag);
+    }
+
+
 
     private String commit(Path repo, String message, String isoDate) {
         Map<String, String> env = Map.of("GIT_AUTHOR_DATE", isoDate, "GIT_COMMITTER_DATE", isoDate);

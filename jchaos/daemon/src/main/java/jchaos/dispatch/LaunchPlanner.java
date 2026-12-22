@@ -7,9 +7,8 @@ import jchaos.supervisor.LaunchRequest;
 
 /**
  * Builds the {@link LaunchRequest} of a job the dispatcher decided to start: the {@code job.json} content, where the
- * workspace starts and the feedback files (architecture 7.2). A kind whose inputs depend on the pull request pipeline
- * of phase 4 (the branch, the head SHA, the review and CI feedback) or on the release schedule of phase 5 is planned
- * by the code of that phase, which replaces {@link DefaultLaunchPlanner}.
+ * workspace starts and the feedback files (architecture 7.2). The daemon's implementation is
+ * {@link ProductionLaunchPlanner}.
  */
 public interface LaunchPlanner {
 

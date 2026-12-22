@@ -28,6 +28,7 @@ import jchaos.github.PushResult;
 import jchaos.github.RateLimit;
 import jchaos.github.ReviewEvent;
 import jchaos.github.ReviewSnapshot;
+import jchaos.github.RerunResult;
 import jchaos.github.UpdateBranchResult;
 import jchaos.github.WorkflowJob;
 import jchaos.github.WorkflowRun;
@@ -54,9 +55,12 @@ public class RecordingGitHubGateway implements GitHubGateway {
     public final Map<Integer, UpdateBranchResult> updateBranchResults = new HashMap<>();
     public final List<String> pushedBranches = new ArrayList<>();
     public final List<String> deletedBranches = new ArrayList<>();
+    public final List<Long> rerunRuns = new ArrayList<>();
+    public RerunResult rerunResult = RerunResult.ACCEPTED;
     public final Set<String> pushedTags = new HashSet<>();
     public final Map<String, String> remoteTagsMap = new HashMap<>();
     public final List<Integer> closedPulls = new ArrayList<>();
+    public final Map<Integer, String> closeReasons = new HashMap<>();
     public final List<ReviewSnapshot> postedReviews = new ArrayList<>();
     public final List<String> mergedPulls = new ArrayList<>();
 
@@ -158,10 +162,18 @@ public class RecordingGitHubGateway implements GitHubGateway {
         return List.copyOf(reviewsByPull.getOrDefault(prNumber, List.of()));
     }
 
+    public final Map<String, String> workflowRunsEtagMap = new HashMap<>();
+
     @Override
     public Conditional<List<WorkflowRun>> workflowRuns(String headSha, Optional<String> etag) {
         List<WorkflowRun> runs = workflowRunsMap.getOrDefault(headSha, List.of());
-        return new Conditional<>(Optional.of(runs), Optional.of("etag-runs"));
+        String currentEtag = workflowRunsEtagMap.containsKey(headSha)
+                ? workflowRunsEtagMap.get(headSha)
+                : "etag-runs-" + headSha + "-" + runs.hashCode();
+        if (etag.isPresent() && etag.get().equals(currentEtag)) {
+            return new Conditional<>(Optional.empty(), etag);
+        }
+        return new Conditional<>(Optional.of(runs), Optional.of(currentEtag));
     }
 
     @Override
@@ -385,6 +397,7 @@ public class RecordingGitHubGateway implements GitHubGateway {
     @Override
     public void closePull(OpContext ctx, int number, String reason) {
         closedPulls.add(number);
+        closeReasons.put(number, reason);
         PullSnapshot current = pulls.get(number);
         if (current != null) {
             pulls.put(number, new PullSnapshot(number, current.title(), current.body(), current.headRef(), current.headSha(), current.baseRef(), false, current.merged(), current.mergeCommitSha(), current.labels(), Instant.now()));
@@ -431,5 +444,11 @@ public class RecordingGitHubGateway implements GitHubGateway {
     @Override
     public UpdateBranchResult updateBranch(OpContext ctx, int number, String expectedHeadSha) {
         return updateBranchResults.getOrDefault(number, UpdateBranchResult.ACCEPTED);
+    }
+
+    @Override
+    public RerunResult rerunFailedJobs(OpContext ctx, long runId) {
+        rerunRuns.add(runId);
+        return rerunResult;
     }
 }

@@ -12,6 +12,7 @@ import jchaos.github.IssueSnapshot;
 import jchaos.github.Labels;
 import jchaos.github.Markers;
 import jchaos.github.PullSnapshot;
+import jchaos.github.RerunResult;
 import jchaos.github.ReviewSnapshot;
 import jchaos.github.WorkflowRun;
 import jchaos.model.CandidateStatus;
@@ -398,6 +399,7 @@ class GitHubReconcilerTest {
     void row13_noTagIsCreatedWhenTheCiRunFailed() {
         production();
         verifying();
+        world.gateway.rerunResult = RerunResult.NOT_RERUNNABLE;
         world.job(TAG, JobKind.RELEASE, JobState.SUCCEEDED, null);
         world.gateway.workflowRunsMap.put(world.baseSha, List.of(new WorkflowRun(
                 3001, "CI", world.baseSha, releaseBranch(), "completed", Optional.of("failure"), world.clock.instant())));

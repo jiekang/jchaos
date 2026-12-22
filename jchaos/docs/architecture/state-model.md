@@ -66,7 +66,7 @@ work. Releases do not depend on candidate states ([section 5.4](jobs-and-schedul
 | `status:discovered`, `status:staged`, `status:excluded`, `status:blocked`, `status:queued`, `status:authoring`, `status:pr-open`, `status:reviewing`, `status:fixing`, `status:merged`, `status:closed`, `status:failed` | system | Mirror of the SQLite state ([section 4.2.1](#421-candidate-status)). A human edit of these labels is ignored and reverted. `status:staged` marks an `ACCEPT` candidate held by stage mode until the daemon runs in production mode ([section 3.5.2](daemon-design.md#352-staged-candidates)). `status:blocked` means waiting for prerequisite backports. |
 | `review:approved` | system | Set on the PR when the latest `review` job for the current head SHA returned `APPROVE`. Removed on any new push. |
 | `ci:safe-to-merge` | system | Set on the PR when the daemon granted a CI waiver for the current head SHA: the `ci-assess` agent judged the failed tests unrelated to the PR and the daemon's checks passed ([section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver)). Removed on any new push. It is a **mirror** of the `ci_runs` waiver record for readers: the Merge Gate never reads it, and a human edit is reverted. |
-| `cpu-security` | system | Set when the commit's triage result says `security: true` ([section 6](daily-scan.md)). Jobs with this label are prioritised and exempt from the open-PR ceiling. It has no effect on releases. |
+| `cpu-security` | system | Set on candidate issues and PRs when the commit's triage result says `security: true` ([section 6](daily-scan.md)). Jobs with this label are prioritised and exempt from the open-PR ceiling. PR system labels are maintained and repaired while the PR is in flight. It has no effect on releases. |
 | `jchaos-paused` | human, kill switch | Only valid on the control issue (`[jchaos] Control`, created by the daemon on first start and recorded in `sync_state` as `control_issue`). Pauses dispatching. Honoured in both modes. |
 
 `backport-retry` and `backport-priority` do not exist. Retry and priority are not human decisions in this system.
@@ -95,7 +95,7 @@ The watcher only considers issues labelled `backport` and PRs from `backport/*` 
    idempotent through a unique key `(bug_id, kind, trigger_fingerprint)`, so a repeated cycle never double-spawns.
 5. Advance the watermark only after steps 1 to 4 commit, and subtract a 2-minute overlap to tolerate clock skew.
 
-The watcher never writes to GitHub. Publication is a separate pass, [section 4.4.1](#441-publication-pass).
+The watcher writes to GitHub via the Gateway when reverting unmanaged or tampered labels on issues and PRs, mirroring pause state on the control issue, and driving the PR lifecycle (branch creation, PR opening, review comments/approvals, and squash merges). Publication of candidate issue bodies and labels, daily scan summaries, and daily reports is handled by the separate Publication Loop pass ([section 4.4.1](#441-publication-pass)).
 
 A full cycle needs roughly 2 to 3 conditional requests when nothing changed, which is far below the 5000/hour
 authenticated limit. On `403/429` the gateway honours `Retry-After` and `X-RateLimit-Reset`, and the watcher skips cycles
@@ -119,11 +119,11 @@ by the next pass. Each pass:
    The signature is a digest of the issue title, body, labels, and open or closed state, so a crash between the GitHub
    calls and the signature repeats the idempotent calls on the next pass and never duplicates anything.
 3. **Daily scan summary**: when a `scan_completed` event is newer than `sync_state.summarised_scan`, post the
-   `[jchaos] Daily scan YYYY-MM-DD` issue of the UTC date of that scan ([section 6](daily-scan.md)), listing the counts of the scan and the candidates created on that date, then record the event id
+   `[jchaos] Daily scan YYYY-MM-DD` issue (prefixed `[stage]` in stage mode) of the UTC date of that scan ([section 6](daily-scan.md)), listing the counts of the scan and the candidates created on that date, then record the event id
    in `summarised_scan`. Several scans on one UTC date share one issue.
 4. **Daily report**: for the previous UTC day, the first pass after 00:00 UTC posts the report
-   ([section 12](observability.md#12-observability)) as a comment on that day's summary issue and records the date in
-   `sync_state.last_report_date`. After downtime that spans several midnights only the latest missed day is reported.
+   ([section 12](observability.md#12-observability)) as a comment on that day's summary issue (or as a separate `[jchaos] Daily report YYYY-MM-DD` issue, prefixed `[stage]` in stage mode, if no scan summary issue exists for that date) and records the date in
+   `sync_state.last_report_date`. On the very first start of the daemon, `last_report_date` is initialized to yesterday without posting a report. After downtime that spans several midnights only the latest missed day is reported.
 
 Failure handling: a failed call is logged (without secrets) and retried by the next pass. One failing candidate does not
 block the others, and a pass stops after three consecutive failed calls. A pass in which every GitHub call failed and at
@@ -140,7 +140,7 @@ the `intent` and `intent_done` events are committed with `synchronous=FULL` ([se
 |-------|-------------|
 | `candidates` | `bug_id` (PK), `title`, `upstream_commit` (the one commit of `openjdk/jdk` for the bug, [section 5.1.1](jobs-and-scheduling.md#511-one-upstream-commit-per-bug)), `security` (boolean), `triage_verdict` (`ACCEPT` / `EXCLUDE`), `triage_reason`, `status` ([section 4.2.1](#421-candidate-status)), `issue_number`, `branch`, `pr_number`, `ci_retriggers` (at most `limits.max-ci-retriggers`, enforced by the daemon, [section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)), `prerequisite_epoch`, `failure_reason`, `merge_commit`, `created_at`, `updated_at`. The upstream commit is stored in `candidates` and written to `job.json` ([section 5.1.1](jobs-and-scheduling.md#511-one-upstream-commit-per-bug)) |
 | `candidate_prerequisites` | `bug_id`, `prerequisite_bug_id` (together PK), `prerequisite_commit`. Tracks prerequisite dependencies between candidates. `bug_id` remains `blocked` until `prerequisite_bug_id` is `merged` on `master`. If a prerequisite is not in `candidates` and not present on `master`, the daemon auto-discovers it ([section 5.3.1](jobs-and-scheduling.md#531-prerequisite-sequencing-and-cascading-failures)). |
-| `jobs` | `job_id` (PK), `bug_id`, `kind` (`triage` / `author` / `review` / `fix` / `ci-assess` / `release`), `trigger_fingerprint`, `state` (`QUEUED` / `RUNNING` / `SUCCEEDED` / `FAILED` / `LOST` / `INTERRUPTED` / `CANCELLED`), `attempt`, `container_id`, `worktree_path`, `lease_until`, `not_before` (backoff), `started_at`, `finished_at`, `exit_code`, `failure_reason`, `result_json` |
+| `jobs` | `job_id` (PK), `bug_id`, `kind` (`triage` / `author` / `review` / `fix` / `ci-assess` / `release`), `trigger_fingerprint`, `state` (`QUEUED` / `RUNNING` / `SUCCEEDED` / `FAILED` / `LOST` / `INTERRUPTED` / `CANCELLED`), `attempt`, `container_id`, `worktree_path`, `lease_until`, `not_before` (backoff), `created_at`, `started_at`, `finished_at`, `exit_code`, `failure_reason`, `result_json` |
 | `ci_runs` | `pr_number`, `head_sha` (together PK), `run_id`, `base_sha` (the `master` tip contained in the head), `status`, `conclusion`, `failed_jobs_json`, `observed_at`, `waiver_job_id`, `waived_jobs_json`. Cache of GitHub Actions results used by Merge Gate G3 and G4 (strict, no baseline). The two `waiver_*` columns are empty unless the daemon granted a CI waiver for this head SHA and run ([section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver)). They are the only authority for G4 beyond a green run |
 | `events` | Append-only audit trail: `ts`, `bug_id`, `job_id`, `type` (includes `intent` rows written before external side effects, [section 3.4.5](daemon-design.md#345-supporting-requirements)), `detail_json` |
 | `daily_stats` | `day` (UTC date), `jobs_started`, `tokens_used`, `cost_used`, `turns_used` (the last three if reported by Bob; [section 14.1](data-formats.md#141-sqlite-schema-migration-v1__schemasql)). Reporting only; there are no caps. |

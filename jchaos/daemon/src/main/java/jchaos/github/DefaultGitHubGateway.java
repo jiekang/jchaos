@@ -1574,4 +1574,29 @@ public class DefaultGitHubGateway implements GitHubGateway {
 
         throw new RuntimeException("failed to update branch on pull #" + number + ": HTTP " + resp.statusCode() + " - " + resp.body());
     }
+
+    @Override
+    public RerunResult rerunFailedJobs(OpContext ctx, long runId) {
+        refuseIfStageMode(GatewayOperation.RERUN_FAILED_JOBS, ctx, String.valueOf(runId));
+
+        Intent intent = Intent.begin(store, "rerun_failed_jobs", String.valueOf(runId), ctx.bugId(), ctx.jobId());
+
+        ApiResponse resp = send(HttpRequest.newBuilder(
+                        uri("/repos/" + repoSlug() + "/actions/runs/" + runId + "/rerun-failed-jobs"))
+                .POST(HttpRequest.BodyPublishers.noBody()));
+
+        if (resp.statusCode() == 201) {
+            intent.done("accepted");
+            return RerunResult.ACCEPTED;
+        }
+        // 403: the run is still in progress (or the token cannot write Actions), 404: the run is gone,
+        // 409 and 422: the run cannot be re-run now
+        if (resp.statusCode() == 403 || resp.statusCode() == 404 || resp.statusCode() == 409
+                || resp.statusCode() == 422) {
+            intent.done("refused");
+            return RerunResult.NOT_RERUNNABLE;
+        }
+
+        throw new RuntimeException("failed to re-run the failed jobs of run " + runId + ": HTTP " + resp.statusCode());
+    }
 }

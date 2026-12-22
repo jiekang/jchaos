@@ -143,10 +143,11 @@ column is added.
 | Key | Value |
 |-----|-------|
 | `boot_id` | Kernel boot ID at the last startup ([section 3.4.2](daemon-design.md#342-detecting-a-reboot)) |
-| `last_watch_ok` | Timestamp of the last successful watch cycle (heartbeat) |
-| `last_scan_ok`, `last_scan_started`, `scan_failed_since` | Timestamps of the daily scan and of the current daily scan failure |
+| `mode` | The operating mode (`stage` or `production`) at the last startup. A startup with a different `jchaos.mode` writes `mode_changed` |
+| `last_watch_ok`, `last_heartbeat_at` | Timestamp of the last successful watch cycle (heartbeat), and timestamp written at the start of every watch cycle to indicate watcher liveness |
+| `last_scan_ok`, `last_scan_started`, `last_scan_at`, `scan_failed_since` | Timestamps of the daily scan completion/started/catch-up and of the current daily scan failure |
 | `scan_since` | The fixed first-scan start date |
-| `upstream_tip` | SHA of `refs/remotes/upstream-jdk/master` at the last scan (the high-water mark, [section 6](daily-scan.md)) |
+| `upstream_tip`, `upstream_jdk_tip` | SHA of `refs/remotes/upstream-jdk/master` at the last scan (the high-water mark, [section 6](daily-scan.md)) |
 | `issues_watermark`, `issues_etag`, `prs_etag` | Watcher watermark and conditional-request validators ([section 4.4](state-model.md#44-watch-cycle-every-60-s)) |
 | `control_issue`, `daily_issue`, `alert_issue` | Issue numbers of `[jchaos] Control`, the current daily summary, and the alert issue |
 | `published:<bug_id>` | Digest of the candidate issue (title, body, labels, open or closed) as last published by the Publication Loop ([section 4.4.1](state-model.md#441-publication-pass)); written after the GitHub calls succeeded |
@@ -156,6 +157,7 @@ column is added.
 | `dispatch_paused` | `true` after the operator command `pause` or the appearance of the `jchaos-paused` label, `false` after `resume` or the removal of the label (the `PAUSE` file is a separate kill switch, [section 3.3](daemon-design.md#33-lifecycle-and-recovery)). The watcher mirrors the value onto the control issue label |
 | `control_label_paused` | `true` while the watcher last saw the `jchaos-paused` label on the control issue. Only a change of the label against this value is a human action; otherwise the watcher sets the label to match `dispatch_paused` |
 | `dispatch_paused_until` | End of a Bob-outage pause, or empty |
+| `pause_file_seen` | `true` while the dispatcher last saw the `PAUSE` file. A change against this value writes `paused` or `resumed` with source `file` |
 | `bob_unavailable_streak` | Consecutive Bob auth or outage failures (alert at 3) |
 | `release:<tag>` | JSON `{"state","release_branch","base_sha","ci_run_id","tag","reason"}`, `state` one of `missed`, `cut`, `verifying`, `tagged`, `verification_failed`, `tag_conflict`. `release-verify` moves `verification_failed` to `verifying` with a new `release_branch` and `base_sha` ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)) |
 | `release_bump:<tag>` | JSON `{"state","bump_branch","bump_pr","base_sha"}`, `state` one of `opened`, `merged`, `closed` ([section 5.4.2](jobs-and-scheduling.md#542-version-bump)) |
@@ -184,9 +186,10 @@ column is added.
 }
 ```
 
+* **`job.json` for a `fix` job** carries `kind`, `bug_id`, `attempt`, `build_jobs`, `timeout_min`, `upstream_commit`, `branch`, `base_sha`, `head_sha`, `pr_number`, `ci_retriggers_left`, and `feedback` (an array of `{source, file}`, where source is `review`, `ci`, `conflict`, or `ci-assessment`).
 * **`result.json`** is validated against `jchaos/skills/jchaos-job-contract/result.schema.json` (`jchaos.result.v1`,
   [section 7.3](agent-containers.md#73-resultjson-contract)). Both schemas use JSON Schema draft 2020-12 and are copied onto the
-  daemon's classpath at build time ([implementation guide](../implementation.md#1311-java-package-layout)).
+  daemon's classpath at build time ([implementation guide](../implementation.md#1311-java-package-layout)). For `review` jobs, `head_sha` is optional in the agent's output and is injected by the daemon from the trusted launch context into the stored `result_json`.
 * **`job.json` for a `ci-assess` job** carries `kind`, `bug_id`, `attempt`, `timeout_min`, `upstream_commit`, `branch`, `head_sha` (the approved PR head), `base_sha`, `pr_number`, and `ci_run_id`, and no `build_jobs` or `test_targets`. Its `feedback` entries are the daemon-written `ci-failure.log` (untrusted), `ci-run.json`, and `ci-history.json` (GitHub-reported). The daemon never trusts these copies for its decision: it re-reads the failed job set from `ci_runs`, and it checks `evidence` against its own private copy of the log (`$JCHAOS_HOME/ci-evidence/<pr_number>-<head_sha>-<run_id>/ci-failure.log`, [section 9](workspaces-and-git.md)), from which the job-directory file is copied at launch.
 
 ```json
@@ -229,7 +232,7 @@ column is added.
 }
 ```
 
-  The schema requires `confidence` and a non-empty `failures` for this kind, forbids `head_sha`, `prerequisites`, `build`, and `tests`, and ties
+  The schema requires `confidence` and a non-empty `failures` array (with `job`, `verdict`, `category`, `evidence`, and `note` required on every item) for this kind, forbids `head_sha`, `prerequisites`, `build`, and `tests`, and ties
   `outcome` to `failures[].verdict` (`unrelated`, `related`, or `unknown`): `UNRELATED` only when every verdict is `unrelated`, `RELATED` only when at least one is `related`, and `INCONCLUSIVE` only when at least one is `unknown` and none is `related`. `category` is one of `flaky-test`,
   `infrastructure`, `preexisting`, `unrelated-area`, `caused-by-change`, and is not tied to `verdict` (the daemon takes no decision from it). `evidence` is at most 500 characters.
 * The daemon applies checks the schemas cannot express: `head_sha` equals the tip of the delivered `result.bundle` (and descends from `base_sha`), `bug_id` and `kind`
@@ -324,14 +327,14 @@ object. Fields marked in the table are the minimum, and more may be added.
 | | `container_crash` | Abnormal container end | `exit_code`, `oom_killed`, `failure_reason` |
 | | `bob_unavailable` | Bob authentication or outage error | `streak` |
 | | `result_accepted`, `result_rejected` | `result.json` checked | `outcome`, or `errors` |
-| GitHub | `intent`, `intent_done` | Before and after an external side effect ([section 3.4.5](daemon-design.md#345-supporting-requirements)) | `action`, `target` (deterministic name), `result` |
+| GitHub | `intent`, `intent_done` | Before and after an external side effect ([section 3.4.5](daemon-design.md#345-supporting-requirements)) | `action`, `target` (deterministic name), `result`, `intent` (pairing id in `intent_done`) |
 | | `github_unreachable`, `rate_limited` | Access failure (once per outage, [section 4.4.1](state-model.md#441-publication-pass)), rate limit hit | `since` or `reset_at` |
 | | `label_reverted` | A human edit of a system label was reverted | `label` |
 | | `stage_blocked` | The Gateway refused an operation in stage mode | `operation`, `target` |
 | Pull request | `branch_pushed`, `pr_opened`, `review_posted` | Gateway side effects completed | `branch`, `pr`, `head_sha` |
 | | `ci_run_observed` | CI results recorded | `head_sha`, `run_id`, `conclusion`, `failed_jobs` |
 | | `gate_evaluated` | Merge Gate evaluated | `head_sha`, per gate `G1` to `G5` pass or fail |
-| | `ci_retrigger` | Empty retrigger commit pushed | `head_sha`, `count`, `cause` (`ci_unrelated`, `ci_unavailable`) |
+| | `ci_retrigger` | CI retriggered: the failed jobs of the run re-run, or an empty retrigger commit pushed | `head_sha`, `count`, `cause` (`ci_unrelated`, `ci_unavailable`, `ci_failed` for a release), `method` (`rerun_failed_jobs`, only for a re-run), `run_id` (a release) |
 | | `ci_assessed` | A `ci-assess` result was accepted as valid | `head_sha`, `run_id`, `outcome`, `confidence`, `failed_jobs` |
 | | `ci_waiver_granted`, `ci_waiver_refused` | The daemon applied W1 to W6 to an assessment | `head_sha`, `run_id`, `jobs` (granted), or `condition` (`W1` to `W6`, refused) |
 | | `ci_assess_unavailable` | A `ci-assess` job exhausted its attempts, so T8 proceeds | `head_sha`, `run_id`, `failure_reason` |

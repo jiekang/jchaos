@@ -21,6 +21,8 @@ import jchaos.release.ReleaseBumpRecord;
 import jchaos.release.Schedule;
 import jchaos.release.ScheduledRelease;
 import jchaos.store.Durability;
+import jchaos.store.EventTypes;
+import jchaos.store.NewEvent;
 import jchaos.store.StateStore;
 import jchaos.watch.triggers.T13VersionBumpTrigger;
 import org.jboss.logging.Logger;
@@ -129,7 +131,13 @@ public class VersionBumpService {
         int prNumber = pr.value().number();
 
         String json = JSON.writeValueAsString(new ReleaseBumpRecord(BumpState.OPENED, branch, prNumber, originBaseSha));
-        store.run(Durability.NORMAL, writer -> writer.putSyncState("release_bump:" + rel.tag(), json));
+        store.run(Durability.NORMAL, writer -> {
+            writer.putSyncState("release_bump:" + rel.tag(), json);
+            writer.appendEvent(NewEvent.of(EventTypes.RELEASE_BUMP_OPENED)
+                    .bug(rel.tag())
+                    .with("tag", rel.tag())
+                    .with("pr", prNumber));
+        });
 
         LOG.info("Opened version-bump PR #" + prNumber + " on branch " + branch + " for release " + rel.tag());
     }

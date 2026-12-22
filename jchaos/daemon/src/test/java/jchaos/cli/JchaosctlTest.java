@@ -38,7 +38,16 @@ class JchaosctlTest {
                 .contains("resume")
                 .contains("scan-now")
                 .contains("cancel")
-                .contains("gc");
+                .contains("gc")
+                .contains("release-verify")
+                .contains("jobs");
+    }
+
+    @Test
+    @Launch("jobs")
+    void jobsListsTheSections(LaunchResult result) {
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.getOutput()).containsAnyOf("running: ", "database: ");
     }
 
     @Test
