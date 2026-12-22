@@ -3,6 +3,7 @@ package jchaos.pr;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -12,13 +13,18 @@ import jchaos.github.OpContext;
 import jchaos.github.PullSnapshot;
 import jchaos.model.CandidateStatus;
 import jchaos.model.JobKind;
+import jchaos.model.JobState;
 import jchaos.model.Ulid;
 import jchaos.store.Candidate;
 import jchaos.store.CandidatePatch;
 import jchaos.store.Durability;
+import jchaos.store.EventTypes;
 import jchaos.store.Job;
+import jchaos.store.JobPatch;
+import jchaos.store.NewEvent;
 import jchaos.store.NewJob;
 import jchaos.store.StateStore;
+import jchaos.store.StateWriter;
 import jchaos.watch.triggers.T4ReviewTrigger;
 import org.jboss.logging.Logger;
 
@@ -81,6 +87,7 @@ public class Janitor {
             // PR was closed on GitHub
             store.run(Durability.NORMAL, writer -> {
                 writer.updateCandidate(candidate.bugId(), Optional.empty(), CandidatePatch.status(CandidateStatus.CLOSED).setFailureReason("pr_closed_externally"));
+                cancelActiveJobs(writer, candidate.bugId(), "pr_closed_externally");
             });
             resultProcessor.closeCandidateIssue(candidate.bugId(), CandidateStatus.CLOSED, "PR closed externally");
             return;
@@ -131,6 +138,28 @@ public class Janitor {
             return Optional.of(jchaos.result.JobContract.parseResult(job.resultJson().get()));
         } catch (Exception e) {
             return Optional.empty();
+        }
+    }
+
+    private void cancelActiveJobs(StateWriter writer, String bugId, String reason) {
+        Instant now = clock.instant();
+        for (Job job : writer.jobsOf(bugId)) {
+            if (job.state().isActive()) {
+                JobPatch patch = JobPatch.to(JobState.CANCELLED)
+                        .setFinishedAt(now)
+                        .setFailureReason(reason)
+                        .clearContainerId()
+                        .clearLeaseUntil()
+                        .clearNotBefore();
+                if (writer.transitionJob(job.jobId(), job.state(), patch)) {
+                    writer.appendEvent(NewEvent.of(EventTypes.JOB_CANCELLED)
+                            .bug(bugId)
+                            .job(job.jobId())
+                            .with("kind", job.kind().wire())
+                            .with("attempt", job.attempt())
+                            .with("reason", reason));
+                }
+            }
         }
     }
 }

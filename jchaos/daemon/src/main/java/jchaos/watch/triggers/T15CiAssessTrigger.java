@@ -9,7 +9,7 @@ import jchaos.store.NewJob;
 import jchaos.watch.CiEvidenceService;
 
 /**
- * Trigger T15: CI run for PR head completes with failed test-* jobs on an approved PR (architecture 5.2, 8.3.1).
+ * Trigger T15: CI run for PR head completes with failed test jobs on an approved PR (architecture 5.2, 8.3.1).
  */
 public final class T15CiAssessTrigger {
 
@@ -41,7 +41,7 @@ public final class T15CiAssessTrigger {
      * <ul>
      *   <li>The candidate has an open PR ({@code PR_OPEN}, {@code REVIEWING}, {@code FIXING}).
      *   <li>The branch is not a release branch.
-     *   <li>The CI run has completed with {@code failure} and is assessable (every failed job is {@code test-*}).
+     *   <li>The CI run has completed with {@code failure} and is assessable (every failed job is a test job, see {@link jchaos.github.CiJobNames}).
      *   <li>G1 holds for the PR at this head SHA (the PR is {@code review:approved}).
      *   <li>CI waiver is enabled ({@code ci.waiver.enabled}).
      *   <li>Fewer than {@code maxAssessments} {@code ci-assess} jobs have run for the PR.

@@ -51,6 +51,7 @@ public class RecordingGitHubGateway implements GitHubGateway {
     public final List<WorkflowRun> completedRuns = new ArrayList<>();
     public final Map<String, Comparison> comparisons = new HashMap<>();
     public final Map<String, String> remoteBranchesMap = new HashMap<>();
+    public final Map<Integer, UpdateBranchResult> updateBranchResults = new HashMap<>();
     public final List<String> pushedBranches = new ArrayList<>();
     public final List<String> deletedBranches = new ArrayList<>();
     public final Set<String> pushedTags = new HashSet<>();
@@ -429,6 +430,6 @@ public class RecordingGitHubGateway implements GitHubGateway {
 
     @Override
     public UpdateBranchResult updateBranch(OpContext ctx, int number, String expectedHeadSha) {
-        return UpdateBranchResult.ACCEPTED;
+        return updateBranchResults.getOrDefault(number, UpdateBranchResult.ACCEPTED);
     }
 }

@@ -269,3 +269,11 @@ Review @jchaos/docs/test-review.implementation.md and the jchaos architecture fo
 You are an orchestrator in charge of implementing @jchaos/docs/test-review.implementation.md Use subtasks for each work package.
 
 Update jchaos to also recover via GitHub state when the state.db file is completely missing.
+
+Implement fixes to jchaos to cancel non-terminal jobs on candidate closure and for planner to refuse jobs of terminal candidates.
+
+Plan and orchestrate using subtasks, an architecture assessment of jchaos. The architecture docs and the implementation should align. Summarize and note deviations, missing implementations, etc. in docs/assessment.md
+
+TODO
+
+Simplify ci-assess to always run when there is a ci failure, regardless of build or test. It should also waive if build failures seem unrelated.

@@ -93,6 +93,11 @@ public final class T8CiFailureTrigger {
             return Decision.none();
         }
 
+        // A cancelled or timed-out run is an infrastructure fault that T14 handles, not a PR fault.
+        if ("cancelled".equalsIgnoreCase(conclusion) || "timed_out".equalsIgnoreCase(conclusion)) {
+            return Decision.none();
+        }
+
         if (run.waiverJobId().isPresent()) {
             return Decision.none();
         }
@@ -101,7 +106,7 @@ public final class T8CiFailureTrigger {
             return Decision.none();
         }
 
-        // CI run completed with failure/cancelled/etc.
+        // CI run completed with failure (or another conclusion that is neither success, cancelled nor timed out).
         if (fixCount >= maxFixAttempts) {
             return Decision.closeCeiling();
         }

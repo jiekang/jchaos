@@ -47,6 +47,7 @@ import jchaos.store.JobPatch;
 import jchaos.store.NewEvent;
 import jchaos.store.NewJob;
 import jchaos.store.StateStore;
+import jchaos.store.StateWriter;
 import jchaos.store.SyncKeys;
 import org.jboss.logging.Logger;
 
@@ -753,6 +754,7 @@ public class LedgerWatcher {
                         gateway.closePull(ctx, prNumber, "Max fix attempts reached on CI failure");
                         store.run(Durability.NORMAL, writer -> {
                             writer.updateCandidate(candidate.bugId(), Optional.empty(), CandidatePatch.status(CandidateStatus.CLOSED).setFailureReason("max_fix_attempts_reached"));
+                            cancelActiveJobs(writer, candidate.bugId(), "max_fix_attempts_reached");
                             writer.appendEvent(new NewEvent(
                                     EventTypes.STATUS_CHANGED,
                                     Optional.of(candidate.bugId()),
@@ -846,6 +848,7 @@ public class LedgerWatcher {
                     store.run(Durability.NORMAL, writer -> {
                         writer.updateCandidate(candidate.bugId(), Optional.empty(),
                                 CandidatePatch.status(CandidateStatus.FAILED).setFailureReason("CI_UNAVAILABLE"));
+                        cancelActiveJobs(writer, candidate.bugId(), "CI_UNAVAILABLE");
                         writer.appendEvent(new NewEvent(
                                 EventTypes.STATUS_CHANGED,
                                 Optional.of(candidate.bugId()),
@@ -856,6 +859,28 @@ public class LedgerWatcher {
                     if (resultProcessor != null) {
                         resultProcessor.closeCandidateIssue(candidate.bugId(), CandidateStatus.FAILED, "CI_UNAVAILABLE");
                     }
+                }
+            }
+        }
+    }
+
+    private void cancelActiveJobs(StateWriter writer, String bugId, String reason) {
+        Instant now = clock.instant();
+        for (Job job : writer.jobsOf(bugId)) {
+            if (job.state().isActive()) {
+                JobPatch patch = JobPatch.to(JobState.CANCELLED)
+                        .setFinishedAt(now)
+                        .setFailureReason(reason)
+                        .clearContainerId()
+                        .clearLeaseUntil()
+                        .clearNotBefore();
+                if (writer.transitionJob(job.jobId(), job.state(), patch)) {
+                    writer.appendEvent(NewEvent.of(EventTypes.JOB_CANCELLED)
+                            .bug(bugId)
+                            .job(job.jobId())
+                            .with("kind", job.kind().wire())
+                            .with("attempt", job.attempt())
+                            .with("reason", reason));
                 }
             }
         }

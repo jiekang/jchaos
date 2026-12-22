@@ -52,7 +52,7 @@
   must **not** require an approving review from a second account. The Merge Gate ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)) is the enforcement point.
 * **CI waiver (the one place an agent can loosen a gate)**: the `ci-assess` agent can only *recommend* that failed tests are unrelated to a
   PR. The daemon decides ([section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver)), and the effect of a wrong decision is
-  bounded by construction: only `test-*` jobs can be waived (a build failure never is), only at `HIGH` confidence by default, only when
+  bounded by construction: only test jobs can be waived (a build failure never is), only at `HIGH` confidence by default, only when
   the agent's job list equals the failed jobs reported by GitHub and each quoted log excerpt occurs verbatim in the log the Gateway
   downloaded (an invented quotation is refused), checked against a private daemon-owned copy under `$JCHAOS_HOME/ci-evidence/` and never against the
   `ci-failure.log` in the agent-writable job directory, only for at most `ci.waiver.max-failed-jobs` jobs, only for the one head SHA and CI run

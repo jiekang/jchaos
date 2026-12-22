@@ -16,6 +16,7 @@ import jchaos.config.Confidence;
 import jchaos.config.JchaosConfig;
 import jchaos.config.Mode;
 import jchaos.git.MirrorManager;
+import jchaos.github.CiJobNames;
 import jchaos.github.GitHubGateway;
 import jchaos.github.Labels;
 import jchaos.github.OpContext;
@@ -225,13 +226,12 @@ public class MergeGate {
         if ("success".equalsIgnoreCase(run.conclusion().orElse(""))) {
             return true;
         }
-        String failedJobs = run.failedJobsJson().orElse("[]");
-        return !failedJobs.contains("build-");
+        return CiEvidenceCollector.failedJobs(run).stream().noneMatch(CiJobNames::isBuild);
     }
 
     /**
-     * G4: Tier1 tests green on CI run for currentHeadSha (all test-* jobs succeeded, or every failed
-     * test-* job is covered by a CI waiver recorded in SQLite).
+     * G4: Tier1 tests green on CI run for currentHeadSha (all test jobs succeeded, or every failed
+     * test job is covered by a CI waiver recorded in SQLite).
      */
     public boolean evaluateG4(int prNumber, String currentHeadSha) {
         Optional<CiRun> runOpt = store.ciRun(prNumber, currentHeadSha);
@@ -246,7 +246,7 @@ public class MergeGate {
             return true;
         }
         List<String> failed = CiEvidenceCollector.failedJobs(run);
-        List<String> failedTests = failed.stream().filter(j -> j.startsWith("test-")).toList();
+        List<String> failedTests = failed.stream().filter(CiJobNames::isTest).toList();
         if (failedTests.isEmpty()) {
             return true;
         }
@@ -368,7 +368,7 @@ public class MergeGate {
             }
         }
 
-        // W4: at most ci.waiver.max-failed-jobs and none a build-* job
+        // W4: at most ci.waiver.max-failed-jobs and none a build job
         int maxFailed = (config != null && config.ci() != null && config.ci().waiver() != null)
                 ? config.ci().waiver().maxFailedJobs()
                 : 3;
@@ -376,7 +376,7 @@ public class MergeGate {
             return WaiverCheck.refuse("W4", Optional.of(target), Optional.of(result));
         }
         for (String jobName : failedJobs) {
-            if (jobName.startsWith("build-")) {
+            if (CiJobNames.isBuild(jobName)) {
                 return WaiverCheck.refuse("W4", Optional.of(target), Optional.of(result));
             }
         }

@@ -31,7 +31,7 @@ public class DefaultLaunchPlanner implements LaunchPlanner {
 
     @Override
     public Optional<LaunchRequest> plan(Job job, Optional<Candidate> candidate) {
-        if (job.kind() != JobKind.TRIAGE || candidate.isEmpty()) {
+        if (job.kind() != JobKind.TRIAGE || candidate.isEmpty() || candidate.get().status().isTerminal()) {
             return Optional.empty();
         }
         int timeoutMin = (int) JchaosConfig.timeoutOf(config.timeout(), job.kind()).toMinutes();

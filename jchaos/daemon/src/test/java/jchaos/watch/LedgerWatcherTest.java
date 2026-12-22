@@ -11,11 +11,13 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import jchaos.config.EnvSecrets;
 import jchaos.config.JchaosConfig;
 import jchaos.fakes.MutableClock;
 import jchaos.fakes.TestConfig;
+import jchaos.gate.CiTracker;
 import jchaos.github.DefaultGitHubGateway;
 import jchaos.github.Labels;
 import jchaos.model.CandidateStatus;
@@ -23,6 +25,8 @@ import jchaos.model.JobKind;
 import jchaos.model.JobState;
 import jchaos.model.TriageVerdict;
 import jchaos.store.Candidate;
+import jchaos.store.CandidatePatch;
+import jchaos.store.CiRun;
 import jchaos.store.Durability;
 import jchaos.store.Event;
 import jchaos.store.EventTypes;
@@ -478,5 +482,112 @@ class LedgerWatcherTest {
         assertThat(triageVerdicts.get(0).detailJson().orElseThrow())
                 .contains("\"outcome\":\"EXCLUDE\"")
                 .contains("\"security\":false");
+    }
+
+    @Test
+    void testMaxFixAttemptsReachedClosesCandidateAndCancelsActiveJobs() throws Exception {
+        JchaosConfig prodConfig = TestConfig.of(home, Map.of(
+                "jchaos.repo.slug", "jiekang/jchaos",
+                "jchaos.repo.base-branch", "master",
+                "jchaos.mode", "production",
+                "jchaos.limits.max-fix-attempts", "3"));
+        DefaultGitHubGateway prodGateway = new DefaultGitHubGateway(
+                prodConfig,
+                secrets,
+                store,
+                clock,
+                URI.create(wireMock.baseUrl()),
+                java.net.http.HttpClient.newHttpClient(),
+                java.time.Duration.ofSeconds(5),
+                java.time.Duration.ZERO,
+                d -> {});
+        CiTracker ciTracker = new CiTracker(store, prodGateway, prodConfig, clock);
+        LedgerWatcher prodWatcher = new LedgerWatcher(store, prodGateway, prodConfig, clock, null, ciTracker, null, null, null, null, null, null, null, null);
+
+        String bugId = "JDK-8212347";
+        String headSha = "1111111111111111111111111111111111111111";
+        String branch = "backport/JDK-8212347-fix";
+        int prNum = 101;
+
+        store.run(Durability.NORMAL, writer -> {
+            writer.insertCandidate(new NewCandidate(bugId, "A cool fix", "1111111111111111111111111111111111111111"));
+            writer.updateCandidate(bugId, Optional.empty(), CandidatePatch.create()
+                    .setStatus(CandidateStatus.FIXING)
+                    .setBranch(branch)
+                    .setPrNumber(prNum)
+                    .setIssueNumber(11));
+
+            // Insert 3 fix jobs to reach maxFixAttempts (3)
+            for (int i = 1; i <= 3; i++) {
+                String jid = "job-fix-" + i;
+                writer.insertJob(new NewJob(jid, bugId, JobKind.FIX, "fp-" + i, i));
+                if (i < 3) {
+                    writer.transitionJob(jid, JobState.QUEUED, JobPatch.to(JobState.FAILED).setFailureReason("failed"));
+                }
+            }
+            // Job 3 is still QUEUED
+
+            // Upsert a failed CI run for headSha
+            writer.upsertCiRun(new CiRun(
+                    prNum,
+                    headSha,
+                    OptionalLong.of(999L),
+                    Optional.empty(),
+                    Optional.of("completed"),
+                    Optional.of("failure"),
+                    Optional.of("[]"),
+                    T0));
+        });
+
+        stubControlIssueNotFound();
+        stubIssuesNotModified();
+        stubPullsNotModified();
+
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/git/ref/heads/" + branch))
+                .willReturn(aResponse().withStatus(200).withBody("{\"object\":{\"sha\":\"" + headSha + "\"}}")));
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/actions/runs?head_sha=" + headSha + "&event=push"))
+                .willReturn(aResponse().withStatus(200).withBody("{\"workflow_runs\":[]}")));
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/pulls/" + prNum))
+                .willReturn(aResponse().withStatus(200).withBody(String.format("""
+                        {
+                          "number": %d,
+                          "title": "Fix title",
+                          "body": "Fix body",
+                          "state": "open",
+                          "head": { "ref": "%s", "sha": "%s" },
+                          "base": { "ref": "master" },
+                          "labels": [],
+                          "updated_at": "2026-12-02T12:00:00Z"
+                        }
+                        """, prNum, branch, headSha))));
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/issues/" + prNum + "/comments?per_page=100"))
+                .willReturn(aResponse().withStatus(200).withBody("[]")));
+        wireMock.stubFor(post(urlEqualTo("/repos/jiekang/jchaos/issues/" + prNum + "/comments"))
+                .willReturn(aResponse().withStatus(201).withBody("{\"id\":1}")));
+        wireMock.stubFor(patch(urlEqualTo("/repos/jiekang/jchaos/pulls/" + prNum))
+                .willReturn(aResponse().withStatus(200).withBody("{\"number\":" + prNum + ",\"state\":\"closed\"}")));
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/issues/11"))
+                .willReturn(aResponse().withStatus(200).withBody("{\"number\":11,\"state\":\"open\",\"title\":\"title\",\"labels\":[]}")));
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/issues/11/comments?per_page=100"))
+                .willReturn(aResponse().withStatus(200).withBody("[]")));
+        wireMock.stubFor(post(urlEqualTo("/repos/jiekang/jchaos/issues/11/comments"))
+                .willReturn(aResponse().withStatus(201).withBody("{\"id\":2}")));
+        wireMock.stubFor(patch(urlEqualTo("/repos/jiekang/jchaos/issues/11"))
+                .willReturn(aResponse().withStatus(200).withBody("{\"number\":11,\"state\":\"closed\"}")));
+        wireMock.stubFor(put(urlEqualTo("/repos/jiekang/jchaos/issues/11/labels"))
+                .willReturn(aResponse().withStatus(200).withBody("[]")));
+
+        prodWatcher.tick();
+
+        Candidate candidate = store.candidate(bugId).orElseThrow();
+        assertThat(candidate.status()).isEqualTo(CandidateStatus.CLOSED);
+        assertThat(candidate.failureReason().orElse("")).contains("max_fix_attempts_reached");
+
+        Job cancelledJob = store.job("job-fix-3").orElseThrow();
+        assertThat(cancelledJob.state()).isEqualTo(JobState.CANCELLED);
+        assertThat(cancelledJob.failureReason().orElse("")).contains("max_fix_attempts_reached");
+
+        List<Event> cancelEvents = store.eventsByType(EventTypes.JOB_CANCELLED, 0, 10);
+        assertThat(cancelEvents).anyMatch(e -> e.jobId().filter("job-fix-3"::equals).isPresent());
     }
 }

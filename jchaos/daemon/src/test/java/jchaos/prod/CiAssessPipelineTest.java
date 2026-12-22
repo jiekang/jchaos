@@ -667,11 +667,26 @@ class CiAssessPipelineTest {
         cycle();
         cycle();
 
+        assertThat(fixJobs(UNRELATED)).as("a cancelled run is T14, not T8").isEmpty();
+        assertThat(store.candidate(UNRELATED).orElseThrow().ciRetriggers()).isEqualTo(1);
         assertThat(assessJobs(UNRELATED)).isEmpty();
         assertThat(evidence.entries()).isEmpty();
         assertThat(events(UNRELATED, EventTypes.CI_WAIVER_GRANTED)).isEmpty();
         assertThat(mergeGate.evaluateG4(pr.number(), pr.head())).isFalse();
         assertThat(gateway.mergedPulls).isEmpty();
+    }
+
+    @Test
+    void c5_aTimedOutRunIsRetriggeredAndNeverAssessedOrFixed() {
+        Pr pr = openApprovedPr(UNRELATED);
+        ciRun(pr.head(), pr.branch(), "timed_out", LINUX);
+
+        cycle();
+
+        assertThat(fixJobs(UNRELATED)).as("a timed-out run is T14, not T8").isEmpty();
+        assertThat(assessJobs(UNRELATED)).isEmpty();
+        assertThat(store.candidate(UNRELATED).orElseThrow().ciRetriggers()).isEqualTo(1);
+        assertThat(status(UNRELATED)).isEqualTo(CandidateStatus.REVIEWING);
     }
 
     @Test

@@ -3,6 +3,7 @@ package jchaos.gate.train;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -19,14 +20,18 @@ import jchaos.github.OpContext;
 import jchaos.github.UpdateBranchResult;
 import jchaos.model.CandidateStatus;
 import jchaos.model.JobKind;
+import jchaos.model.JobState;
 import jchaos.model.Ulid;
 import jchaos.pr.ResultProcessor;
 import jchaos.store.Candidate;
 import jchaos.store.CandidatePatch;
 import jchaos.store.Durability;
 import jchaos.store.EventTypes;
+import jchaos.store.Job;
+import jchaos.store.JobPatch;
 import jchaos.store.NewEvent;
 import jchaos.store.StateStore;
+import jchaos.store.StateWriter;
 import jchaos.watch.prereq.PrerequisiteService;
 import jchaos.watch.triggers.T7MergeDriftTrigger;
 import org.jboss.logging.Logger;
@@ -256,6 +261,7 @@ public class MergeTrain {
                 gateway.closePull(ctx, prNumber, "Fix ceiling reached during merge drift conflict");
                 store.run(Durability.NORMAL, writer -> {
                     writer.updateCandidate(candidate.bugId(), Optional.empty(), CandidatePatch.status(CandidateStatus.CLOSED).setFailureReason("fix_ceiling_drift"));
+                    cancelActiveJobs(writer, candidate.bugId(), "fix_ceiling_drift");
                 });
                 resultProcessor.closeCandidateIssue(candidate.bugId(), CandidateStatus.CLOSED, "Fix ceiling reached");
                 return true;
@@ -291,5 +297,27 @@ public class MergeTrain {
         }
 
         return false;
+    }
+
+    private void cancelActiveJobs(StateWriter writer, String bugId, String reason) {
+        Instant now = clock.instant();
+        for (Job job : writer.jobsOf(bugId)) {
+            if (job.state().isActive()) {
+                JobPatch patch = JobPatch.to(JobState.CANCELLED)
+                        .setFinishedAt(now)
+                        .setFailureReason(reason)
+                        .clearContainerId()
+                        .clearLeaseUntil()
+                        .clearNotBefore();
+                if (writer.transitionJob(job.jobId(), job.state(), patch)) {
+                    writer.appendEvent(NewEvent.of(EventTypes.JOB_CANCELLED)
+                            .bug(bugId)
+                            .job(job.jobId())
+                            .with("kind", job.kind().wire())
+                            .with("attempt", job.attempt())
+                            .with("reason", reason));
+                }
+            }
+        }
     }
 }

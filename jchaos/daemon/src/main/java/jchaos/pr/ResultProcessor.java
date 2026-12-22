@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -43,6 +44,7 @@ import jchaos.store.JobPatch;
 import jchaos.store.NewEvent;
 import jchaos.store.NewJob;
 import jchaos.store.StateStore;
+import jchaos.store.StateWriter;
 import jchaos.watch.prereq.PrerequisiteResolution;
 import jchaos.watch.prereq.PrerequisiteService;
 import jchaos.watch.triggers.T4ReviewTrigger;
@@ -219,6 +221,7 @@ public class ResultProcessor {
         store.run(Durability.NORMAL, writer -> {
             CandidatePatch patch = CandidatePatch.status(CandidateStatus.MERGED).setMergeCommit(mergeCommitSha);
             writer.updateCandidate(candidate.bugId(), Optional.empty(), patch);
+            cancelActiveJobs(writer, candidate.bugId(), "merged");
             writer.appendEvent(new NewEvent(
                     EventTypes.STATUS_CHANGED,
                     Optional.of(candidate.bugId()),
@@ -477,6 +480,7 @@ public class ResultProcessor {
             } else {
                 String reason = resolution.failureReason().orElse("cannot_backport");
                 writer.updateCandidate(candidate.bugId(), Optional.empty(), CandidatePatch.status(CandidateStatus.FAILED).setFailureReason(reason));
+                cancelActiveJobs(writer, candidate.bugId(), reason);
                 writer.appendEvent(new NewEvent(
                         EventTypes.STATUS_CHANGED,
                         Optional.of(candidate.bugId()),
@@ -533,6 +537,7 @@ public class ResultProcessor {
         gateway.closePull(ctx, prNumber, reason);
         store.run(Durability.NORMAL, writer -> {
             writer.updateCandidate(candidate.bugId(), Optional.empty(), CandidatePatch.status(CandidateStatus.CLOSED).setFailureReason(reason));
+            cancelActiveJobs(writer, candidate.bugId(), reason);
             writer.appendEvent(new NewEvent(
                     EventTypes.STATUS_CHANGED,
                     Optional.of(candidate.bugId()),
@@ -546,6 +551,7 @@ public class ResultProcessor {
     private void failCandidate(Candidate candidate, String reason) {
         store.run(Durability.NORMAL, writer -> {
             writer.updateCandidate(candidate.bugId(), Optional.empty(), CandidatePatch.status(CandidateStatus.FAILED).setFailureReason(reason));
+            cancelActiveJobs(writer, candidate.bugId(), reason);
             writer.appendEvent(new NewEvent(
                     EventTypes.STATUS_CHANGED,
                     Optional.of(candidate.bugId()),
@@ -554,6 +560,28 @@ public class ResultProcessor {
             ));
         });
         closeCandidateIssue(candidate.bugId(), CandidateStatus.FAILED, reason);
+    }
+
+    private void cancelActiveJobs(StateWriter writer, String bugId, String reason) {
+        Instant now = clock.instant();
+        for (Job job : writer.jobsOf(bugId)) {
+            if (job.state().isActive()) {
+                JobPatch patch = JobPatch.to(JobState.CANCELLED)
+                        .setFinishedAt(now)
+                        .setFailureReason(reason)
+                        .clearContainerId()
+                        .clearLeaseUntil()
+                        .clearNotBefore();
+                if (writer.transitionJob(job.jobId(), job.state(), patch)) {
+                    writer.appendEvent(NewEvent.of(EventTypes.JOB_CANCELLED)
+                            .bug(bugId)
+                            .job(job.jobId())
+                            .with("kind", job.kind().wire())
+                            .with("attempt", job.attempt())
+                            .with("reason", reason));
+                }
+            }
+        }
     }
 
     /**

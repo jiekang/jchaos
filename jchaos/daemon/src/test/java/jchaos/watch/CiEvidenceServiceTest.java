@@ -125,6 +125,15 @@ class CiEvidenceServiceTest extends CiEvidenceTestBase {
         assertThat(CiEvidenceService.assessable(failedRun("[\"build-linux-x64\"]"))).isFalse();
         assertThat(CiEvidenceService.assessable(failedRun())).isTrue();
     }
+    @Test
+    void jobNamesOfReusableWorkflowsAreClassified() {
+        assertThat(CiEvidenceService.assessable(failedRun("[\"macos-x64 / test (hs/tier1 serviceability)\"]"))).isTrue();
+        assertThat(CiEvidenceService.assessable(failedRun("[\"macos-x64 / build (debug)\"]"))).isFalse();
+        assertThat(CiEvidenceService.assessable(
+                failedRun("[\"macos-x64 / build (debug)\",\"macos-x64 / test (hs/tier1 gc)\"]"))).isFalse();
+    }
+
+
 
     @Test
     void aRunThatDidNotFailIsNotAssessed() {

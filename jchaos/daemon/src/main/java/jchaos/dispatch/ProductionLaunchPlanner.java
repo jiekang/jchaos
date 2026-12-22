@@ -116,6 +116,9 @@ public class ProductionLaunchPlanner implements LaunchPlanner {
 
     @Override
     public Optional<LaunchRequest> plan(Job job, Optional<Candidate> candidate) {
+        if (candidate.isPresent() && candidate.get().status().isTerminal()) {
+            return notYet(job, "the candidate is in terminal status " + candidate.get().status().wire());
+        }
         return switch (job.kind()) {
             case TRIAGE -> triage.plan(job, candidate);
             case AUTHOR -> candidate.flatMap(c -> planAuthor(job, c));

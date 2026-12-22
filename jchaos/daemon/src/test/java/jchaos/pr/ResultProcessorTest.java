@@ -205,4 +205,79 @@ class ResultProcessorTest {
         assertThat(fixJob).isPresent();
         assertThat(fixJob.get().attempt()).isEqualTo(1);
     }
+
+    @Test
+    void closeCandidateCancelsActiveJobs() {
+        String bugId = "JDK-8000002";
+        store.run(Durability.NORMAL, w -> {
+            w.insertCandidate(new NewCandidate(bugId, "Another bug", SHA_BASE));
+            w.updateCandidate(bugId, Optional.empty(), jchaos.store.CandidatePatch.status(CandidateStatus.REVIEWING)
+                    .setPrNumber(102)
+                    .setBranch("backport/JDK-8000002-another")
+                    .setIssueNumber(12));
+        });
+
+        String reviewJobId = "job-review-1";
+        String extraJobId = "job-fix-queued";
+        String json = """
+                {
+                  "schema": "jchaos.result.v1",
+                  "kind": "review",
+                  "bug_id": "JDK-8000002",
+                  "outcome": "REJECT",
+                  "head_sha": "1111111111111111111111111111111111111111",
+                  "summary": "Cannot be backported",
+                  "findings": [
+                    {
+                      "severity": "blocker",
+                      "file": "src/Main.java",
+                      "note": "Cannot be backported"
+                    }
+                  ]
+                }
+                """;
+
+        store.run(Durability.NORMAL, w -> {
+            w.insertJob(new NewJob(reviewJobId, bugId, JobKind.REVIEW, "fp1", 1));
+            w.transitionJob(reviewJobId, JobState.QUEUED, JobPatch.to(JobState.RUNNING));
+            w.transitionJob(reviewJobId, JobState.RUNNING, JobPatch.to(JobState.SUCCEEDED).setResultJson(json));
+
+            w.insertJob(new NewJob(extraJobId, bugId, JobKind.FIX, "fp2", 1));
+        });
+
+        processor.processCompletedJobs();
+
+        Candidate updated = store.candidate(bugId).orElseThrow();
+        assertThat(updated.status()).isEqualTo(CandidateStatus.CLOSED);
+
+        Job cancelledJob = store.job(extraJobId).orElseThrow();
+        assertThat(cancelledJob.state()).isEqualTo(JobState.CANCELLED);
+        assertThat(cancelledJob.failureReason().orElse("")).contains("Review rejected");
+
+        var events = store.eventsByType(jchaos.store.EventTypes.JOB_CANCELLED, 0, 10);
+        assertThat(events).anyMatch(e -> e.jobId().filter(extraJobId::equals).isPresent());
+    }
+
+    @Test
+    void recordMergedCancelsActiveJobs() {
+        String bugId = "JDK-8000003";
+        store.run(Durability.NORMAL, w -> {
+            w.insertCandidate(new NewCandidate(bugId, "Merged bug", SHA_BASE));
+            w.updateCandidate(bugId, Optional.empty(), jchaos.store.CandidatePatch.status(CandidateStatus.MERGING)
+                    .setPrNumber(103)
+                    .setBranch("backport/JDK-8000003-merged")
+                    .setIssueNumber(13));
+            w.insertJob(new NewJob("job-merged-queued", bugId, JobKind.FIX, "fp3", 1));
+        });
+
+        Candidate candidate = store.candidate(bugId).orElseThrow();
+        processor.recordMerged(candidate, "merge-commit-sha-123");
+
+        Candidate updated = store.candidate(bugId).orElseThrow();
+        assertThat(updated.status()).isEqualTo(CandidateStatus.MERGED);
+
+        Job cancelledJob = store.job("job-merged-queued").orElseThrow();
+        assertThat(cancelledJob.state()).isEqualTo(JobState.CANCELLED);
+        assertThat(cancelledJob.failureReason()).contains("merged");
+    }
 }

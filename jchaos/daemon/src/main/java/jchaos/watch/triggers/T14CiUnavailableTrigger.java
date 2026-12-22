@@ -6,7 +6,9 @@ import java.util.Optional;
 import jchaos.store.CiRun;
 
 /**
- * Trigger T14: Infrastructure CI faults: CI run did not start within start-timeout, was cancelled, or exceeded ci timeout (architecture 5.2, 8.3).
+ * Trigger T14: Infrastructure CI faults: CI run did not start within start-timeout, was cancelled or timed out
+ * (GitHub conclusion {@code cancelled} or {@code timed_out}), or did not complete within ci timeout
+ * (architecture 5.2, 8.3). T8 leaves these runs to T14.
  */
 public final class T14CiUnavailableTrigger {
 
@@ -30,8 +32,8 @@ public final class T14CiUnavailableTrigger {
      * @param pushTime         time the head SHA was pushed
      * @param ciRun            observed CI run, if any
      * @param now              current time
-     * @param startTimeout     start timeout (ci.start-timeout, default 15m)
-     * @param ciTimeout        completion timeout (ci.timeout, default 3h)
+     * @param startTimeout     start timeout (ci.start-timeout, default 30m)
+     * @param ciTimeout        completion timeout (ci.timeout, default 240m)
      * @param ciRetriggers     number of CI retriggers already used for this candidate
      * @param maxCiRetriggers  maximum CI retriggers allowed (limits.max-ci-retriggers, default 2)
      * @return Action to take
@@ -55,7 +57,7 @@ public final class T14CiUnavailableTrigger {
         } else {
             CiRun run = ciRun.get();
             String conclusion = run.conclusion().orElse("");
-            if ("cancelled".equalsIgnoreCase(conclusion)) {
+            if ("cancelled".equalsIgnoreCase(conclusion) || "timed_out".equalsIgnoreCase(conclusion)) {
                 fault = true;
             } else if (!"completed".equalsIgnoreCase(run.status().orElse(""))) {
                 if (Duration.between(pushTime, now).compareTo(ciTimeout) > 0) {

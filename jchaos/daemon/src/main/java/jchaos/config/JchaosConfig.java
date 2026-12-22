@@ -295,7 +295,7 @@ public interface JchaosConfig {
         @WithDefault("HIGH")
         Confidence minConfidence();
 
-        /** A run with more failed {@code test-*} jobs than this gets no waiver (W4). */
+        /** A run with more failed test jobs than this gets no waiver (W4). */
         @WithDefault("3")
         int maxFailedJobs();
     }

@@ -13,10 +13,10 @@ import java.util.OptionalLong;
  * @param baseSha        the base branch tip contained in the head
  * @param status         the GitHub run status, or {@code not_started} (set by the daemon, T14)
  * @param conclusion     the GitHub run conclusion
- * @param failedJobsJson JSON array of the failed {@code build-*} and {@code test-*} jobs
+ * @param failedJobsJson JSON array of the names of the failed jobs (build, test and others), as GitHub reports them
  * @param observedAt     when the daemon last read the run
  * @param waiverJobId    the {@code ci-assess} job whose verdict was accepted (W1 to W6), empty if no waiver (V2)
- * @param waivedJobsJson JSON array of the failed {@code test-*} job names the waiver covers, empty if no waiver (V2)
+ * @param waivedJobsJson JSON array of the failed test job names the waiver covers, empty if no waiver (V2)
  */
 public record CiRun(
         int prNumber,

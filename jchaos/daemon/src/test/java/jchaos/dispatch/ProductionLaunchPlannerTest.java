@@ -571,6 +571,45 @@ class ProductionLaunchPlannerTest {
         assertThat(planner.plan(queued(tag, JobKind.RELEASE), Optional.empty())).isEmpty();
     }
 
+    @Test
+    void plannerRefusesJobsOfTerminalCandidates() {
+        for (jchaos.model.CandidateStatus terminal : List.of(
+                jchaos.model.CandidateStatus.CLOSED,
+                jchaos.model.CandidateStatus.FAILED,
+                jchaos.model.CandidateStatus.EXCLUDED,
+                jchaos.model.CandidateStatus.MERGED)) {
+            String bugId = "JDK-999900" + terminal.ordinal();
+            store.run(Durability.NORMAL, w -> {
+                w.insertCandidate(new NewCandidate(bugId, "Fix test", UPSTREAM));
+                w.updateCandidate(bugId, Optional.empty(), CandidatePatch.status(terminal));
+            });
+            Candidate candidate = store.candidate(bugId).orElseThrow();
+            for (JobKind kind : List.of(JobKind.TRIAGE, JobKind.AUTHOR, JobKind.REVIEW, JobKind.FIX, JobKind.CI_ASSESS)) {
+                Job job = queued(bugId, kind);
+                assertThat(planner.plan(job, Optional.of(candidate))).isEmpty();
+            }
+        }
+    }
+
+    @Test
+    void defaultPlannerRefusesJobsOfTerminalCandidates() {
+        DefaultLaunchPlanner defaultPlanner = new DefaultLaunchPlanner(config, 8);
+        for (jchaos.model.CandidateStatus terminal : List.of(
+                jchaos.model.CandidateStatus.CLOSED,
+                jchaos.model.CandidateStatus.FAILED,
+                jchaos.model.CandidateStatus.EXCLUDED,
+                jchaos.model.CandidateStatus.MERGED)) {
+            String bugId = "JDK-888800" + terminal.ordinal();
+            store.run(Durability.NORMAL, w -> {
+                w.insertCandidate(new NewCandidate(bugId, "Fix test", UPSTREAM));
+                w.updateCandidate(bugId, Optional.empty(), CandidatePatch.status(terminal));
+            });
+            Candidate candidate = store.candidate(bugId).orElseThrow();
+            Job job = queued(bugId, JobKind.TRIAGE);
+            assertThat(defaultPlanner.plan(job, Optional.of(candidate))).isEmpty();
+        }
+    }
+
     // ---- fixtures
 
     private Candidate candidate(boolean withPr) {

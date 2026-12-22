@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import jchaos.config.JchaosConfig;
+import jchaos.github.CiJobNames;
 import jchaos.github.GitHubAuthException;
 import jchaos.github.RateLimitedException;
 import jchaos.model.CandidateStatus;
@@ -46,8 +47,8 @@ public class CiEvidenceService {
 
     /**
      * Whether the run is one whose failure can be assessed: completed with {@code failure}, with at least one failed
-     * job and every failed job a {@code test-*} job. This is the part of T15 that concerns the run (a failed
-     * {@code build-*} job, a cancelled or timed-out run never is); G1, the budget and the head are T15's own.
+     * job and every failed job a test job. This is the part of T15 that concerns the run (a failed
+     * build job, a cancelled or timed-out run never is); G1, the budget and the head are T15's own.
      */
     public static boolean assessable(CiRun run) {
         List<String> failed = CiEvidenceCollector.failedJobs(run);
@@ -55,7 +56,7 @@ public class CiEvidenceService {
                 && "completed".equalsIgnoreCase(run.status().orElse(""))
                 && "failure".equalsIgnoreCase(run.conclusion().orElse(""))
                 && !failed.isEmpty()
-                && failed.stream().allMatch(name -> name.startsWith("test-"));
+                && failed.stream().allMatch(CiJobNames::isTest);
     }
 
     /**

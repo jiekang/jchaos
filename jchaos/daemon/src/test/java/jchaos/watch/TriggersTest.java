@@ -298,4 +298,28 @@ class TriggersTest {
                 2);
         assertThat(act2).isEqualTo(T14CiUnavailableTrigger.Action.FAIL_CI_UNAVAILABLE);
     }
+
+    @Test
+    void aCancelledOrTimedOutRunIsT14AndNotT8() {
+        Candidate cand = candidate("JDK-8000001", CandidateStatus.REVIEWING);
+        for (String conclusion : List.of("cancelled", "timed_out")) {
+            CiRun run = new CiRun(
+                    101, SHA_A, java.util.OptionalLong.of(12345L), Optional.of(SHA_B), Optional.of("completed"),
+                    Optional.of(conclusion), Optional.of("[]"), T0);
+
+            assertThat(T8CiFailureTrigger.evaluate("job-12", cand, 101, SHA_A, Optional.of(run), 0, 3).action())
+                    .as("T8 on %s", conclusion).isEqualTo(T8CiFailureTrigger.Action.NONE);
+            assertThat(T8CiFailureTrigger.evaluate("job-12", cand, 101, SHA_A, Optional.of(run), 3, 3).action())
+                    .as("T8 at the ceiling on %s", conclusion).isEqualTo(T8CiFailureTrigger.Action.NONE);
+
+            Instant now = T0.plus(Duration.ofMinutes(1));
+            assertThat(T14CiUnavailableTrigger.evaluate(
+                            101, SHA_A, T0, Optional.of(run), now, Duration.ofMinutes(15), Duration.ofHours(3), 0, 2))
+                    .as("T14 on %s", conclusion).isEqualTo(T14CiUnavailableTrigger.Action.RETRIGGER_CI);
+            assertThat(T14CiUnavailableTrigger.evaluate(
+                            101, SHA_A, T0, Optional.of(run), now, Duration.ofMinutes(15), Duration.ofHours(3), 2, 2))
+                    .as("T14 without retriggers on %s", conclusion)
+                    .isEqualTo(T14CiUnavailableTrigger.Action.FAIL_CI_UNAVAILABLE);
+        }
+    }
 }

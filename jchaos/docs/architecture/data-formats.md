@@ -130,10 +130,10 @@ the indexes of V1) with the kind list extended, and adds two nullable columns to
 --   kind TEXT NOT NULL CHECK (kind IN ('triage', 'author', 'review', 'fix', 'ci-assess', 'release'))
 
 ALTER TABLE ci_runs ADD COLUMN waiver_job_id    TEXT;   -- the ci-assess job whose verdict was accepted (W1 to W6), NULL if no waiver
-ALTER TABLE ci_runs ADD COLUMN waived_jobs_json TEXT;   -- JSON array of the failed test-* job names the waiver covers
+ALTER TABLE ci_runs ADD COLUMN waived_jobs_json TEXT;   -- JSON array of the failed test job names the waiver covers
 ```
 
-G4 holds for a head SHA when the run's `test-*` jobs all succeeded, or when `waiver_job_id` is set and `waived_jobs_json`
+G4 holds for a head SHA when the run's test jobs all succeeded, or when `waiver_job_id` is set and `waived_jobs_json`
 equals the set of failed jobs of `failed_jobs_json`. The row is keyed by `(pr_number, head_sha)`, so a waiver cannot apply
 to any other head. The number of assessments of a PR is derived from the `jobs` rows (`kind = 'ci-assess'`), so no counter
 column is added.

@@ -89,7 +89,7 @@ The watcher only considers issues labelled `backport` and PRs from `backport/*` 
    changed, fetch its reviews, only to reconcile the reviews the daemon itself posted
    ([section 3.4.4](daemon-design.md#344-github-reconciliation-cases)). Human reviews and comments are ignored. For each PR whose latest head SHA
    has no completed result in `ci_runs`, fetch the GitHub Actions run and its jobs for that SHA ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)).
-   For a completed run whose failed jobs are all `test-*` jobs on an approved PR (T15), also fetch the logs of the failed jobs and the recent runs of the same workflow on other refs, which become the `ci-failure.log`, `ci-run.json`, and `ci-history.json` of the `ci-assess` job. The logs are first stored in the daemon-private `ci-evidence/` copy that W3 checks against ([section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver)).
+   For a completed run whose failed jobs are all test jobs on an approved PR (T15), also fetch the logs of the failed jobs and the recent runs of the same workflow on other refs, which become the `ci-failure.log`, `ci-run.json`, and `ci-history.json` of the `ci-assess` job. The logs are first stored in the daemon-private `ci-evidence/` copy that W3 checks against ([section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver)).
 3. **Local**: scan SQLite for jobs that completed since the last cycle and for candidates that became eligible.
 4. **Decide**: the watcher applies the trigger table ([section 5.2](jobs-and-scheduling.md#52-trigger-table)) and inserts `jobs` rows. Insertion is
    idempotent through a unique key `(bug_id, kind, trigger_fingerprint)`, so a repeated cycle never double-spawns.

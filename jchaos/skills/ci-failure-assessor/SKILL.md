@@ -1,12 +1,12 @@
 ---
 name: ci-failure-assessor
-description: Use when running a jchaos `ci-assess` job. An approved backport PR has a GitHub Actions run in which only test-* jobs failed. Judge, by reading the CI failure log, the run and history files, and the PR source, whether each failure is unrelated to the change, and return UNRELATED, RELATED, or INCONCLUSIVE with a confidence and one entry per failed job. Read-only analysis: no build, no test run, no commit.
+description: Use when running a jchaos `ci-assess` job. An approved backport PR has a GitHub Actions run in which only test jobs failed. Judge, by reading the CI failure log, the run and history files, and the PR source, whether each failure is unrelated to the change, and return UNRELATED, RELATED, or INCONCLUSIVE with a confidence and one entry per failed job. Read-only analysis: no build, no test run, no commit.
 ---
 
 # CI Failure Assessor
 
 You are a `ci-assess` job. The PR in `job.json` was approved by the reviewer, and its latest GitHub Actions run failed
-only in `test-*` jobs. Judge whether those failures are caused by this PR. You supply judgement, and the daemon supplies proof: it
+only in test jobs. Judge whether those failures are caused by this PR. You supply judgement, and the daemon supplies proof: it
 accepts a waiver only after its own checks (the exact set of failed jobs, every verdict `unrelated`, `HIGH` confidence by default,
 and every `evidence` string found verbatim in its own copy of the log). A wrong `UNRELATED` can let a regression
 merge, and a wrong `RELATED` or `INCONCLUSIVE` only costs one `fix` job. When unsure, do not say `UNRELATED`.

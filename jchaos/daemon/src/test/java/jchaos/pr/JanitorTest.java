@@ -19,10 +19,13 @@ import jchaos.git.MirrorManager;
 import jchaos.github.PullSnapshot;
 import jchaos.model.CandidateStatus;
 import jchaos.model.JobKind;
+import jchaos.model.JobState;
 import jchaos.model.TriageVerdict;
 import jchaos.store.Candidate;
 import jchaos.store.Durability;
+import jchaos.store.Job;
 import jchaos.store.NewCandidate;
+import jchaos.store.NewJob;
 import jchaos.store.SqliteStateStore;
 import jchaos.watch.prereq.PrerequisiteService;
 import org.junit.jupiter.api.AfterEach;
@@ -112,6 +115,7 @@ class JanitorTest {
                     .setPrNumber(300)
                     .setBranch("backport/JDK-8000010-fix")
                     .setIssueNumber(10));
+            w.insertJob(new NewJob("job-janitor-queued", bugId, JobKind.FIX, "fp-janitor", 1));
         });
 
         // PR is NOT found or closed in gateway
@@ -120,5 +124,9 @@ class JanitorTest {
         Candidate updated = store.candidate(bugId).orElseThrow();
         assertThat(updated.status()).isEqualTo(CandidateStatus.CLOSED);
         assertThat(updated.failureReason()).contains("pr_closed_externally");
+
+        Job cancelledJob = store.job("job-janitor-queued").orElseThrow();
+        assertThat(cancelledJob.state()).isEqualTo(JobState.CANCELLED);
+        assertThat(cancelledJob.failureReason()).contains("pr_closed_externally");
     }
 }

@@ -24,6 +24,7 @@ import jchaos.pr.ResultProcessor;
 import jchaos.store.Candidate;
 import jchaos.store.CiRun;
 import jchaos.store.Durability;
+import jchaos.store.Job;
 import jchaos.store.JobPatch;
 import jchaos.store.NewCandidate;
 import jchaos.store.NewJob;
@@ -218,8 +219,61 @@ class MergeTrainTest {
         assertThat(gateway.deletedBranches).contains(cand.branch().get());
     }
 
+    @Test
+    void closesCandidateAndCancelsActiveJobsOnDriftCeilingReached() {
+        String bugId = "JDK-8000006";
+        Candidate cand = new Candidate(
+                bugId,
+                "Drift conflict bug",
+                SHA_BASE,
+                false,
+                Optional.of(TriageVerdict.ACCEPT),
+                Optional.of("reason"),
+                CandidateStatus.REVIEWING,
+                OptionalInt.of(6),
+                Optional.of("backport/JDK-8000006-drift"),
+                OptionalInt.of(106),
+                0,
+                0,
+                Optional.empty(),
+                Optional.empty(),
+                T0,
+                T0);
+
+        store.run(Durability.NORMAL, w -> {
+            w.insertCandidate(new NewCandidate(bugId, cand.title(), SHA_BASE));
+            w.updateCandidate(bugId, Optional.empty(),
+                    jchaos.store.CandidatePatch.status(CandidateStatus.REVIEWING).setPrNumber(106).setBranch(cand.branch().get()).setIssueNumber(6));
+            // Simulate 3 previous fix jobs to hit max-fix-attempts (3)
+            for (int i = 1; i <= 3; i++) {
+                String jid = "fix-job-" + i;
+                w.insertJob(new NewJob(jid, bugId, JobKind.FIX, "fp" + i, i));
+                w.transitionJob(jid, JobState.QUEUED, JobPatch.to(JobState.FAILED).setFailureReason("failed"));
+            }
+            // And a currently queued fix job
+            w.insertJob(new NewJob("fix-job-active", bugId, JobKind.FIX, "fp-active", 4));
+        });
+
+        gateway.remoteBranchesMap.put(cand.branch().get(), SHA_HEAD);
+        // Not a clean merge to trigger merge drift conflict
+        mirror.cleanMergeResult = false;
+        gateway.updateBranchResults.put(106, jchaos.github.UpdateBranchResult.CONFLICT);
+
+        boolean advanced = train.advanceTrain();
+        assertThat(advanced).isTrue();
+
+        Candidate updated = store.candidate(bugId).orElseThrow();
+        assertThat(updated.status()).isEqualTo(CandidateStatus.CLOSED);
+        assertThat(updated.failureReason()).contains("fix_ceiling_drift");
+
+        Job cancelledJob = store.job("fix-job-active").orElseThrow();
+        assertThat(cancelledJob.state()).isEqualTo(JobState.CANCELLED);
+        assertThat(cancelledJob.failureReason()).contains("fix_ceiling_drift");
+    }
+
     private static class FakeTrainMirror extends GitMirrorManager {
         final Set<String> ancestors = new java.util.HashSet<>();
+        boolean cleanMergeResult = true;
 
         FakeTrainMirror(Path home, jchaos.fakes.MutableClock clock) {
             super(
@@ -237,7 +291,7 @@ class MergeTrainTest {
         @Override public Optional<String> resolve(String ref) { return Optional.of(ref); }
         @Override public boolean exists(String sha) { return true; }
         @Override public boolean isAncestor(String ancestor, String descendant) { return ancestors.contains(ancestor + "->" + descendant); }
-        @Override public boolean checkCleanMerge(String headSha, String baseRef) { return true; }
+        @Override public boolean checkCleanMerge(String headSha, String baseRef) { return cleanMergeResult; }
         @Override public List<String> parents(String sha) { return List.of(SHA_BASE); }
         @Override public boolean isEmptyCommit(String sha) { return false; }
     }

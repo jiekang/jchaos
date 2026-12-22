@@ -60,7 +60,7 @@ settings. No HTTP extension is on the classpath, so the daemon has no listener (
 | `ci.timeout` | `240m` | Longest wait for a CI run on a head SHA to complete. For a PR, it is a CI fault handled by T14 (retrigger, then `CI_UNAVAILABLE`), and for a release branch it is `timed_out` and a verification failure |
 | `ci.waiver.enabled` | `true` | Whether the daemon launches `ci-assess` jobs (T15) and honours CI waivers ([section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver)). `false` restores the strict G4 with no agent involved. Read at startup only |
 | `ci.waiver.min-confidence` | `HIGH` | Lowest `confidence` of a `ci-assess` result that can grant a waiver (`HIGH`, `MEDIUM`, or `LOW`). Anything below `HIGH` accepts more risk, and the daemon logs a warning at startup |
-| `ci.waiver.max-failed-jobs` | `3` | A run with more failed `test-*` jobs than this gets no waiver (W4), because many failures are more likely a real regression or a systemic fault |
+| `ci.waiver.max-failed-jobs` | `3` | A run with more failed test jobs than this gets no waiver (W4), because many failures are more likely a real regression or a systemic fault |
 | `ci.history-runs` | `10` | How many recent completed runs of the workflow on other refs the daemon lists for each failed job name in `ci-history.json` |
 | `ci.start-timeout` | `30m` | Longest wait after a push for a CI run to appear for the head SHA. Past it, the run counts as `not_started` (T14 for a PR, a verification failure for a release branch) |
 

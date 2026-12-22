@@ -62,7 +62,7 @@ Review has two independent layers. The reviewer agent supplies judgement, and th
 API compatibility, and returns a verdict with findings. The daemon posts the findings as a PR review.
 
 **Build and test gate (GitHub Actions).** The build and test gate is the repository's existing OpenJDK workflow
-`OpenJDK GHA Sanity Checks` ([`main.yml`](../../../.github/workflows/main.yml), which calls `build-*.yml` and `test.yml`).
+`OpenJDK GHA Sanity Checks` ([`main.yml`](../../../.github/workflows/main.yml), which calls the reusable workflows `build-*.yml` and `test.yml`).
 The daemon does not run builds or tests for PRs and adds no workflow of its own.
 
 * **Trigger**: the workflow runs on `push` to every branch except `master` and `pr/*`. Each push of a `backport/*`
@@ -79,6 +79,12 @@ The daemon does not run builds or tests for PRs and adds no workflow of its own.
 * **Reading results**: during each watch cycle ([section 4.4](state-model.md#44-watch-cycle-every-60-s)) the Gateway lists workflow runs for the PR head SHA
   (`GET /repos/{r}/actions/runs?head_sha=...&event=push`, with ETag), then lists the jobs of the matching run. Results
   are recorded in the `ci_runs` table. The gate trusts only these GitHub-reported conclusions, never agent claims.
+* **Build and test jobs**: the daemon classifies a job by the name GitHub reports for it. A job called from a reusable
+  workflow is named `<caller name> / <job name>`, so the jobs of `main.yml` are named like `linux-x64 / build (debug)`
+  and `macos-x64 / test (hs/tier1 serviceability)`. A **build job** is a job whose name is `build-*`, or whose job
+  name (the part after ` / `, or the whole name if there is none) is `build` or starts with `build (`. A **test job**
+  is the same with `test` and `test (`. Any other job (such as `Select platforms`) is neither: it is not assessed or
+  waived, and G3 and G4 do not read it (a run whose only failed job is such a job passes G3 and G4, and T15 does not apply to it). The classification is `CiJobNames`; it never looks at the part before ` / `.
 * **Failure evidence**: for a failed job the Gateway downloads the job log. It is written to the `fix` job directory as
   `ci-failure.log` and treated as untrusted data, since the agent has no GitHub access.
 
@@ -88,8 +94,8 @@ The daemon does not run builds or tests for PRs and adds no workflow of its own.
 |------|-------|
 | G1 Reviewer verdict | Latest `review` job for this head SHA (or for a daemon-made sync commit, see the merge train below) returned `APPROVE`, with no `blocker` or `major` findings, and a `tests` object whose `status` is `pass`, or `skipped` with a reason in `summary` (never `fail`). The reviewer re-runs the `tests.targets` of the author's result and reports the evidence ([section 7.3](agent-containers.md#73-resultjson-contract)) |
 | G2 Clean apply | The branch merges onto the current `master` tip with no conflict (the daemon tests this in a scratch worktree) |
-| G3 Clean build | The `OpenJDK GHA Sanity Checks` run for this head SHA completed, and every `build-*` job concluded `success` |
-| G4 Tier1 green | On that same run, every `test-*` job concluded `success`, **or** every failed `test-*` job is covered by a **CI waiver** for this head SHA and run ([section 8.3.1](#831-ci-assessment-and-the-ci-waiver)). There is **no baseline tolerance**: a failure that exists on `master` or elsewhere is not forgiven by the gate itself, only by a waiver. A waiver never covers a `build-*` job, so G3 is always strict. A release meets the same condition **without any waiver** ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)), so a tree that passed the gate can still fail the release for a CI reason (a waived flake that fails again, or environment drift) |
+| G3 Clean build | The `OpenJDK GHA Sanity Checks` run for this head SHA completed, and no build job failed (G3 fails on any failed, cancelled, or timed-out build job) |
+| G4 Tier1 green | On that same run, every test job concluded `success`, **or** every failed test job is covered by a **CI waiver** for this head SHA and run ([section 8.3.1](#831-ci-assessment-and-the-ci-waiver)). There is **no baseline tolerance**: a failure that exists on `master` or elsewhere is not forgiven by the gate itself, only by a waiver. A waiver never covers a build job, so G3 is always strict. A release meets the same condition **without any waiver** ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)), so a tree that passed the gate can still fail the release for a CI reason (a waived flake that fails again, or environment drift) |
 | G5 Freshness | The head SHA verified by G1 to G4 is still the PR head at merge time (checked immediately before merging) and already contains the current `master` tip |
 
 There is no human gate: human labels, reviews, and comments on a PR are ignored.
@@ -113,7 +119,7 @@ PR opener). `Reviewed-by` lines are never added, and `.jcheck` is not
 enforced. A gate that fails for a plausibly fixable reason triggers T8 or T7. A gate that cannot pass becomes a closure.
 
 **CI failures and retriggering.** A failing CI job is never tolerated by the gate on its own. When the PR is
-`review:approved` at this head and only `test-*` jobs failed, T15 first starts a `ci-assess` job that may grant a
+`review:approved` at this head and only test jobs failed, T15 first starts a `ci-assess` job that may grant a
 waiver ([section 8.3.1](#831-ci-assessment-and-the-ci-waiver)). In every other case, and whenever no waiver is
 granted, T8 starts a `fix` job with `ci-failure.log`, and
 the fix agent first judges whether the failure is related to the PR. If it is, the agent fixes it as for any
@@ -126,8 +132,9 @@ code, or the ceiling of `limits.max-fix-attempts` closes the PR. Every `fix` job
 `CI_UNRELATED`, counts toward that ceiling.
 
 **CI unavailable (T14).** A run that never starts within `ci.start-timeout` of the push (no run for the head SHA is
-listed), is cancelled by anything other than the superseding push of a newer head, or exceeds `ci.timeout` is an
-infrastructure fault, not a PR fault. It has no failed job and no log, so no `fix` job runs. The daemon pushes the same
+listed), concludes `cancelled` or `timed_out`, or does not complete within `ci.timeout` is an
+infrastructure fault, not a PR fault. T8 never fires for such a run, and a run cancelled by the superseding push of a
+newer head belongs to the older head, which is not read. There is nothing for an agent to fix, so no `fix` job runs. The daemon pushes the same
 empty `Retrigger CI` commit as above (a sync commit, so G1 carries over), counted against `limits.max-ci-retriggers`
 together with the `CI_UNRELATED` retriggers. When none is left, the daemon closes the PR with a comment and the
 candidate becomes `failed` with `failure_reason = "CI_UNAVAILABLE"`.
@@ -143,7 +150,7 @@ cannot mark anything: it returns a verdict, and the **daemon** decides whether t
 
 ```mermaid
 flowchart TD
-    CI["CI run for head SHA completes with failures"] --> Q{"Only test-* jobs failed,<br/>PR approved (G1) at this head,<br/>assessment budget left?"}
+    CI["CI run for head SHA completes with failures"] --> Q{"Only test jobs failed,<br/>PR approved (G1) at this head,<br/>assessment budget left?"}
     Q -- "no" --> T8["T8: fix job (as before)"]
     Q -- "yes" --> A["T15: ci-assess job (read-only analysis)"]
     A --> V{"Daemon checks W1 to W6<br/>(outcome UNRELATED, HIGH confidence,<br/>every failed job covered, evidence verbatim)"}
@@ -153,7 +160,7 @@ flowchart TD
 ```
 
 **Trigger (T15).** The CI run for the PR head has completed with `conclusion = failure`, **every** failed job is a
-`test-*` job (a failed `build-*` job is never assessed and follows T8, and a cancelled, timed-out, or never-started
+test job (a failed build job is never assessed and follows T8, and a cancelled, timed-out, or never-started
 run follows T14), the latest `review` verdict for this head (or carried over to it) is
 `APPROVE` (G1, the `review:approved` state), `ci.waiver.enabled` is `true`, and fewer than `limits.max-ci-assessments`
 (default 3) `ci-assess` jobs have run for the PR. A PR that is not yet approved never reaches T15: its failure
@@ -188,7 +195,7 @@ exhaustion), and whether the history shows the same failure on refs that do not 
 | W1 | The `ci-assess` job `SUCCEEDED` and its `(pr_number, head_sha, run_id)` come from the daemon's own `job_started` event, never from files in the job directory ([section 7.5.4](agent-containers.md#754-implementation-notes-and-deviations-wp24-and-wp25-jchaossupervisor)) |
 | W2 | `outcome` is `UNRELATED` and `confidence` is at least `ci.waiver.min-confidence` (default `HIGH`, the only level that qualifies by default) |
 | W3 | `failures[]` covers **exactly** the failed jobs of `ci_runs.failed_jobs_json` (same set), every entry is `unrelated`, and each `evidence` excerpt appears verbatim (whitespace-normalised) in that job's section of the daemon's private copy of `ci-failure.log`, never the file in the job directory (a missing private copy refuses the waiver). An invented quotation refuses the waiver |
-| W4 | At most `ci.waiver.max-failed-jobs` (default 3) jobs failed, and none of them is a `build-*` job |
+| W4 | At most `ci.waiver.max-failed-jobs` (default 3) jobs failed, and none of them is a build job |
 | W5 | The head SHA is still the PR head and G1 still holds at it (G5 re-checks this at merge time) |
 | W6 | The daemon runs in production mode and `ci.waiver.enabled` is `true` |
 
@@ -207,7 +214,7 @@ does **not** become `failed`, and T8 proceeds.
 * It applies to **one head SHA and one CI run**. Any new head (a `fix` commit, an `update-branch` commit, or a
   retrigger commit) starts a new CI run with no waiver, and the label is removed on any push. A waiver never carries
   over to a sync commit, unlike G1.
-* It covers `test-*` jobs only. A failed `build-*` job, a cancelled or timed-out run, and a run that never started are
+* It covers test jobs only. A failed build job, a cancelled or timed-out run, and a run that never started are
   never waived.
 * It does **not** change the release: the CI run of a release branch must be fully green, with no waiver and no
   assessment ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)).
