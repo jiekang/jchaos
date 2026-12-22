@@ -24,6 +24,7 @@
 
 #include "precompiled.hpp"
 #include "jvm.h"
+#include "classfile/defaultMethods.hpp"
 #include "classfile/javaClasses.hpp"
 #include "classfile/systemDictionary.hpp"
 #include "classfile/vmSymbols.hpp"
@@ -64,7 +65,7 @@ bool klassVtable::is_preinitialized_vtable() {
 // treated as any other public method in C for method over-ride purposes.
 void klassVtable::compute_vtable_size_and_num_mirandas(
     int* vtable_length_ret, int* num_new_mirandas,
-    GrowableArray<Method*>* all_mirandas, const Klass* super,
+    GrowableArray<MirandaMethodRef>* all_mirandas, const Klass* super,
     Array<Method*>* methods, AccessFlags class_flags, u2 major_version,
     Handle classloader, Symbol* classname, Array<Klass*>* local_interfaces,
     TRAPS) {
@@ -842,7 +843,7 @@ bool klassVtable::is_miranda(Method* m, Array<Method*>* class_methods,
 // all_mirandas will be the set of all mirandas applicable to this class
 // including all defined in superclasses.
 void klassVtable::add_new_mirandas_to_lists(
-    GrowableArray<Method*>* new_mirandas, GrowableArray<Method*>* all_mirandas,
+    GrowableArray<Method*>* new_mirandas, GrowableArray<MirandaMethodRef>* all_mirandas,
     Array<Method*>* current_interface_methods, Array<Method*>* class_methods,
     Array<Method*>* default_methods, const Klass* super, bool is_interface) {
 
@@ -870,7 +871,7 @@ void klassVtable::add_new_mirandas_to_lists(
           new_mirandas->append(im);
         }
         if (all_mirandas != NULL) {
-          all_mirandas->append(im);
+          all_mirandas->append(MirandaMethodRef(im));
         }
       }
     }
@@ -878,7 +879,7 @@ void klassVtable::add_new_mirandas_to_lists(
 }
 
 void klassVtable::get_mirandas(GrowableArray<Method*>* new_mirandas,
-                               GrowableArray<Method*>* all_mirandas,
+                               GrowableArray<MirandaMethodRef>* all_mirandas,
                                const Klass* super,
                                Array<Method*>* class_methods,
                                Array<Method*>* default_methods,

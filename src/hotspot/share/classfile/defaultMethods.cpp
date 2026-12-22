@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2018, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -607,7 +607,7 @@ static bool already_in_vtable_slots(GrowableArray<EmptyVtableSlot*>* slots, Meth
 }
 
 static GrowableArray<EmptyVtableSlot*>* find_empty_vtable_slots(
-    InstanceKlass* klass, const GrowableArray<Method*>* mirandas, TRAPS) {
+    InstanceKlass* klass, const GrowableArray<MirandaMethodRef>* mirandas, TRAPS) {
 
   assert(klass != NULL, "Must be valid class");
 
@@ -615,7 +615,7 @@ static GrowableArray<EmptyVtableSlot*>* find_empty_vtable_slots(
 
   // All miranda methods are obvious candidates
   for (int i = 0; i < mirandas->length(); ++i) {
-    Method* m = mirandas->at(i);
+    Method* m = mirandas->at(i).resolve();
     if (!already_in_vtable_slots(slots, m)) {
       slots->append(new EmptyVtableSlot(m));
     }
@@ -782,7 +782,7 @@ static void create_default_methods( InstanceKlass* klass,
 // overpass method that throws an exception and add it to the klass methods list.
 // The JVM does not create bridges nor handle generic signatures here.
 void DefaultMethods::generate_default_methods(
-    InstanceKlass* klass, const GrowableArray<Method*>* mirandas, TRAPS) {
+    InstanceKlass* klass, const GrowableArray<MirandaMethodRef>* mirandas, TRAPS) {
   assert(klass != NULL, "invariant");
 
   // This resource mark is the bound for all memory allocation that takes
