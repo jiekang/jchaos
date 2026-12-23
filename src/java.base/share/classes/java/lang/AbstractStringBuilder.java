@@ -30,6 +30,7 @@ import java.util.Arrays;
 import java.util.Spliterator;
 import java.util.stream.IntStream;
 import java.util.stream.StreamSupport;
+import jdk.internal.vm.annotation.ForceInline;
 
 import static java.lang.String.COMPACT_STRINGS;
 import static java.lang.String.UTF16;
@@ -1620,6 +1621,7 @@ abstract class AbstractStringBuilder implements Appendable, CharSequence {
         return COMPACT_STRINGS ? coder : UTF16;
     }
 
+    @ForceInline
     final boolean isLatin1() {
         return COMPACT_STRINGS && coder == LATIN1;
     }
