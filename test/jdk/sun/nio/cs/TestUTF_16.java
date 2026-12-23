@@ -24,7 +24,7 @@
 /* @test
    @bug 4403848 6348426 6407730 8398314
    @summary Check correctness of the UTF-16 converter in all its flavors
-   @run junit ${test.main.class}
+   @run junit TestUTF_16
  */
 
 import org.junit.jupiter.api.Test;
