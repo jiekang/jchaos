@@ -353,7 +353,10 @@ public class ResultProcessor {
         if (result.outcome() == Outcome.APPROVE) {
             boolean cleanFindings = result.findings().stream()
                     .noneMatch(f -> "blocker".equalsIgnoreCase(f.severity()) || "major".equalsIgnoreCase(f.severity()));
-            if (cleanFindings) {
+            // The verdict only counts for the head it reviewed: a newer head has not been approved
+            boolean reviewedHeadIsCurrent = !headSha.isBlank()
+                    && gateway.pull(prNumber).filter(p -> headSha.equals(p.headSha())).isPresent();
+            if (cleanFindings && reviewedHeadIsCurrent) {
                 gateway.setPullLabels(ctx, prNumber, LabelMirror.pullLabelsFor(true, false, candidate.security()));
             }
         } else if (result.outcome() == Outcome.REQUEST_CHANGES) {

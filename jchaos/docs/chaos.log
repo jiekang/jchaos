@@ -282,10 +282,19 @@ Remove the DefaultLaunchPlanner and move things into ProductionLaunchPlanner.
 
 Change jchaos daemon to rerun failed jobs instead of everything for the GitHub Actions CI. Update docs as well for the new token permissions. It is fine to grant Actions write. This should apply to everywhere a GitHub Action CI run is being checked.
 
+Remove mac from GH actions on master branch
+
+Fix review result processing to only apply review:approved label to a PR if:The latest review job for the current head SHA returned APPROVE
+
 TODO
 
 Feed ci failure into the review/fix loop
 
 Update GH user for commits
 
-Remove mac x64 from GH actions
+Improve logging in GH PR/Issue
+
+Improve logging via jchaosctl
+
+
+
