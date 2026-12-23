@@ -109,6 +109,6 @@ public class ECPoint {
      */
     public int hashCode() {
         if (this == POINT_INFINITY) return 0;
-        return x.hashCode() << 5 + y.hashCode();
+        return (x.hashCode() << 5) + y.hashCode();
     }
 }
