@@ -24,7 +24,7 @@
 /*
  * @test
  * @author weijun.wang
- * @bug 8242151
+ * @bug 8242151 8399394
  * @summary Testing keytool
  *
  * Run through autotest.sh and manualtest.sh
@@ -65,6 +65,10 @@
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.security.KeyStore;
+
+import sun.security.util.DerOutputStream;
+import sun.security.util.DerValue;
+import sun.security.util.KnownOIDs;
 import sun.security.x509.*;
 import java.io.*;
 import java.security.KeyPairGenerator;
@@ -1592,6 +1596,18 @@ public class KeyToolTest {
         testOK("", pre+"oid1 -ext 1.2.3:critical=0102");
         testOK("", pre+"oid2 -ext 1.2.3");
         testOK("", pre+"oid12 -ext 1.2.3 -ext 1.2.4=01:02:03");
+
+        // 8399394: X509CertImpl::getExtendedKeyUsageExtension casts
+        DerOutputStream ekuOids = new DerOutputStream();
+        ekuOids.putOID(ObjectIdentifier.of(KnownOIDs.serverAuth));
+        DerOutputStream ekuSeq = new DerOutputStream();
+        ekuSeq.write(DerValue.tag_Sequence, ekuOids);
+        byte[] eku = ekuSeq.toByteArray();
+        StringBuilder ekuHex = new StringBuilder();
+        for (byte b : eku) {
+            ekuHex.append(String.format("%02x", b));
+        }
+        testOK("", pre+"oid123 -ext 2.5.29.37:critical=" + ekuHex);
 
         ks = loadStore("x.jks", "changeit", "JKS");
         class CheckOid {
