@@ -34,9 +34,10 @@ import jdk.test.lib.process.OutputAnalyzer;
 
 public class MaxMetaspaceSizeOOMEWithHeapDumpTest {
     public static void main(String... args) throws Exception {
-        ProcessBuilder pb = ProcessTools.createLimitedTestJavaProcessBuilder(
+        ProcessBuilder pb = ProcessTools.createJavaProcessBuilder(
             "-Xshare:off",
-            "-XX:MaxMetaspaceSize=128K",
+            "-XX:InitialBootClassLoaderMetaspaceSize=32K",
+            "-XX:MaxMetaspaceSize=2M",
             "-XX:+HeapDumpOnOutOfMemoryError",
             "-version");
         OutputAnalyzer output = new OutputAnalyzer(pb.start());
