@@ -35,6 +35,7 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 import jdk.internal.HotSpotIntrinsicCandidate;
+import jdk.internal.vm.annotation.ForceInline;
 
 import static java.lang.String.LATIN1;
 import static java.lang.String.UTF16;
@@ -42,6 +43,7 @@ import static java.lang.String.checkOffset;
 
 final class StringLatin1 {
 
+    @ForceInline
     public static char charAt(byte[] value, int index) {
         if (index < 0 || index >= value.length) {
             throw new StringIndexOutOfBoundsException(index);
