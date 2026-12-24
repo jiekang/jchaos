@@ -206,6 +206,12 @@ public:
     int lop = Opcode();
     return (lop == Op_LoadUB) || (lop == Op_LoadUS);
   }
+  // BasicType of the loaded value, with narrow oops and klasses reported as T_ADDRESS
+  // so that it matches the type recorded in value Phis by PhaseMacroExpand::value_from_mem_phi().
+  BasicType value_basic_type() const {
+    BasicType bt = memory_type();
+    return (bt == T_NARROWOOP || bt == T_NARROWKLASS) ? T_ADDRESS : bt;
+  }
 
   // Polymorphic factory method:
   static Node* make(PhaseGVN& gvn, Node *c, Node *mem, Node *adr,
