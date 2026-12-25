@@ -12,7 +12,7 @@ import jchaos.podman.PodmanClient;
  * The internal network {@code network.name} and the allowlist proxy (architecture 7.2 "Network egress", 10.2): every
  * exact host of {@code proxy.allowed-hosts} is reachable through the proxy and {@link #DENIED_HOST} is refused.
  * Wildcard entries ({@code *.example.com}) cannot be probed and are skipped; at least one exact host is required. Run
- * by {@code doctor} and at startup. Only fake-executable tests exist until WP7.2 verifies it against a real proxy.
+ * by {@code doctor} and at startup. Its unit tests use a fake {@code podman} executable; the real proxy is verified by {@code doctor} on a deployed host.
  */
 @ApplicationScoped
 public class EgressProxyCheck implements DoctorCheck {

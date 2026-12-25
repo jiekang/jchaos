@@ -39,7 +39,7 @@ import jchaos.watch.triggers.T7MergeDriftTrigger;
 import org.jboss.logging.Logger;
 
 /**
- * Merge train managing sequential PR branch synchronization and squash merging (architecture 8.3, WP4.6).
+ * Merge train managing sequential PR branch synchronization and squash merging (architecture 8.3).
  */
 @ApplicationScoped
 public class MergeTrain {

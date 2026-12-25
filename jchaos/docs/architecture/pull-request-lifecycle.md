@@ -60,22 +60,24 @@ When an `author` job returns `READY`, the daemon:
 Review has two independent layers. The reviewer agent supplies judgement, and the daemon supplies proof.
 
 **Reviewer agent** (`review` job): compares the diff to the upstream commit for semantic fidelity, checks JDK 11
-API compatibility, and returns a verdict with findings. The daemon posts the findings as a PR review.
+API compatibility, and returns a verdict with findings. It ignores commit message formatting (the daemon builds the final
+squash commit message) and may exit early on `REQUEST_CHANGES` without running the full test suite to conserve turns
+and cost. The daemon posts the findings as a PR review.
 
 **Build and test gate (GitHub Actions).** The build and test gate is the repository's existing OpenJDK workflow
-`OpenJDK GHA Sanity Checks` ([`main.yml`](../../../.github/workflows/main.yml), which calls the reusable workflows `build-*.yml` and `test.yml`).
+`OpenJDK GHA Sanity Checks` (`.github/workflows/main.yml` on `master`, which calls the reusable workflows `build-*.yml` and `test.yml`).
 The daemon does not run builds or tests for PRs and adds no workflow of its own.
 
-* **Trigger**: the workflow runs on `push` to every branch except `master` and `pr/*`. Each push of a `backport/*`
+* **Trigger**: the workflow runs on `push` to every branch except `master` and `pr/*` (`branches-ignore: [master, pr/*]`). Each push of a `backport/*`
   branch therefore starts a run automatically, and so do the push of a `release/*` branch ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging))
   and of a `release-prep/*` branch ([section 5.4.2](jobs-and-scheduling.md#542-version-bump)). Pushes to `master` (including the daemon's squash merges) and tag pushes
   start **no** run. This is acceptable because the gate is strict and the merge train guarantees that the tree that
   lands on `master` is exactly the tree that CI verified (G5). The
-  workflow has no `pull_request` trigger, so the run is looked up by head SHA, not by PR. Its `concurrency` group cancels
-  a superseded run on the same ref, so only the run for the latest head SHA counts.
+  workflow has no `pull_request` trigger, so the run is looked up by head SHA, not by PR. Its `concurrency` group
+  (`build-${{ github.ref }}`) cancels a superseded run on the same ref, so only the run for the latest head SHA counts.
 * **Scope**: build jobs for the selected platforms (linux-x64, linux-x86, the linux-x64 variants, cross-compile,
   macOS, Windows) and `jtreg` tier1 test jobs (`jdk/tier1` parts 1 to 3, `langtools/tier1`, `hs/tier1` groups) on the
-  platforms that have test jobs. Platform selection is the workflow's own (`JDK_SUBMIT_PLATFORMS`). The `JDK_SUBMIT_FILTER`
+  platforms that have test jobs. Platform selection is the workflow's own (`JDK_SUBMIT_PLATFORMS`); if strict CI becomes too flaky or costly, `JDK_SUBMIT_PLATFORMS` can be restricted via configuration without code changes. The `JDK_SUBMIT_FILTER`
   secret must be unset, otherwise only `submit/*` branches run.
 * **Reading results**: during each watch cycle ([section 4.4](state-model.md#44-watch-cycle-every-60-s)) the Gateway lists workflow runs for the PR head SHA
   (`GET /repos/{r}/actions/runs?head_sha=...&event=push`, with ETag), then lists the jobs of the matching run. Results
@@ -201,7 +203,7 @@ exhaustion), and whether the history shows the same failure on refs that do not 
 
 | # | Condition |
 |---|-----------|
-| W1 | The `ci-assess` job `SUCCEEDED` and its `(pr_number, head_sha, run_id)` come from the daemon's own `job_started` event, never from files in the job directory ([section 7.5.4](agent-containers.md#754-implementation-notes-and-deviations-wp24-and-wp25-jchaossupervisor)) |
+| W1 | The `ci-assess` job `SUCCEEDED` and its `(pr_number, head_sha, run_id)` come from the daemon's own `job_started` event, never from files in the job directory ([section 7.5.4](agent-containers.md#754-implementation-notes-and-deviations-jchaossupervisor)) |
 | W2 | `outcome` is `UNRELATED` and `confidence` is at least `ci.waiver.min-confidence` (default `HIGH`, the only level that qualifies by default) |
 | W3 | `failures[]` covers **exactly** the failed jobs of `ci_runs.failed_jobs_json` (same set), every entry is `unrelated`, and each `evidence` excerpt appears verbatim (whitespace-normalised) in that job's section of the daemon's private copy of `ci-failure.log`, never the file in the job directory (a missing private copy refuses the waiver). An invented quotation refuses the waiver |
 | W4 | At most `ci.waiver.max-failed-jobs` (default 3) jobs failed, and none of them is a build job |

@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.Set;
@@ -852,17 +853,47 @@ public class ContainerSupervisor {
             }
         }
 
+        List<String> bobTail = readBobTail(jobDirectory);
         Facts facts = new Facts(
                 job.kind(),
                 timedOut,
                 state.oomKilled(),
                 state.exitCode(),
                 resultState,
-                readBobTail(jobDirectory),
+                bobTail,
                 readStderrTail(jobDirectory));
         Classification verdict = BobOutcomeClassifier.classify(facts);
         apply(job, state, verdict, accepted, acceptedJson, rejections, trusted);
+        sessionCost(bobTail).ifPresent(cost -> store.run(
+                Durability.NORMAL,
+                writer -> writer.addUsage(
+                        LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC),
+                        OptionalLong.empty(),
+                        OptionalDouble.of(cost),
+                        OptionalInt.empty())));
         removeContainerQuietly(name);
+    }
+
+    /**
+     * The Bobcoins the job used, {@code stats.session_costs} of the last {@code result} line of {@code bob.jsonl}. It is
+     * reporting only, so a missing, foreign or implausible value is ignored.
+     */
+    private static Optional<Double> sessionCost(List<String> bobTail) {
+        for (int i = bobTail.size() - 1; i >= 0; i--) {
+            try {
+                JsonNode event = JSON.readTree(bobTail.get(i));
+                if (event == null || !"result".equals(event.path("type").asText())) {
+                    continue;
+                }
+                JsonNode cost = event.path("stats").path("session_costs");
+                return cost.isNumber() && cost.asDouble() >= 0 && Double.isFinite(cost.asDouble())
+                        ? Optional.of(cost.asDouble())
+                        : Optional.empty();
+            } catch (IOException e) {
+                // a truncated or foreign line
+            }
+        }
+        return Optional.empty();
     }
 
     /** Verifies the bundle of a {@code READY} author or fix result and fetches it into the mirror. Empty means fine. */

@@ -35,7 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * WP6.2: one test per row of the table of architecture 3.4.4, over real SQLite, a real mirror and supervisor, and the
+ * One test per row of the table of architecture 3.4.4, over real SQLite, a real mirror and supervisor, and the
  * recording fake of GitHub that the test seeds with what a crashed daemon left behind. The names say the row.
  */
 class GitHubReconcilerTest {

@@ -19,7 +19,7 @@ import jchaos.store.SyncKeys;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** {@code jchaosctl status} prints the mode and the last heartbeat (phase 1 acceptance). */
+/** {@code jchaosctl status} prints the mode and the last heartbeat. */
 class StatusReportTest {
 
     private static final Instant NOW = Instant.parse("2026-03-01T12:00:00Z");

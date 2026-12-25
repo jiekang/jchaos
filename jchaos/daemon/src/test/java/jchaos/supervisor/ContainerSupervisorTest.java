@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.Set;
 import jchaos.config.JchaosConfig;
@@ -33,6 +34,7 @@ import jchaos.result.JobContract;
 import jchaos.result.JobInput;
 import jchaos.store.Candidate;
 import jchaos.store.CandidatePatch;
+import jchaos.store.DailyStats;
 import jchaos.store.Durability;
 import jchaos.store.Event;
 import jchaos.store.EventTypes;
@@ -50,7 +52,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * WP2.5: {@link ContainerSupervisor} with real SQLite, a real mirror and intake repository (local bare repositories
+ * {@link ContainerSupervisor} with real SQLite, a real mirror and intake repository (local bare repositories
  * stand for GitHub), and a {@link FakePodman} whose containers run a scripted agent on the real directories.
  */
 class ContainerSupervisorTest {
@@ -582,6 +584,48 @@ class ContainerSupervisorTest {
 
         assertThat(job(id).state()).isEqualTo(JobState.SUCCEEDED);
         assertThat(intake.path(id)).doesNotExist();
+    }
+
+    @Test
+    void theCostOfEachReapedJobIsAddedToTheDailyStatsFromTheResultLineOfBobJsonl() {
+        podman.script = (spec, workspace, jobDir) -> {
+            bobLog(jobDir,
+                    "{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"x\"}",
+                    "{\"type\":\"result\",\"status\":\"success\",\"stats\":{\"session_costs\":0.5,\"max_cost\":5,\"tool_calls\":7}}");
+            Files.writeString(jobDir.resolve("result.json"), TRIAGE_ACCEPT);
+            return Exit.exited(0);
+        };
+        String first = newJob(JobKind.TRIAGE);
+        supervisor.launch(triageRequest(first));
+        podman.script = (spec, workspace, jobDir) -> {
+            bobLog(jobDir, "{\"type\":\"result\",\"status\":\"success\",\"stats\":{\"session_costs\":0.25}}");
+            return Exit.exited(3); // a failed attempt used Bobcoins as well
+        };
+        supervisor.launch(authorRequest(newJob(JobKind.AUTHOR)));
+
+        tick();
+
+        DailyStats stats = store.dailyStats(java.time.LocalDate.of(2026, 3, 1)).orElseThrow();
+        assertThat(stats.jobsStarted()).isEqualTo(2);
+        assertThat(stats.costUsed()).isEqualTo(OptionalDouble.of(0.75));
+        assertThat(stats.tokensUsed()).isEmpty();
+        assertThat(stats.turnsUsed()).isEmpty();
+    }
+
+    @Test
+    void aJobWithoutAResultLineInBobJsonlLeavesTheCostEmpty() {
+        podman.script = (spec, workspace, jobDir) -> {
+            bobLog(jobDir, "{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"x\"}", "not json");
+            Files.writeString(jobDir.resolve("result.json"), TRIAGE_ACCEPT);
+            return Exit.exited(0);
+        };
+        String id = newJob(JobKind.TRIAGE);
+        supervisor.launch(triageRequest(id));
+
+        tick();
+
+        assertThat(job(id).state()).isEqualTo(JobState.SUCCEEDED);
+        assertThat(store.dailyStats(java.time.LocalDate.of(2026, 3, 1)).orElseThrow().costUsed()).isEmpty();
     }
 
     @Test

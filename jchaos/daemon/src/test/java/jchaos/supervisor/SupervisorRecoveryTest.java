@@ -27,7 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * WP6.1: the supervisor's part of the recovery pass (architecture 3.4.3 steps 1, 3, 4 and 5): harvest, reattach,
+ * The supervisor's part of the recovery pass (architecture 3.4.3 steps 1, 3, 4 and 5): harvest, reattach,
  * lost, requeue, the intake refs, and the orphan sweep. Real SQLite, a real mirror, a scripted {@link FakePodman}.
  */
 class SupervisorRecoveryTest {

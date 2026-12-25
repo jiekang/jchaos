@@ -379,7 +379,7 @@ class MergeGateTest {
         assertThat(carriesOver("JDK-8000025", List.of(SHA_OTHER, SHA_MASTER_TIP))).isFalse();
     }
 
-    // ---- CA.5: W1 to W6 refused in turn
+    // ---- W1 to W6 refused in turn
 
     @Test
     void w1RefusedWhenJobNotSucceededOrJobStartedMissing() {

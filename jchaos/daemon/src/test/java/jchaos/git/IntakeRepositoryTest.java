@@ -19,7 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** WP2.7: the intake repository and the checks of architecture 8.2 step 1, against real git. */
+/** The intake repository and the checks of architecture 8.2 step 1, against real git. */
 class IntakeRepositoryTest {
 
     private static final String JOB = GitFixture.JOB;

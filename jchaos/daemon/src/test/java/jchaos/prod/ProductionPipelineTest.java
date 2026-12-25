@@ -56,8 +56,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * WP4.7: Production pipeline integration test verifying end-to-end scenarios of Phase 4
- * on a fixed/mutable clock.
+ * Production pipeline integration test verifying end-to-end scenarios on a fixed/mutable clock.
  */
 class ProductionPipelineTest {
 
@@ -762,7 +761,7 @@ class ProductionPipelineTest {
         gateway.jobLogsMap.put(8002L, "java.lang.AssertionError in EightTest\n");
 
         CiEvidenceStore evidence = new CiEvidenceStore(config);
-        // as in the daemon, the result processor takes the waiver decision of a finished assessment (CA.5)
+        // as in the daemon, the result processor takes the waiver decision of a finished assessment
         MergeGate decidingGate = new MergeGate(store, mirror, config, evidence, gateway);
         ResultProcessor decidingProcessor =
                 new ResultProcessor(store, gateway, mirror, intake, prereqService, config, clock, decidingGate);

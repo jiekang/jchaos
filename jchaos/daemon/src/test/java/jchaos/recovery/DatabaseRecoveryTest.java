@@ -19,7 +19,7 @@ import jchaos.store.SqliteStateStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** WP6.1, recovery step 2: the integrity check, the move-aside and the rebuild of {@code candidates} from GitHub. */
+/** Recovery step 2: the integrity check, the move-aside and the rebuild of {@code candidates} from GitHub. */
 class DatabaseRecoveryTest {
 
     private static final String COMMIT = "0123456789abcdef0123456789abcdef01234567";

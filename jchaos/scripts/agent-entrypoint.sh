@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Entrypoint of the agent container (implementation guide 13.3.1, architecture 7.2).
+# Entrypoint of the agent container (architecture 7.2, 7.2.2).
 #
 # Runs as UID 1001 in /workspace, which holds everything the agent may touch: /workspace/jdk (the JDK checkout),
 # /workspace/job (job input and output), /workspace/ccache (compiler cache) and /workspace/skills (the skills, read-only). For the `release` kind it runs release.sh

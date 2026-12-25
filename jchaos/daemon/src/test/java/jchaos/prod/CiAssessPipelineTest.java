@@ -74,19 +74,19 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * CA.8, the integration scenarios of the CI assessment and the CI waiver, on a fixed (mutable) clock.
+ * The integration scenarios of the CI assessment and the CI waiver, on a fixed (mutable) clock.
  *
  * <p>The real {@link LedgerWatcher}, {@link ResultProcessor}, {@link MergeGate}, {@link MergeTrain},
  * {@link ProductionLaunchPlanner}, {@link Dispatcher}, {@link ContainerSupervisor}, the state store, the mirror and
  * the private CI evidence run together. GitHub is the in-memory {@link RecordingGitHubGateway} (as in
- * {@link ProductionPipelineTest}; the HTTP side of the evidence collection is tested against WireMock by the CA.2 tests).
+ * {@link ProductionPipelineTest}; the HTTP side of the evidence collection is tested against WireMock by the evidence service tests).
  * Podman is the fake: its scripted container runs the <b>real stub {@code bob}</b> ({@code docker/stub/bob}) on the
  * job directory that the supervisor wrote, so the result of a {@code ci-assess} job is what the stub returns for the
  * evidence of the job, and a {@code fix} job is a scripted commit with a bundle. The same scenarios against a real
  * container are in {@code jchaos.e2e.prod.CiAssessE2eTest} ({@code -Pe2e}).
  *
  * <p>Names carry the acceptance criterion of {@code docs/test-review.implementation.md} section 3 ({@code c1} to
- * {@code c9}) and the scenario letter of CA.8 ({@code a} to {@code k}).
+ * {@code c9}) and the scenario letter ({@code a} to {@code k}).
  */
 class CiAssessPipelineTest {
 

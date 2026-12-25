@@ -46,8 +46,7 @@ podman build -f proxy/Containerfile -t jchaos-proxy:1 proxy
 ## 2. Stage in /tmp (build shell)
 
 The service account cannot read your home directory, so everything goes into a world-readable directory in `/tmp`.
-[`stage.sh`](../stage.sh) does the same with a fixed tag and also copies `jchaos.env`; the steps below do not copy any
-secret.
+The steps below do not copy any secret.
 
 ```
 S=$(mktemp -d /tmp/jchaos-stage.XXXXXX)

@@ -13,6 +13,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiFunction;
 import jchaos.github.Comparison;
 import jchaos.github.Conditional;
 import jchaos.github.Created;
@@ -63,6 +64,8 @@ public class RecordingGitHubGateway implements GitHubGateway {
     public final Map<Integer, String> closeReasons = new HashMap<>();
     public final List<ReviewSnapshot> postedReviews = new ArrayList<>();
     public final List<String> mergedPulls = new ArrayList<>();
+    /** Creates the merge commit of a PR from its head SHA and its commit title; without it the merge commit is an invented SHA. */
+    public BiFunction<String, String, String> mergeCommitFactory;
 
     public record CommentRecord(long id, String dedupeKey, String body) {}
     public record IssueUpdateCall(int number, IssueUpdate update) {}
@@ -438,7 +441,10 @@ public class RecordingGitHubGateway implements GitHubGateway {
     public MergeResult mergePull(
             OpContext ctx, int number, String expectedHeadSha, String commitTitle, String commitMessage) {
         mergedPulls.add(String.valueOf(number));
-        return new MergeResult(MergeResult.Status.MERGED, Optional.of("merge-sha-123456789012345678901234567890123456"));
+        String mergeCommit = mergeCommitFactory == null
+                ? "merge-sha-123456789012345678901234567890123456"
+                : mergeCommitFactory.apply(expectedHeadSha, commitTitle);
+        return new MergeResult(MergeResult.Status.MERGED, Optional.of(mergeCommit));
     }
 
     @Override

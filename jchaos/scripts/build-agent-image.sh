@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the real agent image (architecture 7.1, 7.2.3; implementation guide 13.6 WP7.1).
+# Builds the real agent image (architecture 7.1, 7.2.3).
 #
 # Usage: jchaos/scripts/build-agent-image.sh [--check]
 #

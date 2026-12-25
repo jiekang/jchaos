@@ -4,6 +4,8 @@ import io.quarkus.scheduler.Scheduled;
 import io.quarkus.scheduler.Scheduled.ConcurrentExecution;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.time.Clock;
 import java.time.Instant;
@@ -37,7 +39,7 @@ import jchaos.supervisor.LaunchResult;
 import org.jboss.logging.Logger;
 
 /**
- * The dispatch loop (architecture 5.3, 3.2, implementation guide WP3.3). One tick, every
+ * The dispatch loop (architecture 5.3, 3.2). One tick, every
  * {@code jchaos.supervisor.interval}:
  *
  * <ol>
@@ -56,8 +58,13 @@ import org.jboss.logging.Logger;
 public class Dispatcher {
 
     private static final Logger LOG = Logger.getLogger(Dispatcher.class);
+    private static final long BYTES_PER_GB = 1L << 30;
 
-    /** The candidate statuses that have an open backport PR (rule 6). */
+    /**
+     * The candidate statuses that have an open backport PR (rule 6). A candidate that is {@code authoring} with a
+     * finished {@code author} job and no PR yet is not counted, so the ceiling can be exceeded for the short window
+     * until the publication loop opens the PR. This is accepted (architecture 5.3 rule 6).
+     */
     static final Set<CandidateStatus> OPEN_PR_STATUSES = EnumSet.of(
             CandidateStatus.PR_OPEN, CandidateStatus.REVIEWING, CandidateStatus.FIXING, CandidateStatus.MERGING);
 
@@ -125,6 +132,10 @@ public class Dispatcher {
         if (queuedJobs.isEmpty()) {
             return List.of();
         }
+        if (freeBytes() < (long) config.limits().minFreeGb() * BYTES_PER_GB) {
+            LOG.debugf("dispatcher: free space is below limits.min-free-gb, no job is started");
+            return List.of();
+        }
 
         Map<String, Optional<Candidate>> candidates = new HashMap<>();
         List<DispatchRules.Queued> queued = new ArrayList<>();
@@ -163,6 +174,15 @@ public class Dispatcher {
             }
         }
         return started;
+    }
+
+    /** Free bytes on the file system that holds {@code $JCHAOS_HOME} (architecture 9, disk guard). */
+    private long freeBytes() {
+        try {
+            return Files.getFileStore(config.home()).getUsableSpace();
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot read the free space", e);
+        }
     }
 
     /**

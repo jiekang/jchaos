@@ -22,7 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * The stub {@code bob} of the phase 2 end-to-end image, run on the host against a real git workspace. The scenarios that
+ * The stub {@code bob} of the end-to-end image, run on the host against a real git workspace. The scenarios that
  * need a container ({@code oom}, {@code timeout}) are covered by the end-to-end tests only.
  */
 class StubBobTest {
@@ -229,7 +229,7 @@ class StubBobTest {
         assertThat(JobContract.validateResult(result())).isEmpty();
     }
 
-    // ---- the ci-assess scenarios (CA.6)
+    // ---- the ci-assess scenarios
 
     private static final String JOB_A = "test (linux-x64, jdk/tier1 part 1)";
     private static final String JOB_B = "test (windows-x64, jdk/tier1 part 2)";

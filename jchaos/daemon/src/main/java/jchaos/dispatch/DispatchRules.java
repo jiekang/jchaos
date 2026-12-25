@@ -174,6 +174,8 @@ public final class DispatchRules {
     /**
      * Whether the ceiling lets the job start. Only {@code author} jobs wait for it, and {@code cpu-security} ones are
      * exempt. {@code review}, {@code fix} and {@code ci-assess} are never held, so existing PRs can always reach a terminal state.
+     * The ceiling is soft: {@code openPrs} does not include a candidate whose {@code author} job finished and whose PR
+     * is not opened yet (architecture 5.3 rule 6).
      */
     public static boolean ceilingAllows(JobKind kind, boolean security, int openPrs, int maxOpenPrs) {
         return kind != JobKind.AUTHOR || security || openPrs < maxOpenPrs;

@@ -50,7 +50,7 @@ import jchaos.watch.LedgerWatcher;
 import jchaos.watch.prereq.PrerequisiteService;
 
 /**
- * The daemon of phase 6 tests, with real SQLite, a real mirror over local bare repositories (they stand for GitHub's git
+ * The daemon of the recovery tests, with real SQLite, a real mirror over local bare repositories (they stand for GitHub's git
  * side and for {@code openjdk/jdk}), a {@link FakePodman} and a {@link RecordingGitHubGateway}. {@link #restart()}
  * rebuilds every component over the same files, the same fake GitHub and the same fake Podman: a daemon that was killed
  * and started again, since the external world survives a crash and the process does not.
@@ -191,6 +191,21 @@ public final class RecoveryWorld implements AutoCloseable {
         String sha = git(upstreamSource, "rev-parse", "HEAD").strip();
         git(upstreamSource, "push", "--quiet", upstream.toString(), "master");
         mirror.fetchUpstream();
+        return sha;
+    }
+
+    /**
+     * What GitHub does when it squash-merges a PR: a new commit on master of {@code origin}, with the tree of
+     * {@code headSha}. The mirror does not know it until its next fetch of {@code origin}.
+     */
+    public String squashMergeOnOrigin(String headSha, String title) {
+        git(origin, "fetch", "--quiet", upstream.toString(), "+refs/heads/master:refs/jchaos-test/upstream");
+        String tree = git(origin, "rev-parse", headSha + "^{tree}").strip();
+        String parent = git(origin, "rev-parse", "refs/heads/master").strip();
+        String sha = git(origin, "commit-tree", tree, "-p", parent, "-m", title).strip();
+        git(origin, "update-ref", "refs/heads/master", sha);
+        git(origin, "update-ref", "-d", "refs/jchaos-test/upstream");
+        gateway.remoteBranchesMap.put("master", sha);
         return sha;
     }
 

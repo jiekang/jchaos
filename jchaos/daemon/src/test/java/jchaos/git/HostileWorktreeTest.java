@@ -19,7 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * WP2.7 acceptance: "the daemon never runs git in the worktree, and every git command it does run is immune to what
+ * Acceptance: "the daemon never runs git in the worktree, and every git command it does run is immune to what
  * the agent planted" (architecture 9.1). An agent controls its worktree, its administrative directory below
  * {@code mirror.git/worktrees/<job_id>/}, and everything in {@code /job}. The tests plant the known ways to make git
  * run a program ({@code core.fsmonitor}, hooks, {@code diff.external}, {@code core.pager}, a redirected

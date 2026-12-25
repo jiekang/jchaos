@@ -23,11 +23,11 @@ import jchaos.model.JobKind;
  *       is {@code INVALID_RESULT}.</li>
  * </ol>
  *
- * <p>The signatures follow the source of Bob Shell 2.1.0 (architecture 7.2.2), which has not been run: a limit is an
+ * <p>The signatures follow the source of Bob Shell 2.1.0 (architecture 7.2.2), and live runs confirmed them: a limit is an
  * {@code error} event {@code {severity, message}} (no {@code code}) followed by a {@code result}, matched by the words
  * of its message ({@code code} is read too if a Bob version has one); an authentication or outage failure is not an
  * event but a line {@code Error: <title>. <description>} on stderr, which the entrypoint copies to the container's
- * stderr. The fixtures in {@code src/test/resources/bob-fixtures} are replaced by real captures in phase 8. Only the
+ * stderr. The fixtures in {@code src/test/resources/bob-fixtures} follow these shapes. Only the
  * last event that is not a {@code result} counts, and only if it is an error: an error that Bob recovered from,
  * followed by more work, says nothing.
  *

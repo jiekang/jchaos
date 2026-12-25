@@ -34,7 +34,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * WP6.3: the disk guard collection (architecture 9, 14.4) on real SQLite, a real mirror and real files, and
+ * The disk guard collection (architecture 9, 14.4) on real SQLite, a real mirror and real files, and
  * {@code jchaosctl gc} through the command consumer.
  */
 class DiskGuardTest {

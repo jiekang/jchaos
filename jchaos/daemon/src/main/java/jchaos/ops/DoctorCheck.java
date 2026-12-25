@@ -2,7 +2,7 @@ package jchaos.ops;
 
 /**
  * One check of {@code jchaosctl doctor} (architecture 10.2). The daemon runs the same checks at startup. Checks are CDI
- * beans, so each work package adds its own (Podman, proxy and network, labels, the {@code master} seed) without
+ * beans, so a new check is a new bean (Podman, proxy and network, labels, the {@code master} seed) without
  * touching the command.
  */
 public interface DoctorCheck {

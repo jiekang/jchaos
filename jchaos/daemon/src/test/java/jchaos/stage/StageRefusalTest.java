@@ -131,8 +131,7 @@ class StageRefusalTest {
 
     /**
      * The watcher never promotes, never authors, never reviews. Its gateway is in <em>production</em> mode against a
-     * GitHub that would accept anything, so any refusal seen here is the watcher's own. (The watcher has no
-     * production-mode transitions for T2 to T9 yet; WP4.3 adds them. The control that exists today is that an
+     * GitHub that would accept anything, so any refusal seen here is the watcher's own. (The control here is that an
      * accepted triage is {@code queued} in production mode and {@code staged} in stage mode.)
      */
     @Nested

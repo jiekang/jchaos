@@ -1,4 +1,4 @@
-# TEST-ONLY agent image for the phase 2 end-to-end tests (implementation guide 13.4, WP2.3). It has the real layout of
+# TEST-ONLY agent image for the end-to-end tests (development guide 4). It has the real layout of
 # the agent image (architecture 7.1: /opt/jchaos/{scripts,prompts}, /workspace/skills, the entrypoint, USER 1001) but a stub `bob`
 # that replays canned scenarios instead of the IBM Bob Shell, and no toolchain. Never use it for real work.
 #

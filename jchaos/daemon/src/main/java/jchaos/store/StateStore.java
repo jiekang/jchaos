@@ -5,7 +5,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
- * The only way to write SQLite (implementation guide 13.1.1). Owns the single write connection and serialises every
+ * The only way to write SQLite (development guide 2). Owns the single write connection and serialises every
  * write transaction through one dedicated writer thread (architecture 3.1), and keeps separate read connections for
  * the {@link StateReader} queries. Components never hold their own connections.
  *

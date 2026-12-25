@@ -32,7 +32,7 @@ import jchaos.store.SyncKeys;
 import org.jboss.logging.Logger;
 
 /**
- * Owns package {@code jchaos.scan} (architecture 6, implementation guide WP3.2).
+ * Owns package {@code jchaos.scan} (architecture 6).
  * Fetches the upstream JDK mirror, enumerates first-parent commits, parses 7-digit JBS bug IDs,
  * deduplicates, inserts candidates and queues triage jobs (Trigger T1).
  */

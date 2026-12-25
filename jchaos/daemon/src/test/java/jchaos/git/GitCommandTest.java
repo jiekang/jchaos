@@ -11,7 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
-/** WP2.7: the hardened git factory. Golden tests of the argument vector and the environment. */
+/** The hardened git factory. Golden tests of the argument vector and the environment. */
 class GitCommandTest {
 
     private static final Path HOME = Path.of("/var/lib/jchaos");

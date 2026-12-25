@@ -41,7 +41,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** WP3.3: the operator command consumer of architecture 14.4 on a real store and real files. */
+/** The operator command consumer of architecture 14.4 on a real store and real files. */
 class CommandConsumerTest {
 
     private static final Instant T0 = Instant.parse("2026-03-01T10:00:00Z");

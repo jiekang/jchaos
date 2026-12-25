@@ -16,7 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** WP2.7: the read-only queries, against a real repository. */
+/** The read-only queries, against a real repository. */
 class GitReaderTest {
 
     @TempDir

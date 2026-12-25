@@ -51,7 +51,7 @@ import jchaos.watch.LedgerWatcher;
  * in-process test, rootless Podman with the stub image for the end-to-end test). Upstream and {@code origin} are local
  * bare repositories built by {@link #upstreamFixture}.
  *
- * <p>Publication is the daemon's own: the {@link PublicationLoop} (WP3.7) is built the way the CDI container builds it
+ * <p>Publication is the daemon's own: the {@link PublicationLoop} is built the way the CDI container builds it
  * and driven by {@link #bootstrap} and {@link #publish}, exactly the two calls the daemon makes ({@code DaemonLifecycle}
  * and the scheduled tick). Nothing in this world calls {@code Publisher} or {@code DailyReportGenerator} itself, so what
  * reaches GitHub is what the daemon would publish. The loop runs on a clock that {@link #nextUtcDay} moves forward, so

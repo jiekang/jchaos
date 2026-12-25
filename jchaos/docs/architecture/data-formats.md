@@ -117,6 +117,9 @@ Conventions the schema relies on:
   later trigger (a new `fix` for another head, a repeated `author` after `prerequisite_epoch` changes) is a **new row**
   with a different `trigger_fingerprint`.
 * The **order of status mirror**: the candidate row is updated first, the label afterwards ([section 4.3](state-model.md#43-label-vocabulary)).
+* `daily_stats.jobs_started` counts launches, so a retry of a job counts again. `cost_used` is the sum of the `stats.session_costs`
+  of the last `result` line of the `bob.jsonl` of each reaped job, on the UTC day of the reap. Bob reports no token or turn count,
+  so `tokens_used` and `turns_used` are never written and stay `NULL`.
 * No foreign keys point at `jobs.bug_id`, because release jobs store a tag name there.
 
 ### 14.1.1 Migration `V2__ci_assess.sql` (CI assessment and waiver)
@@ -189,7 +192,7 @@ column is added.
 * **`job.json` for a `fix` job** carries `kind`, `bug_id`, `attempt`, `build_jobs`, `timeout_min`, `upstream_commit`, `branch`, `base_sha`, `head_sha`, `pr_number`, `ci_retriggers_left`, and `feedback` (an array of `{source, file}`, where source is `review`, `ci`, `conflict`, or `ci-assessment`).
 * **`result.json`** is validated against `jchaos/skills/jchaos-job-contract/result.schema.json` (`jchaos.result.v1`,
   [section 7.3](agent-containers.md#73-resultjson-contract)). Both schemas use JSON Schema draft 2020-12 and are copied onto the
-  daemon's classpath at build time ([implementation guide](../implementation.md#1311-java-package-layout)). For `review` jobs, `head_sha` is optional in the agent's output and is injected by the daemon from the trusted launch context into the stored `result_json`.
+  daemon's classpath at build time ([development guide](../development.md#34-build-checks)). For `review` jobs, `head_sha` is optional in the agent's output and is injected by the daemon from the trusted launch context into the stored `result_json`.
 * **`job.json` for a `ci-assess` job** carries `kind`, `bug_id`, `attempt`, `timeout_min`, `upstream_commit`, `branch`, `head_sha` (the approved PR head), `base_sha`, `pr_number`, and `ci_run_id`, and no `build_jobs` or `test_targets`. Its `feedback` entries are the daemon-written `ci-failure.log` (untrusted), `ci-run.json`, and `ci-history.json` (GitHub-reported). The daemon never trusts these copies for its decision: it re-reads the failed job set from `ci_runs`, and it checks `evidence` against its own private copy of the log (`$JCHAOS_HOME/ci-evidence/<pr_number>-<head_sha>-<run_id>/ci-failure.log`, [section 9](workspaces-and-git.md)), from which the job-directory file is copied at launch.
 
 ```json

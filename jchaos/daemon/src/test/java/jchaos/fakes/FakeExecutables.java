@@ -10,8 +10,8 @@ import java.util.List;
 import jchaos.git.ProcessSpec;
 
 /**
- * The fake-executable harness (implementation guide 13.4): a temporary directory of small bash scripts that stand in
- * for {@code git}, {@code podman} and any other tool, and that later work packages reuse. Every call is recorded, so a
+ * The fake-executable harness (development guide 4): a temporary directory of small bash scripts that stand in
+ * for {@code git}, {@code podman} and any other tool, and that many tests reuse. Every call is recorded, so a
  * test can assert on the exact argument vectors, the working directories and the environment the code under test
  * produced, without a network, Podman or a real repository.
  *

@@ -9,7 +9,10 @@ import java.util.HashMap;
 import java.util.Map;
 import jchaos.config.JchaosConfig;
 
-/** A {@link JchaosConfig} for unit tests: the defaults of architecture 10.1 plus the two required keys. */
+/**
+ * A {@link JchaosConfig} for unit tests: the defaults of architecture 10.1 plus the two required keys, and
+ * {@code limits.min-free-gb} of 1, so that the {@code Dispatcher} disk check does not depend on the test host's disk.
+ */
 public final class TestConfig {
 
     private TestConfig() {}
@@ -22,6 +25,7 @@ public final class TestConfig {
         Map<String, String> props = new HashMap<>();
         props.put("jchaos.home", home.toString());
         props.put("jchaos.image.tag", "test");
+        props.put("jchaos.limits.min-free-gb", "1");
         props.putAll(overrides);
         return new SmallRyeConfigBuilder()
                 .withMapping(JchaosConfig.class)

@@ -17,7 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * {@code jchaos/scripts/agent-entrypoint.sh} (implementation guide 13.3.1) against a fake {@code bob} and a real git
+ * {@code jchaos/scripts/agent-entrypoint.sh} (architecture 7.2.2) against a fake {@code bob} and a real git
  * workspace: no container, no network, no secret.
  */
 class AgentEntrypointTest {

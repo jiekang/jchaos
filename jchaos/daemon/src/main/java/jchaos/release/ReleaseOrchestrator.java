@@ -39,7 +39,7 @@ import jchaos.store.StateStore;
 import org.jboss.logging.Logger;
 
 /**
- * Orchestrates scheduled releases, parallel CI & build verification, tagging, and operator release-verify (architecture 5.4, WP5.3).
+ * Orchestrates scheduled releases, parallel CI & build verification, tagging, and operator release-verify (architecture 5.4).
  */
 @ApplicationScoped
 public class ReleaseOrchestrator {
@@ -383,6 +383,7 @@ public class ReleaseOrchestrator {
 
         // Determine previous release tag and backports included
         Optional<String> previousTag = findPreviousReleaseTag(rel);
+        mirror.fetchOrigin();
         List<String> backports = collectMergedBackportsSince(previousTag, baseSha);
 
         String tagMessage = buildTagMessage(rel, baseSha, releaseBranch, previousTag, backports, VERIFICATION_SUMMARY);
@@ -403,6 +404,7 @@ public class ReleaseOrchestrator {
         String tag = rel.tag();
         if (remoteSha.equals(record.baseSha())) {
             Optional<String> previousTag = findPreviousReleaseTag(rel);
+            mirror.fetchOrigin();
             finishTagged(rel, record, previousTag, collectMergedBackportsSince(previousTag, record.baseSha()), ctx);
             return;
         }
@@ -599,6 +601,10 @@ public class ReleaseOrchestrator {
                 continue;
             }
             String mergeCommit = c.mergeCommit().get();
+            if (!mirror.exists(mergeCommit)) {
+                LOG.warn("Merge commit " + mergeCommit + " of " + c.bugId() + " is not in the mirror, left out of the release backports");
+                continue;
+            }
             if (!mirror.isAncestor(mergeCommit, currentBaseSha)) {
                 continue;
             }

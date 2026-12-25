@@ -84,7 +84,11 @@ The watcher only considers issues labelled `backport` and PRs from `backport/*` 
 
 1. **Issues**: `GET /repos/{r}/issues?labels=backport&state=all&since=<watermark>` with `If-None-Match`.
    A `304` response costs no rate limit. Process each changed issue: in both modes revert any edit of a system-owned
-   label and ignore every other human change. The control issue is read for `jchaos-paused`.
+   label (skipping candidates with a pending publication whose `published:<bug_id>` signature differs from their current
+   state, so a status transition is not flagged before the Publication Loop mirrors it) and ignore every other human
+   change. The control issue is read for `jchaos-paused`: the watcher records the label's last observed state in
+   `sync_state.control_label_paused` and acts only on a transition of the label (so it never reverts a CLI `pause`),
+   mirroring `dispatch_paused` onto the label otherwise.
 2. **PRs**: list open PRs with head ref `backport/*`, again with ETag. For each PR whose `updated_at` or head SHA
    changed, fetch its reviews, only to reconcile the reviews the daemon itself posted
    ([section 3.4.4](daemon-design.md#344-github-reconciliation-cases)). Human reviews and comments are ignored. For each PR whose latest head SHA
@@ -120,7 +124,8 @@ by the next pass. Each pass:
    calls and the signature repeats the idempotent calls on the next pass and never duplicates anything.
 3. **Daily scan summary**: when a `scan_completed` event is newer than `sync_state.summarised_scan`, post the
    `[jchaos] Daily scan YYYY-MM-DD` issue (prefixed `[stage]` in stage mode) of the UTC date of that scan ([section 6](daily-scan.md)), listing the counts of the scan and the candidates created on that date, then record the event id
-   in `summarised_scan`. Several scans on one UTC date share one issue.
+   in `summarised_scan`. Several scans on one UTC date share one issue. Because candidate issues are created in step 2
+   first (with 5 s pacing between calls), the Daily scan issue appears after all candidate issues of that scan.
 4. **Daily report**: for the previous UTC day, the first pass after 00:00 UTC posts the report
    ([section 12](observability.md#12-observability)) as a comment on that day's summary issue (or as a separate `[jchaos] Daily report YYYY-MM-DD` issue, prefixed `[stage]` in stage mode, if no scan summary issue exists for that date) and records the date in
    `sync_state.last_report_date`. On the very first start of the daemon, `last_report_date` is initialized to yesterday without posting a report. After downtime that spans several midnights only the latest missed day is reported.
@@ -143,7 +148,7 @@ the `intent` and `intent_done` events are committed with `synchronous=FULL` ([se
 | `jobs` | `job_id` (PK), `bug_id`, `kind` (`triage` / `author` / `review` / `fix` / `ci-assess` / `release`), `trigger_fingerprint`, `state` (`QUEUED` / `RUNNING` / `SUCCEEDED` / `FAILED` / `LOST` / `INTERRUPTED` / `CANCELLED`), `attempt`, `container_id`, `worktree_path`, `lease_until`, `not_before` (backoff), `created_at`, `started_at`, `finished_at`, `exit_code`, `failure_reason`, `result_json` |
 | `ci_runs` | `pr_number`, `head_sha` (together PK), `run_id`, `base_sha` (the `master` tip contained in the head), `status`, `conclusion`, `failed_jobs_json`, `observed_at`, `waiver_job_id`, `waived_jobs_json`. Cache of GitHub Actions results used by Merge Gate G3 and G4 (strict, no baseline). The two `waiver_*` columns are empty unless the daemon granted a CI waiver for this head SHA and run ([section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver)). They are the only authority for G4 beyond a green run |
 | `events` | Append-only audit trail: `ts`, `bug_id`, `job_id`, `type` (includes `intent` rows written before external side effects, [section 3.4.5](daemon-design.md#345-supporting-requirements)), `detail_json` |
-| `daily_stats` | `day` (UTC date), `jobs_started`, `tokens_used`, `cost_used`, `turns_used` (the last three if reported by Bob; [section 14.1](data-formats.md#141-sqlite-schema-migration-v1__schemasql)). Reporting only; there are no caps. |
+| `daily_stats` | `day` (UTC date), `jobs_started` (launches: a retry counts again), `tokens_used`, `cost_used`, `turns_used` (only `cost_used` is written, from `bob.jsonl`; Bob reports no tokens or turns, so the other two stay empty; [section 14.1](data-formats.md#141-sqlite-schema-migration-v1__schemasql)). Reporting only; there are no caps. |
 | `sync_state` | `key`, `value` (watermarks, ETags, last scan timestamps, upstream tip SHAs, `boot_id`) |
 
 Unique constraints: one non-terminal job per `(bug_id, kind)` and one issue per `bug_id`. A `release` job has no bug, so its

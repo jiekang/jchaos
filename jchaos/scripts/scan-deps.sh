@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Dependency vulnerability scan (security rules, section 7; implementation guide 13.2 and 13.7).
+# Dependency vulnerability scan (security rules, section 7; development guide 3.5).
 #
 # Scans the packaged Quarkus fast-jar with Trivy and exits 1 on any HIGH or CRITICAL finding. Run it after
 # `cd jchaos/daemon && ./mvnw -B -ntp verify`. It is a gate step, not part of the build, so the build stays offline.

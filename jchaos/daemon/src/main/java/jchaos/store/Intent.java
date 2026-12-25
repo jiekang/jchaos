@@ -5,7 +5,7 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * The intent-first protocol around an external side effect (architecture 3.4.5, implementation guide phase 3): look up
+ * The intent-first protocol around an external side effect (architecture 3.4.5): look up
  * the object, record an {@code intent} event, make the call, then record {@code intent_done}. A crash between the two
  * events leaves an unpaired intent that {@link StateReader#openIntents()} returns to the recovery pass, which looks the
  * object up by its deterministic {@code target} name and either adopts or repeats it.

@@ -33,7 +33,7 @@ import jchaos.watch.triggers.T4ReviewTrigger;
 import org.jboss.logging.Logger;
 
 /**
- * Janitor pass for cleaning up stuck or abandoned open PRs (architecture 8.4, WP4.5).
+ * Janitor pass for cleaning up stuck or abandoned open PRs (architecture 8.4).
  */
 @ApplicationScoped
 public class Janitor {

@@ -57,7 +57,7 @@ import jchaos.store.SyncKeys;
 import org.jboss.logging.Logger;
 
 /**
- * LedgerWatcher (architecture 4.4, implementation guide WP3.4).
+ * LedgerWatcher (architecture 4.4).
  * Periodically runs the watch loop to:
  * 1. Read watermarks, conditional issues, and PRs via GitHubGateway conditional HTTP requests.
  * 2. Enforce system label protection on backport issues.
@@ -408,8 +408,6 @@ public class LedgerWatcher {
             // Stage mode skips all PR-related triggers.
             return;
         }
-
-        // In production mode, process PR-related triggers (WP4.3).
     }
 
     private Optional<String> resolveOriginBase() {

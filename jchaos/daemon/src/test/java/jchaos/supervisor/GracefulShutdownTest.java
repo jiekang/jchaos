@@ -24,7 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * WP6.3: the graceful shutdown of architecture 3.3 step 4, {@link ContainerSupervisor#drain}. Real SQLite, a real
+ * The graceful shutdown of architecture 3.3 step 4, {@link ContainerSupervisor#drain}. Real SQLite, a real
  * mirror, a scripted {@link FakePodman}.
  */
 class GracefulShutdownTest {

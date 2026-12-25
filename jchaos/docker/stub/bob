@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Stub `bob` for the phase 2 end-to-end tests (implementation guide 13.4, WP2.3). TEST ONLY: never part of the real image.
+"""Stub `bob` for the end-to-end tests (development guide 4). TEST ONLY: never part of the real image.
 
 It accepts exactly the command line that agent-entrypoint.sh must use, reads the prompt from stdin, and then replays one
 canned scenario: it writes /workspace/job/bob.jsonl (the stream, on stdout), /workspace/job/result.json and commits in /workspace/jdk as the
@@ -17,11 +17,11 @@ cases by runs of the real client): no `init` event and no error `code`. A limit 
 Scenario selection, first match wins: the file /workspace/job/stub-scenario, the variable STUB_SCENARIO, the bug id of job.json
 (table BY_BUG below), else `success`. Scenarios: success, limit_turns, limit_cost, auth_error, outage, oom, timeout,
 invalid_result, missing_result, nonzero_exit, hostile, hostile_commondir, triage_exclude, triage_security, and the six
-`ci_assess_*` scenarios below. `triage_exclude` and `triage_security` are triage verdicts for the phase 3 stage tests
-(WP3.6): `triage_exclude` ends with EXCLUDE, `triage_security` with ACCEPT and `security: true`. Any other kind of job treats
+`ci_assess_*` scenarios below. `triage_exclude` and `triage_security` are triage verdicts for the stage tests:
+`triage_exclude` ends with EXCLUDE, `triage_security` with ACCEPT and `security: true`. Any other kind of job treats
 them, and the `ci_assess_*` scenarios, as `success`.
 
-The `ci-assess` kind (CA.6, architecture 7.2.5 and 14.3) makes no commit. The stub reads the failed jobs from the
+The `ci-assess` kind (architecture 7.2.5 and 14.3) makes no commit. The stub reads the failed jobs from the
 `=== <job> (<conclusion>, <n> bytes) ===` sections of /workspace/job/ci-failure.log (one `failures[]` entry per section,
 with the first non-blank line of the section, at most 500 characters, as `evidence`; without that file, one job of the
 example of 14.3), so a result passes the daemon's checks on the evidence the daemon supplied. `success` is the same as

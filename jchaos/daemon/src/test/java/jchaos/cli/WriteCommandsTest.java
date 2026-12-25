@@ -21,7 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import picocli.CommandLine;
 
-/** WP3.3: the {@code jchaosctl} write commands, with real files and the real atomic write. */
+/** The {@code jchaosctl} write commands, with real files and the real atomic write. */
 class WriteCommandsTest {
 
     private static final Instant T0 = Instant.parse("2026-03-01T10:00:00Z");

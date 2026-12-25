@@ -51,7 +51,7 @@
   </dependencyManagement>
 
   <dependencies>
-    <!-- Quarkus extensions (implementation guide 13.2). quarkus-config-yaml is deliberately not used. -->
+    <!-- Quarkus extensions (development guide 3.1). quarkus-config-yaml is deliberately not used. -->
     <dependency>
       <groupId>io.quarkus</groupId>
       <artifactId>quarkus-arc</artifactId>
@@ -189,7 +189,7 @@
         </configuration>
       </plugin>
       <plugin>
-        <!-- Pins one version per library (security review S5, gate 13.7): a dependency that resolves to two versions fails the build. -->
+        <!-- Pins one version per library (security review S5, development guide 3.4): a dependency that resolves to two versions fails the build. -->
         <artifactId>maven-enforcer-plugin</artifactId>
         <version>${enforcer-plugin.version}</version>
         <executions>
@@ -210,7 +210,7 @@
   </build>
 
   <profiles>
-    <!-- Opt-in end-to-end tests (implementation guide 13.4). Requires rootless Podman. -->
+    <!-- Opt-in end-to-end tests (development guide 3.3, 4). Requires rootless Podman. -->
     <profile>
       <id>e2e</id>
       <build>

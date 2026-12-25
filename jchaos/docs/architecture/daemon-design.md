@@ -27,8 +27,10 @@
 * **Operator commands never write state directly.** `jchaosctl` opens `state.db` read-only. The commands that change
   anything (`pause`, `resume`, `cancel <bug>`, `scan-now`, `release-verify <tag> <branch>`, `gc`) write a small JSON file into
   `$JCHAOS_HOME/commands/` (atomic rename), and the daemon's supervisor tick consumes and deletes each file through the
-  `StateStore` writer, so the single-writer rule holds. `pause` and `resume` also create and remove the `PAUSE` file, which
-  works even while the daemon is down. If the daemon is not running, command files wait until it starts.
+  `StateStore` writer, so the single-writer rule holds. `pause` and `resume` also create and remove the `$JCHAOS_HOME/PAUSE`
+  file as well as setting `dispatch_paused`, which works even while the daemon is down; `DispatchRules` honours the file
+  independently, and `jchaosctl status` prints `paused (PAUSE file)` when it exists. If the daemon is not running, command
+  files wait until it starts.
 * **No listeners**: no Quarkus HTTP extension is on the classpath (and `quarkus.http.host-enabled` is not set), and no management
   interface, health endpoint, or metrics endpoint is exposed ([section 11](security-model.md#11-security-model)). Liveness is observed
   through the `last_watch_ok` heartbeat ([section 12](observability.md#12-observability)) and `jchaosctl doctor`.
@@ -62,8 +64,8 @@
 
 ## 3.3 Lifecycle and recovery
 
-1. **Startup** (Picocli daemon entry point `JchaosCommand`): check that the JVM time zone is UTC (refuse to start otherwise, [section 10.2](configuration-and-operations.md#102-deployment)), check the credentials, run the startup checks (git version, rootless Podman, the image and its Bob version label, the egress proxy and network; any failure refuses the start, [section 10.2](configuration-and-operations.md#102-deployment)), acquire lock, run `PRAGMA integrity_check` on `state.db` and move aside if unusable before store initialization, open the database, run migrations, run startup catch-up scan if due, then run a *recovery pass* while the
-   Quarkus scheduler is still halted.
+1. **Startup** (Picocli daemon entry point `JchaosCommand`): check that the JVM time zone is UTC (refuse to start otherwise, [section 10.2](configuration-and-operations.md#102-deployment)), check the credentials, run the startup checks (git version, rootless Podman, the image and its Bob version label, the egress proxy and network; any failure refuses the start, [section 10.2](configuration-and-operations.md#102-deployment)), acquire lock, run `PRAGMA integrity_check` on `state.db` and move aside if unusable before store initialization, open the database, run migrations, run a *recovery pass* while the
+   Quarkus scheduler is still halted, resume the scheduler, and run the first/catch-up scan if due (`DaemonLifecycle.start()` via `catchUpIfNeeded()`; with a new mirror, start blocks on cloning the mirror).
 2. **Recovery pass**: repairs local state, harvests finished work, requeues lost work, and reconciles interrupted
    GitHub operations, in the fixed order given in [section 3.4](#34-crash-and-reboot-recovery).
 3. **Steady state**: the three clocks in [section 1](../architecture.md#1-executive-summary). Log retention ([section 12](observability.md)) runs on its own thread, once at startup and then every 24 hours, and is stopped with the daemon. It does not depend on the scheduler.
@@ -73,14 +75,17 @@
    and releases the lock. The systemd unit's `TimeoutStopSec` is longer than the grace period
    ([section 10.2](configuration-and-operations.md#102-deployment)), so systemd never kills the daemon mid-shutdown.
 5. **Pause**: the existence of `$JCHAOS_HOME/PAUSE`, or the `jchaos-paused` label on the control issue
-   ([section 4.3](state-model.md#43-label-vocabulary)), stops dispatching but leaves running jobs and the watcher alive.
+   ([section 4.3](state-model.md#43-label-vocabulary)), blocks dispatching only: running jobs finish and their results and PRs
+   are published, while queued jobs wait until resume, and the watcher stays alive.
    These are the only human controls that production mode honours.
 
 ## 3.4 Crash and reboot recovery
 
 The same recovery pass handles a daemon crash, `SIGKILL`, OOM kill, and a host reboot or power loss. After a reboot
 every container is gone, since rootless Podman runtime state under `/run/user/<uid>` does not survive. After a daemon-only
-crash, containers may still be running. The pass makes no assumption about which case applies. It determines the facts
+crash (such as `SIGKILL`), there is no `daemon_stopped` event, the kernel releases the lock file so the restarted process
+takes it over, systemd restarts the daemon after 10 s, running containers survive and are reattached, and the recovery
+pass takes on the order of 90 s. The pass makes no assumption about which case applies. It determines the facts
 from disk, Podman, and GitHub.
 
 ### 3.4.1 Principles
@@ -110,7 +115,7 @@ The steps run in this order, before the dispatcher and watcher start.
 | 2 | **Check SQLite** | DB integrity check/move-aside runs at startup before store initialization. In recovery step 2, if the database was moved aside or rebuilt, rebuild `candidates` from the `jchaos:v1` markers on `backport` issues ([section 4.2](state-model.md#42-one-issue-per-candidate)), best effort: `bug_id` and `upstream_commit` come from the marker, `title`, `security` (the `cpu-security` label), and `issue_number` from the issue, `status` from its `status:*` label, and `branch` and `pr_number` from the PR marker. The triage rationale, the prerequisites, the jobs (and so the attempt counts), and the `events` for the lost period are lost, and the daemon raises an alert. An operator may restore a backup from `$JCHAOS_HOME/backups/` instead. |
 | 3 | **Harvest results** | For each `RUNNING` job, check `jobs/<job_id>/result.json`. If it exists and passes schema validation (and the container exit is unknown or 0), process it as a normal completion (the daemon-side checks of [section 8.2](pull-request-lifecycle.md#82-opening-a-pr) still apply). |
 | 4 | **Reattach or requeue** | For each remaining `RUNNING` job, list containers by the `jchaos.job_id` label. If the container is alive (daemon-only crash), reattach and keep the timeout measured from `started_at`. Otherwise (or if a recorded `container_id` is missing in Podman), mark the job `LOST` immediately (even if the lease has not expired) and requeue it. If the host rebooted or an infra fault occurred, the requeue does **not** increment `attempt`, behaving like `INTERRUPTED`. In a daemon-only crash with a dead container that died from workload faults (e.g. OOM, crash), the attempt is incremented as `FAILED` ([section 7.5](agent-containers.md#75-container-failure-modes-and-crash-recovery-policies)). A job requeued by recovery this way gets a fresh worktree, as in step 5. |
-| 5 | **Reset job workspaces** | For each requeued job, delete `worktrees/<job_id>/`, `jobs/<job_id>/` and `intake/<job_id>.git/` by recorded path (without following symlinks), delete its `refs/jchaos/intake/<job_id>` ref in the mirror, delete any local branch it created, and recreate the worktree from the current `master` tip (or from the PR branch tip for `fix` jobs, or from the recorded release branch at `base_sha` for `release` jobs). Containers and worktrees with no matching non-terminal job are removed. Worktrees of `FAILED` jobs within their `retention.failed-worktree` window are kept, and so are the job directories of `SUCCEEDED` jobs within their `retention.job-logs` window (with their intake refs). The pass also lists `refs/jchaos/intake/*` in the mirror and deletes every ref whose job row is missing or whose job is not `SUCCEEDED` ([section 9](workspaces-and-git.md), WP6.1). |
+| 5 | **Reset job workspaces** | For each requeued job, delete `worktrees/<job_id>/`, `jobs/<job_id>/` and `intake/<job_id>.git/` by recorded path (without following symlinks), delete its `refs/jchaos/intake/<job_id>` ref in the mirror, delete any local branch it created, and recreate the worktree from the current `master` tip (or from the PR branch tip for `fix` jobs, or from the recorded release branch at `base_sha` for `release` jobs). Containers and worktrees with no matching non-terminal job are removed. Worktrees of `FAILED` jobs within their `retention.failed-worktree` window are kept, and so are the job directories of `SUCCEEDED` jobs within their `retention.job-logs` window (with their intake refs). The pass also lists `refs/jchaos/intake/*` in the mirror and deletes every ref whose job row is missing or whose job is not `SUCCEEDED` ([section 9](workspaces-and-git.md)). |
 | 6 | **Reconcile GitHub** | For each candidate in a transitional state, compare SQLite with GitHub and complete the interrupted step. The cases are in the table below. |
 | 7 | **Release the dispatcher** | Create any missing labels and the `[jchaos] Control` issue ([section 4.3](state-model.md#43-label-vocabulary); an unreachable GitHub logs a warning and does not refuse the start, and the Publication Loop repeats it), run the stale-PR janitor once ([section 8.4](pull-request-lifecycle.md#84-terminal-outcomes), production mode only), and only now resume the Quarkus scheduler, which starts the supervisor, watcher, publication, alert, and dispatcher ticks. The watcher's first cycle ignores the stored watermark and ETags (a full read), because a crash may have occurred between processing a change and committing the watermark. In stage mode, steps 3 and 6 skip every action that would push, open a PR, review, merge, or tag ([section 3.5.4](#354-restrictions-in-stage-mode)), and those items wait until the daemon runs in production mode. |
 
@@ -161,7 +166,7 @@ The steps run in this order, before the dispatcher and watcher start.
 * **Boot ordering.** The unit starts `After=network-online.target time-sync.target`, and the daemon's startup `doctor`
   checks ([section 10.2](configuration-and-operations.md#102-deployment)) refuse the start until rootless Podman is working,
   the image is present and the egress proxy and network pass. `Restart=on-failure` then retries the start. The clock is
-  checked from WP3.1 on.
+  checked as well.
 
 ## 3.5 Operating modes
 

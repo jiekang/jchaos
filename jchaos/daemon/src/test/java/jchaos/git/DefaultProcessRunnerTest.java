@@ -14,7 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** {@link DefaultProcessRunner} against fake executables (implementation guide 13.4). No real git or Podman. */
+/** {@link DefaultProcessRunner} against fake executables (development guide 4). No real git or Podman. */
 class DefaultProcessRunnerTest {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(10);

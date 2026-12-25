@@ -25,7 +25,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** WP6.1: {@link RecoveryPass} over a real store, mirror and supervisor and a fake GitHub. */
+/** {@link RecoveryPass} over a real store, mirror and supervisor and a fake GitHub. */
 class RecoveryPassTest {
 
     private static final String BUG = "JDK-8212345";

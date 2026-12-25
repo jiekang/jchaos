@@ -32,6 +32,8 @@ import jchaos.github.RateLimitedException;
 import jchaos.model.CandidateStatus;
 import jchaos.model.TriageVerdict;
 import jchaos.ops.DailyReportGenerator;
+import jchaos.release.Schedule;
+import jchaos.release.ScheduledRelease;
 import jchaos.store.Candidate;
 import jchaos.store.Durability;
 import jchaos.store.Event;
@@ -254,6 +256,7 @@ public class PublicationLoop {
                 .filter(c -> c.createdAt().atZone(ZoneOffset.UTC).toLocalDate().equals(date))
                 .toList();
         Instant dayStart = date.atStartOfDay(ZoneOffset.UTC).toInstant();
+        Optional<ScheduledRelease> nextRelease = nextRelease(date);
         return new Templates.DailyScanData(
                 date,
                 config.mode() == Mode.STAGE,
@@ -266,8 +269,17 @@ public class PublicationLoop {
                 (int) ofTheDay.stream().filter(Candidate::security).count(),
                 (int) ofTheDay.stream().filter(c -> c.status() == CandidateStatus.STAGED).count(),
                 (int) store.countEvents(EventTypes.STAGE_BLOCKED, dayStart, dayStart.plusSeconds(86_400)),
-                Optional.empty(),
-                Optional.empty());
+                nextRelease.map(ScheduledRelease::tag),
+                nextRelease.map(ScheduledRelease::date));
+    }
+
+    /** The first schedule entry without a {@code release:<tag>} record that is dated on or after {@code date} (as T13). */
+    private Optional<ScheduledRelease> nextRelease(LocalDate date) {
+        return Schedule.of(config.release().schedule(), config.repo().tagPrefix().orElse(""), config.scan().since())
+                .entries().stream()
+                .filter(entry -> store.syncState(SyncKeys.release(entry.tag())).isEmpty())
+                .filter(entry -> !entry.date().isBefore(date))
+                .findFirst();
     }
 
     private static List<Templates.DailyScanData.CandidateItem> items(

@@ -25,7 +25,7 @@ import jchaos.store.StateStore;
 import org.jboss.logging.Logger;
 
 /**
- * Tracks GitHub Actions CI runs for backport and release branches (architecture 8.3, WP4.4).
+ * Tracks GitHub Actions CI runs for backport and release branches (architecture 8.3).
  */
 @ApplicationScoped
 public class CiTracker {

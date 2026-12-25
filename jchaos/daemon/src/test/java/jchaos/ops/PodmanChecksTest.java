@@ -18,8 +18,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * The Podman, image and egress proxy checks of WP2.2 against a fake {@code podman} script on a pinned {@code PATH}: no
- * Podman, no network. The real proxy is verified in WP7.2.
+ * The Podman, image and egress proxy checks against a fake {@code podman} script on a pinned {@code PATH}: no
+ * Podman, no network. The real proxy is checked by {@code doctor} on a deployed host.
  */
 class PodmanChecksTest {
 

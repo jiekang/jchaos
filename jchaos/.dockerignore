@@ -2,6 +2,5 @@
 daemon/
 docs/
 LICENSE
-PROGRESS.md
 # Build helper of the host; it has no place in the image.
 scripts/build-agent-image.sh

@@ -24,7 +24,7 @@ reads `openjdk/jdk11u`, and it does not decide when releases happen (releases fo
    `scan.since`.
 3. **Create candidates**: insert one `candidates` row per new bug (status `discovered`). Its
    issue ([section 4.2](state-model.md#42-one-issue-per-candidate)) is created by the Publication Loop within one
-   `watch.interval` ([section 4.4.1](state-model.md#441-publication-pass)); the scan itself writes nothing to GitHub. The issue is closed when the candidate reaches a
+   `watch.interval` ([section 4.4.1](state-model.md#441-publication-pass)); the scan itself writes nothing to GitHub. Content-creating calls to GitHub are paced at 5 seconds, with backoff on secondary rate limits if a large scan creates many issues. The issue is closed when the candidate reaches a
    terminal state ([section 4.2.1](state-model.md#421-candidate-status)). Trigger T1 then inserts one `triage` job for it
    ([section 5.2](jobs-and-scheduling.md#52-trigger-table)). There is **no deterministic filter**: not for
    already-present fixes, files absent from JDK 11, JDK version relevance, or apply checks. The `triage-patch` skill does
@@ -38,7 +38,9 @@ reads `openjdk/jdk11u`, and it does not decide when releases happen (releases fo
    (no JBS id), and security items, plus the next scheduled release and its date
    ([section 5.4](jobs-and-scheduling.md#54-release-and-tagging)). The summary reflects the state when the scan
    completed, so most items are still "triage pending"; the verdicts are on the candidate issues, and the daily report
-   of the next UTC day ([section 12](observability.md#12-observability)) is posted as a comment on the summary. This is the
+   of the next UTC day ([section 12](observability.md#12-observability)) is posted as a comment on the summary (a day
+   without a summary issue, for example because the host was suspended through the scan, gets its report as a separate
+   issue instead). This is the
    human-readable "list of issues to consider for backporting". It is a report, not an approval gate. In production
    mode the stale-PR janitor ([section 8.4](pull-request-lifecycle.md#84-terminal-outcomes)) runs after the scan too.
 6. **Queue** (production mode): when a triage result is `ACCEPT`, the candidate is queued automatically and the

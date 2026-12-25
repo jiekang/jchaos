@@ -48,7 +48,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * WP2.6, the end-to-end scenarios of phase 2: the real {@link ContainerSupervisor}, {@link CliPodmanClient},
+ * The end-to-end scenarios of the container supervisor: the real {@link ContainerSupervisor}, {@link CliPodmanClient},
  * {@link GitMirrorManager}, {@link IntakeRepository} and SQLite, with <b>rootless Podman</b> running the stub image
  * ({@code jchaos-agent:stub}, built from {@code docker/Dockerfile.stub} when it is missing). Local bare repositories
  * stand for {@code origin} and upstream. The stub picks its scenario from the bug id (see {@code docker/stub/bob}).

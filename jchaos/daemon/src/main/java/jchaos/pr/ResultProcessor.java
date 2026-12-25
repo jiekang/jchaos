@@ -54,7 +54,7 @@ import org.jboss.logging.Logger;
 
 /**
  * Handles outcomes of author, review, and fix jobs, PR creation, push verification,
- * review posting, and terminal issue closure (architecture 8.2, 8.4, WP4.5).
+ * review posting, and terminal issue closure (architecture 8.2, 8.4).
  */
 @ApplicationScoped
 public class ResultProcessor {

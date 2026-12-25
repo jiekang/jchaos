@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Release verification, run by the `release` job in the container (implementation guide 13.3.3, architecture 5.4).
+# Release verification, run by the `release` job in the container (architecture 5.4).
 #
 # Runs in the detached worktree of the release branch (/workspace/jdk), with no Bob, no secret and no network. It checks
 # that make/autoconf/version-numbers carries the scheduled version and date, runs `configure` and `make images`, and

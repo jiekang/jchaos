@@ -22,7 +22,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /**
- * The document is the contract (implementation guide 13.5.6): the constants of the code must match the tables and the
+ * The document is the contract (architecture 14): the constants of the code must match the tables and the
  * DDL of architecture 14, in both directions. A new event type or key therefore has to be added to the document first.
  */
 class EventCatalogueTest {

@@ -21,8 +21,7 @@ import java.util.Set;
 import jchaos.config.PrivateFiles;
 
 /**
- * The only way the daemon reads or replaces a file in a job directory, which the agent can write (architecture 9.1,
- * WP2.5). A file is opened without following a symbolic link, must be a regular file, and its size is checked in bytes
+ * The only way the daemon reads or replaces a file in a job directory, which the agent can write (architecture 9.1). A file is opened without following a symbolic link, must be a regular file, and its size is checked in bytes
  * before a byte is read, so a link to {@code /etc/shadow}, a device or a file of many gigabytes costs nothing.
  */
 final class UntrustedFiles {

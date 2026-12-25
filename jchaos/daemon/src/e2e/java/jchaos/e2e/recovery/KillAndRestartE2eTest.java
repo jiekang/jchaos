@@ -48,7 +48,7 @@ import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * WP6.4, the kill-and-restart test (implementation guide 6.4, architecture 3.4): the daemon is killed at a point of an end
+ * The kill-and-restart test (architecture 3.4): the daemon is killed at a point of an end
  * to end run and started again over the same SQLite file, the same mirror and the same GitHub, and the run must end in
  * the state of the run that was never killed, with no object on GitHub twice.
  *
@@ -151,6 +151,7 @@ class KillAndRestartE2eTest {
     private Outcome run(String name, List<CrashPoint> plan, boolean trackEffects) {
         CrashingGateway gateway = new CrashingGateway(trackEffects);
         try (RecoveryWorld world = new RecoveryWorld(tmp.resolve(name + "-" + (runs++)), CONFIG, gateway)) {
+            gateway.mergeCommitFactory = world::squashMergeOnOrigin;
             Seed seed = seed(world, gateway);
             Deque<CrashPoint> pending = new ArrayDeque<>(plan);
             if (!pending.isEmpty()) {
@@ -332,6 +333,7 @@ class KillAndRestartE2eTest {
         StringBuilder out = new StringBuilder();
 
         Candidate c = world.store.candidate(BUG).orElseThrow();
+        c.mergeCommit().ifPresent(merge -> names.put(merge, "<merge>"));
         out.append("candidate %s status=%s issue=%s branch=%s pr=%s retriggers=%d failure=%s merged=%s%n".formatted(
                 c.bugId(), c.status().wire(), c.issueNumber(), c.branch(), c.prNumber(), c.ciRetriggers(),
                 c.failureReason(), c.mergeCommit()));

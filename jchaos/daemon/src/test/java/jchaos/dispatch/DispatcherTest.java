@@ -47,7 +47,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * WP3.3: the {@link Dispatcher} loop on a real SQLite store, a real {@link CommandConsumer} and a supervisor that
+ * The {@link Dispatcher} loop on a real SQLite store, a real {@link CommandConsumer} and a supervisor that
  * records the launches instead of starting containers.
  */
 class DispatcherTest {
@@ -455,6 +455,20 @@ class DispatcherTest {
 
         assertThat(dispatcher.dispatch()).containsExactly(fix, review, triage);
         assertThat(state(author)).isEqualTo(JobState.QUEUED);
+    }
+
+    // ---- disk guard (architecture 9)
+
+    @Test
+    void noJobStartsWhileTheFreeSpaceIsBelowMinFreeGbAndItStartsWhenThereIsEnough() {
+        build(Map.of("jchaos.mode", "production", "jchaos.limits.min-free-gb", String.valueOf(Integer.MAX_VALUE)));
+        String triage = queueTriage();
+
+        assertThat(dispatcher.dispatch()).isEmpty();
+        assertThat(state(triage)).isEqualTo(JobState.QUEUED);
+
+        build(Map.of("jchaos.mode", "production", "jchaos.limits.min-free-gb", "0"));
+        assertThat(dispatcher.dispatch()).containsExactly(triage);
     }
 
     // ---- rule 1 through the loop

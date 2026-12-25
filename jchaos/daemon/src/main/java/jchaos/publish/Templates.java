@@ -204,9 +204,7 @@ public final class Templates {
             int prsClosed,
             int ciRetriggers,
             int ciUnrelated,
-            long tokensUsed,
             double costUsed,
-            int turnsUsed,
             int queuedJobs,
             int runningJobs,
             int inFlightCandidates,
@@ -240,9 +238,7 @@ public final class Templates {
                 int prsClosed,
                 int ciRetriggers,
                 int ciUnrelated,
-                long tokensUsed,
                 double costUsed,
-                int turnsUsed,
                 int queuedJobs,
                 int runningJobs,
                 int inFlightCandidates,
@@ -273,9 +269,7 @@ public final class Templates {
                     prsClosed,
                     ciRetriggers,
                     ciUnrelated,
-                    tokensUsed,
                     costUsed,
-                    turnsUsed,
                     queuedJobs,
                     runningJobs,
                     inFlightCandidates,
@@ -349,9 +343,7 @@ public final class Templates {
         appendCiAssessment(sb, data.ciAssessment());
 
         sb.append("## Bob Resource Usage\n");
-        sb.append(String.format(java.util.Locale.ROOT, "* **Tokens used:** %,d\n", data.tokensUsed()));
-        sb.append(String.format(java.util.Locale.ROOT, "* **Cost used:** %.2f Bobcoins\n", data.costUsed()));
-        sb.append(String.format(java.util.Locale.ROOT, "* **Turns used:** %,d\n\n", data.turnsUsed()));
+        sb.append(String.format(java.util.Locale.ROOT, "* **Cost used:** %.2f Bobcoins\n\n", data.costUsed()));
 
         sb.append("## Queue & In-Flight Status\n");
         sb.append("* **Queue depth:** ").append(data.queuedJobs()).append(" queued, ")

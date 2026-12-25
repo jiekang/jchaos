@@ -1,7 +1,7 @@
 package jchaos.git;
 
 /**
- * The only way to run {@code git} and {@code podman} (implementation guide 13.1.1). No shell, an explicit timeout on
+ * The only way to run {@code git} and {@code podman} (development guide 2). No shell, an explicit timeout on
  * every call, secrets only through the environment, bounded output capture.
  */
 public interface ProcessRunner {

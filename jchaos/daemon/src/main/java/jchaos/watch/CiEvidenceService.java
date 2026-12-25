@@ -20,7 +20,7 @@ import org.jboss.logging.Logger;
 /**
  * The watch cycle's part of the CI assessment evidence (architecture 8.3.1, 9): it writes the private copy when a CI
  * run has failed in a way that can be assessed, and deletes it when the PR is merged or closed. T15 itself, and the
- * {@code ci-assess} job it queues, are decided elsewhere (WP CA.4); this class only makes sure the evidence is there
+ * {@code ci-assess} job it queues, are decided elsewhere; this class only makes sure the evidence is there
  * before they are.
  */
 @ApplicationScoped

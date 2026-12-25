@@ -18,7 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * The stage lifecycle of phase 3 (WP3.6) in one process: the real store, git mirror, scanner, watcher, dispatcher,
+ * The stage lifecycle in one process: the real store, git mirror, scanner, watcher, dispatcher,
  * container supervisor, publication loop and gateway, over a fixture upstream, with GitHub as WireMock and the containers as
  * {@link ScriptedTriagePodman} (the rootless Podman run of the same scenario is {@code jchaos.e2e.stage.StageE2eTest}).
  */

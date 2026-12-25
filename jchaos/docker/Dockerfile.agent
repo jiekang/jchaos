@@ -1,4 +1,4 @@
-# The real agent image (architecture 7.1, 7.2, 7.2.3; implementation guide 13.6 WP7.1).
+# The real agent image (architecture 7.1, 7.2, 7.2.3).
 #
 # Do not call `podman build` on this file by hand: use jchaos/scripts/build-agent-image.sh. It checks the operator's input
 # files (Boot JDK 11, jtreg, ccache, the Bob Shell install), reads the Bob version, builds with the context `jchaos/`,
@@ -85,7 +85,7 @@ FROM ${BASE_IMAGE}
 # below checks that the installed Bob reports the same.
 ARG BOB_VERSION
 
-# Package list (decided in WP7.1, see architecture 7.2.3):
+# Package list (see architecture 7.2.3):
 #   what OpenJDK 11 `configure` and `make images` need: autoconf make gcc gcc-c++ zip unzip file which diffutils
 #     findutils gawk tar gzip xz, and the development packages freetype fontconfig X11 Xext Xrender Xrandr Xtst Xt Xi cups alsa;
 #   the job tooling: git-core (the bundle), python3 (the entrypoint reads job.json), curl (the egress check of `doctor`),

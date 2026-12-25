@@ -3,10 +3,13 @@ package jchaos.release;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -22,6 +25,7 @@ import jchaos.git.DefaultProcessRunner;
 import jchaos.git.GitMirrorManager;
 import jchaos.git.IntakeRepository;
 import jchaos.git.MirrorLock;
+import jchaos.git.MirrorManager;
 import jchaos.github.OpContext;
 import jchaos.github.WorkflowRun;
 import jchaos.model.CandidateStatus;
@@ -46,7 +50,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * End-to-end integration tests for Phase 5 (Release Orchestration & Version Bump, WP5.5).
+ * End-to-end integration tests for release orchestration and the version bump.
  */
 class ReleaseOrchestratorTest {
 
@@ -59,6 +63,8 @@ class ReleaseOrchestratorTest {
     private SqliteStateStore store;
     private RecordingGitHubGateway gateway;
     private GitMirrorManager mirror;
+    /** The names of the {@link MirrorManager} methods the release orchestrator called, in order. */
+    private final List<String> orchestratorMirrorCalls = new ArrayList<>();
     private Path upstreamSource;
     private Path upstream;
     private Path origin;
@@ -139,7 +145,16 @@ class ReleaseOrchestratorTest {
         ResultProcessor resultProcessor = new ResultProcessor(store, gateway, mirror, intake, prereqService, config, clock);
         mergeTrain = new MergeTrain(store, gateway, mirror, mergeGate, prereqService, resultProcessor, config, clock);
         versionBumpService = new VersionBumpService(store, gateway, mirror, config, clock);
-        releaseOrchestrator = new ReleaseOrchestrator(store, gateway, mirror, alertEngine, config, clock);
+        MirrorManager recordingMirror = (MirrorManager) Proxy.newProxyInstance(
+                MirrorManager.class.getClassLoader(), new Class<?>[] {MirrorManager.class}, (proxy, method, args) -> {
+                    orchestratorMirrorCalls.add(method.getName());
+                    try {
+                        return method.invoke(mirror, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+        releaseOrchestrator = new ReleaseOrchestrator(store, gateway, recordingMirror, alertEngine, config, clock);
 
         Janitor janitor = new Janitor(store, gateway, config, clock, resultProcessor);
         watcher = new LedgerWatcher(
@@ -554,6 +569,48 @@ class ReleaseOrchestratorTest {
         assertThat(tagMessage(tag)).doesNotContain("differs from base SHA");
         assertThat(store.eventsByType(jchaos.store.EventTypes.ALERT_RAISED, 0, 50))
                 .noneMatch(e -> e.detailJson().orElse("").contains("release_branch_drift"));
+    }
+
+    @Test
+    void originIsFetchedBeforeTheBackportsAreCollectedForTheTagMessage() {
+        String tag = "jdk-11.0.34-ga";
+        cutAndSucceed(tag);
+        mergeBackport("JDK-8000001", "First backport", baseSha);
+
+        orchestratorMirrorCalls.clear();
+        watcher.tick();
+
+        assertThat(releaseOrchestrator.readReleaseRecord(tag).orElseThrow().state()).isEqualTo(ReleaseState.TAGGED);
+        assertThat(orchestratorMirrorCalls.stream().filter("fetchOrigin"::equals).count()).isEqualTo(1);
+        assertThat(orchestratorMirrorCalls.indexOf("fetchOrigin")).isLessThan(orchestratorMirrorCalls.indexOf("isAncestor"));
+    }
+
+    @Test
+    void originIsFetchedBeforeTheBackportsAreCollectedWhenTheTagIsAlreadyOnOrigin() {
+        String tag = "jdk-11.0.34-ga";
+        cutAndSucceed(tag);
+        mergeBackport("JDK-8000001", "First backport", baseSha);
+        gateway.remoteTagsMap.put(tag, baseSha);
+
+        orchestratorMirrorCalls.clear();
+        watcher.tick();
+
+        assertThat(releaseOrchestrator.readReleaseRecord(tag).orElseThrow().state()).isEqualTo(ReleaseState.TAGGED);
+        assertThat(orchestratorMirrorCalls.stream().filter("fetchOrigin"::equals).count()).isEqualTo(1);
+        assertThat(orchestratorMirrorCalls.indexOf("fetchOrigin")).isLessThan(orchestratorMirrorCalls.indexOf("isAncestor"));
+    }
+
+    @Test
+    void aMergeCommitStillMissingFromTheMirrorAfterTheFetchIsLeftOutOfTheTagMessage() {
+        String tag = "jdk-11.0.34-ga";
+        cutAndSucceed(tag);
+        mergeBackport("JDK-8000001", "First backport", baseSha);
+        mergeBackport("JDK-8000002", "Unknown merge commit", "2222222222222222222222222222222222222222");
+
+        watcher.tick();
+
+        assertThat(releaseOrchestrator.readReleaseRecord(tag).orElseThrow().state()).isEqualTo(ReleaseState.TAGGED);
+        assertThat(tagMessage(tag)).contains("Backports (1):", "* JDK-8000001: First backport").doesNotContain("JDK-8000002");
     }
 
     /** Cuts the release at {@code baseSha} and makes the release job and the CI run succeed, without ticking again. */

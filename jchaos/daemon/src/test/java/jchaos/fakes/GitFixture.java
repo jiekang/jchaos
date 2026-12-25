@@ -11,8 +11,7 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
- * A real {@code git} for the tests that must run it (the hostile-worktree tests and the intake repository tests of
- * phase 2). It builds {@code $JCHAOS_HOME} the way the daemon will: a bare {@code mirror.git} that holds one commit on
+ * A real {@code git} for the tests that must run it (the hostile-worktree tests and the intake repository tests). It builds {@code $JCHAOS_HOME} the way the daemon will: a bare {@code mirror.git} that holds one commit on
  * {@code master}, and agent worktrees of it. The helper plays the <em>agent</em> and the operator: it runs plain git
  * (not the daemon's hardened {@code GitCommand}), exactly as a container would.
  *

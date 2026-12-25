@@ -156,7 +156,7 @@ class BackupServiceTest {
         }
     }
 
-    // ---- WP 6.3: the daily backup
+    // ---- the daily backup
 
     private Path backupFile(String name, java.time.Duration age) throws IOException {
         Path backupsDir = Files.createDirectories(home.resolve("backups"));

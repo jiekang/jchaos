@@ -19,7 +19,7 @@ import jchaos.model.JobState;
 import jchaos.store.Job;
 import org.junit.jupiter.api.Test;
 
-/** WP3.3: the six dispatch rules of architecture 5.3 as pure functions, alone and together. */
+/** The six dispatch rules of architecture 5.3 as pure functions, alone and together. */
 class DispatchRulesTest {
 
     private static final Instant NOW = Instant.parse("2026-03-01T10:00:00Z");

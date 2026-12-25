@@ -13,7 +13,7 @@ import jchaos.ops.GitVersionCheck;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** WP2.7: the {@code git} 2.45.1 floor of architecture 9.1 rule 3. */
+/** The {@code git} 2.45.1 floor of architecture 9.1 rule 3. */
 class GitVersionTest {
 
     @TempDir

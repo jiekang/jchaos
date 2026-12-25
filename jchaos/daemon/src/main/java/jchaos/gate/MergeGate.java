@@ -44,8 +44,8 @@ import jchaos.watch.CiFailureLog;
 import jchaos.watch.triggers.T12MergeTrigger;
 
 /**
- * Deterministic daemon Merge Gate evaluating G1 to G5 conditions for a PR head SHA (architecture 8.3, WP4.4),
- * and evaluating CI assessment results against waiver conditions W1 to W6 (architecture 8.3.1, WP CA.5).
+ * Deterministic daemon Merge Gate evaluating G1 to G5 conditions for a PR head SHA (architecture 8.3),
+ * and evaluating CI assessment results against waiver conditions W1 to W6 (architecture 8.3.1).
  */
 @ApplicationScoped
 public class MergeGate {
@@ -536,7 +536,7 @@ public class MergeGate {
     }
 
     /**
-     * Label hook for CA.5a: sets {@code ci:safe-to-merge} label on the PR, provided the remote head still equals {@code headSha}.
+     * Label hook for the CI waiver: sets {@code ci:safe-to-merge} label on the PR, provided the remote head still equals {@code headSha}.
      */
     protected void applyWaiverLabel(OpContext ctx, int prNumber, String headSha) {
         if (gateway == null) {

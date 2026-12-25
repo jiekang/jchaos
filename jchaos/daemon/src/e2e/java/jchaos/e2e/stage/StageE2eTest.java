@@ -26,7 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * WP3.6, the end-to-end scenario of phase 3: a stage day with <b>rootless Podman</b> running the stub image. The
+ * The end-to-end scenario of a stage day: with <b>rootless Podman</b> running the stub image. The
  * scan, the watcher, the dispatcher, the {@code ContainerSupervisor}, the publisher and the gateway are the real ones
  * ({@link StageWorld}); the containers are real (the stub {@code bob} answers ACCEPT, EXCLUDE and ACCEPT with
  * {@code security: true} for the three fixture bugs, see {@code docker/stub/bob}); GitHub is WireMock.
@@ -55,7 +55,7 @@ class StageE2eTest {
         assertThat(shell(Path.of("."), "podman", "info", "--format", "{{.Host.Security.Rootless}}").strip())
                 .as("the e2e tests need rootless podman")
                 .isEqualTo("true");
-        // Always built: an image left from an earlier phase lacks the triage scenarios of WP3.6. The layer cache
+        // Always built: an image left from an earlier build may lack the triage scenarios of the stub. The layer cache
         // makes a rebuild of an unchanged image cheap.
         Path context = Path.of("..").toAbsolutePath().normalize();
         shell(context, "podman", "build", "-q", "-f", "docker/Dockerfile.stub", "-t", IMAGE, ".");

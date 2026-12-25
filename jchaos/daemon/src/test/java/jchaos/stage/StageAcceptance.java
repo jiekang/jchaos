@@ -21,7 +21,7 @@ import jchaos.store.Job;
 import jchaos.store.SyncKeys;
 
 /**
- * The acceptance criteria of phase 3 (implementation guide 13.6), as assertions on a {@link StageWorld} that has run
+ * The acceptance criteria of a stage day (the runbook's "Stage-mode acceptance" is the real-world version), as assertions on a {@link StageWorld} that has run
  * {@link StageWorld#runOneStageDay}. The in-process test and the end-to-end test call the same methods, so both prove
  * the same text:
  *

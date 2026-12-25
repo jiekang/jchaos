@@ -27,7 +27,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-/** Startup and shutdown of architecture 3.3: the phase 1 acceptance bullets about the daemon. */
+/** Startup and shutdown of architecture 3.3. */
 class DaemonLifecycleTest {
 
     private static final Map<String, String> KEYS =
@@ -447,7 +447,7 @@ class DaemonLifecycleTest {
         daemon.stop();
     }
 
-    // ---- WP 6.3: the graceful drain
+    // ---- the graceful drain
 
     /** A supervisor that records the grace period of {@code drain} and optionally fails. */
     private static final class DrainRecorder extends jchaos.supervisor.ContainerSupervisor {

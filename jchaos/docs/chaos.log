@@ -286,6 +286,9 @@ Remove mac from GH actions on master branch
 
 Fix review result processing to only apply review:approved label to a PR if:The latest review job for the current head SHA returned APPROVE
 
+The first pass of jchaos implementation is complete. Review @jchaos/PROGRESS.md @jchaos/8.progress.md and @jchaos/docs/implementation.md for open items. Use subtasks for each item and work with me to resolve them.This is in preparation to delete those three files. Architecture docs and implementation must refer to them anymore.
+
+
 TODO
 
 Feed ci failure into the review/fix loop
@@ -295,6 +298,10 @@ Update GH user for commits
 Improve logging in GH PR/Issue
 
 Improve logging via jchaosctl
+
+Update GH to use a GitHub App
+
+Update jchaos to link PRs to issues
 
 
 

@@ -30,9 +30,9 @@ import org.jboss.logging.Logger;
  * credentials are checked (the configuration was validated when Quarkus started), then the startup checks run in
  * order (git version, Podman, image, egress proxy; the first failure refuses the start), then the
  * single-instance lock is taken, then the database is opened and migrated, and the boot id is compared with the stored
- * one. The recovery pass (phase 6) and the resumption of the scheduler come after these steps; the label bootstrap and
+ * one. The recovery pass and the resumption of the scheduler come after these steps; the label bootstrap and
  * the control issue come right before the scheduler resumes. Until the recovery pass
- * exists the scheduler stays halted ({@code quarkus.scheduler.start-mode=halted}), so nothing is dispatched.
+ * has run the scheduler stays halted ({@code quarkus.scheduler.start-mode=halted}), so nothing is dispatched.
  */
 @ApplicationScoped
 public class DaemonLifecycle {

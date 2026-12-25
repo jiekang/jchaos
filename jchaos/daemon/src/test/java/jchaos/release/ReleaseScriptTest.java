@@ -18,7 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * {@code jchaos/scripts/release.sh} (implementation guide 13.3.3) against a fake worktree with a fake {@code configure},
+ * {@code jchaos/scripts/release.sh} (architecture 5.4) against a fake worktree with a fake {@code configure},
  * {@code make} and {@code java}: nothing is built, no network is used.
  */
 class ReleaseScriptTest {

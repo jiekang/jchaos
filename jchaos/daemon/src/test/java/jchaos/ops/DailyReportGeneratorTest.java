@@ -60,7 +60,7 @@ class DailyReportGeneratorTest {
     void computeReportDataAggregatesDailyStatsAndEvents() {
         store.run(Durability.NORMAL, writer -> {
             writer.countJobStarted(DAY);
-            writer.addUsage(DAY, OptionalLong.of(50000L), OptionalDouble.of(5.25), OptionalInt.of(20));
+            writer.addUsage(DAY, OptionalLong.empty(), OptionalDouble.of(5.25), OptionalInt.empty());
         });
 
         store.appendEvent(NewEvent.of(EventTypes.SCAN_COMPLETED));
@@ -72,9 +72,7 @@ class DailyReportGeneratorTest {
         Templates.DailyReportData data = generator.computeReportData(DAY);
 
         assertThat(data.jobsStarted()).isEqualTo(1);
-        assertThat(data.tokensUsed()).isEqualTo(50000L);
         assertThat(data.costUsed()).isEqualTo(5.25);
-        assertThat(data.turnsUsed()).isEqualTo(20);
         assertThat(data.scansCompleted()).isEqualTo(1);
         assertThat(data.jobsSucceeded()).isEqualTo(1);
         assertThat(data.prsOpened()).isEqualTo(1);

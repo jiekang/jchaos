@@ -42,9 +42,13 @@ their only way out. No host port is published, and the proxy listens only on its
    ```
    export JCHAOS_HOME=/var/jchaos
    chmod 0700 "$JCHAOS_HOME"
+   umask 077                              # so that what a jchaosctl you start by hand creates is private (section 5)
    alias jchaosctl='java -Duser.timezone=UTC -jar "$JCHAOS_HOME/app/quarkus-run.jar"'
    ```
-4. Check the host: `podman info >/dev/null && echo ok`.
+4. **Bob Shell install and API key.** Place the Bob Shell install in `jchaos/bobshell/` (containing `bin/bob`, or exactly one directory such as `bob-2.1.0/bin/bob`; untracked, never committed). Obtain an Inference-scope `BOB_API_KEY` (no `--team-id` needed).
+5. **Container registry.** `registry.access.redhat.com` is used by default (no login required). To use the authenticated Red Hat registry instead, set `BASE_IMAGE=registry.redhat.io/...` and run `podman login registry.redhat.io`.
+6. **GitHub credentials and repository configuration.** A fine-grained `GITHUB_API_KEY` scoped to the target repository only (e.g. `jiekang/jchaos`) with read/write permissions for Contents, Pull requests, Issues, and Actions. Target repository rulesets and branch protection must be configured as described in [section 10.2](architecture/configuration-and-operations.md#102-deployment).
+7. Check the host: `podman info >/dev/null && echo ok`.
 
 ## 2. The daemon files
 
@@ -73,14 +77,14 @@ proxy are the ones used below, so they need no line:
 
 ```
 jchaos.image.tag=<tag printed by scripts/build-agent-image.sh, for example 2.1.0-20261204.1>
-# jchaos.mode=stage                           (default; promote only as in 13.8 of implementation.md)
+# jchaos.mode=stage                           (default; promote only as described in Stage-mode acceptance)
 # jchaos.network.name=jchaos-agents           (default)
 # jchaos.proxy.url=http://jchaos-proxy:3128   (default: the container name of the proxy on that network)
 # jchaos.proxy.allowed-hosts=...              (default list; see section 6 to change it)
 ```
 
 Build the agent image first: `scripts/build-agent-image.sh` (operator inputs in
-[`architecture/agent-containers.md` 7.2.3](architecture/agent-containers.md#723-implementation-notes-and-deviations-wp71-real-image)).
+[`architecture/agent-containers.md` 7.2.3](architecture/agent-containers.md#723-implementation-notes-and-deviations-real-image)).
 
 ## 3. Network and proxy
 
@@ -125,8 +129,10 @@ journalctl --user -u jchaosd.service -o cat | grep -v '^{' | tail -30    # lines
 The unit pulls in `jchaos-proxy.service` (`Wants=`, `After=`). A start that fails a startup check (proxy not ready,
 image missing, Podman broken) exits with status 1 and the name of the check. systemd retries every 10 s, at most 5 times
 in 5 minutes, and then leaves the unit `failed`. Fix the cause, then
-`systemctl --user reset-failed jchaosd.service && systemctl --user start jchaosd.service`. The daemon starts in `stage`
-mode.
+`systemctl --user reset-failed jchaosd.service && systemctl --user start jchaosd.service`. For a temporary smoke test
+where you do not want the daemon to start on boot, use `systemctl --user start jchaosd.service` instead of
+`enable --now`. The first start runs the first scan (which also clones the mirror if it does not exist yet). The daemon
+starts in `stage` mode.
 
 ## 5. Check it
 
@@ -135,6 +141,22 @@ set -a; . ~/.config/jchaos/jchaos.env; set +a        # the doctor also checks th
 jchaosctl doctor                                     # exit status 1 on any [FAIL]
 jchaosctl status
 ```
+
+`jchaosctl` writes the application log lines of its own start and stop (`started in`, `Profile prod activated`,
+`Installed features`) to stderr; stdout carries only the command output. In a script, use `jchaosctl status 2>/dev/null`.
+An interactive shell alias is not visible inside a script, so a script must define `jchaosctl` as a function:
+`jchaosctl() { java -Duser.timezone=UTC -jar "$JCHAOS_HOME/app/quarkus-run.jar" "$@"; }`.
+
+The `file permissions` line must read `[PASS] owner only`. The service itself runs with `UMask=0077`, but a `jchaosctl`
+you start by hand uses the umask of your shell, and Quarkus then creates `$JCHAOS_HOME/logs` (and the log file in it)
+readable by the group and others, so that the check fails with `group or others can access: logs`. Run
+`umask 077` in the shell first (section 1), and fix an existing directory with `chmod 0700 "$JCHAOS_HOME/logs"`. `logs/`
+is the only directory that needs a permission fix.
+
+**Do not run `chmod -R` on `$JCHAOS_HOME`** (for example `chmod -R go-rwx`). It is the home directory of the service
+account, so the account's rootless Podman storage (`$JCHAOS_HOME/.local/share/containers`) is under it; a recursive
+change of its modes breaks that storage, and the doctor's `egress proxy` check then fails until `podman system reset`
+and a reload of the images.
 
 The `egress proxy` line must read `[PASS] ... allowed host(s) probed and reachable (N wildcard skipped) and example.org
 refused on jchaos-agents`. Failures of that check:
@@ -191,6 +213,51 @@ podman rmi jchaos-proxy:1
 * The proxy refuses names that resolve to private, loopback, link-local or other non-global addresses (so an allowed name
   cannot be pointed at the host). An allowed host that resolves to a private address, for example an internal mirror, is
   therefore refused.
-* Routing of `bob run` to `api.us-east.bob.ibm.com` through the proxy is verified with the real agent image. Whether
-  Bob's telemetry, MCP and update-check traffic honours `HTTPS_PROXY`, and whether it needs further hosts, has not been
-  verified: watch the proxy log during the stage run.
+* Routing of `bob run` to `api.us-east.bob.ibm.com` through the proxy is verified with the real agent image, and all stage and production jobs ran with the default host list. Whether
+  Bob's telemetry (gRPC), MCP and update-check traffic honours `HTTPS_PROXY`, and whether it needs further hosts, is not
+  verified. The proxy denies every other host, and a blocked call did not fail a job. `DENY <host>` lines in the proxy
+  log (`podman logs jchaos-proxy`) name the hosts that were refused.
+
+## 9. First scheduled release
+
+`release.sh` compares the quoted version on the first line of `java -version` (a suffix after the first `-` or `+` is
+dropped) with the scheduled version, and the version-bump PR assumes that only `DEFAULT_VERSION_UPDATE` and
+`DEFAULT_VERSION_DATE` change in `make/autoconf/version-numbers` between releases. Both were checked on a test tree
+(`11.0.33-internal` passes, a wrong version gives `VERSION_MISMATCH`), not on the real seeded tree. **The first scheduled
+release (11.0.34, 2027-01-19) is the first real check of both.** Read `release.log` of the release job
+(`jobs/<job_id>/release.log` in `$JCHAOS_HOME`; its first line is `RESULT: PASS` or `RESULT: FAIL <reason code>`):
+
+* `VERSION_MISMATCH`: the line `version-numbers: DEFAULT_VERSION_UPDATE=... DEFAULT_VERSION_DATE=...` shows what the
+  script read from the release branch head. Compare it with the schedule entry. If the tree needs other fields to change
+  as well, the version-bump commit of [section 5.4.2](architecture/jobs-and-scheduling.md#542-version-bump) is not
+  enough.
+* `JAVA_VERSION_MISMATCH`: the first line of `java -version` is in `release.log` and the failure line reads
+  `java reports '<x>', expected <y>`. If the format differs from `openjdk version "11.0.34" 2027-01-19`, change the
+  parsing in `scripts/release.sh`.
+
+Recover as in [section 5.4](architecture/jobs-and-scheduling.md#54-release-and-tagging) (`jchaosctl release-verify`).
+
+## 10. Rotate keys
+
+The daemon reads `GITHUB_API_KEY` and `BOB_API_KEY` only at startup. An expired Bob key shows as `bob_unavailable` events
+and raises an alert after three consecutive occurrences; an expired GitHub token shows as HTTP 401 in the watch cycle.
+To rotate either key:
+
+1. Write the new key into `~/.config/jchaos/jchaos.env`.
+2. Restart the daemon: `systemctl --user restart jchaosd.service`.
+3. Reload the environment file in your shell (`set -a; . ~/.config/jchaos/jchaos.env; set +a`) and run `jchaosctl doctor`.
+
+## Stage-mode acceptance
+
+Run by the operator with a real `BOB_API_KEY` and a real `GITHUB_API_KEY` (fine-grained, scoped to the target repository only), `jchaos.mode=stage`, and a small `scan.since` (for example 3 days) so the first scan is small.
+
+1. **Doctor and service setup.** `jchaosctl doctor` passes: Podman, agent image, sizing, disk, token scopes, clock, and egress proxy. The systemd user unit `jchaosd.service` is configured with `SuccessExitStatus=143`, `UMask=0077`, user lingering enabled (`loginctl enable-linger jchaos`), and starts cleanly (`systemctl --user status jchaosd`).
+2. **First scan and issue pacing.** The daemon's first start runs the first scan (a later `scan-now` is not the first scan). The `[jchaos] Control` issue exists from startup. Candidate issues are created first at the 5-second pacing, and the `[jchaos] Daily scan` issue appears after them (about 5 seconds per new candidate, not within a minute). Each candidate has a `triage` job scheduled.
+3. **Triage completion and Bob outages.** Wait for all triage jobs to end. Every candidate triage job ends with a verdict (`ACCEPT` as `staged`, or `EXCLUDE` as `excluded`), a `security` flag, and a rationale in its issue, except during a Bob outage (a `BOB_UNAVAILABLE` job keeps its attempt and pauses dispatching for 15 minutes, so it can stay `discovered` longer than 3 times the triage timeout). No candidate is stuck `queued` or `triaging` indefinitely.
+4. **Verdict reading and resource caps.** Read at least 10 verdicts against the actual commits. Check that `ACCEPT` and `EXCLUDE` are plausible for JDK 11, and that obviously security-relevant commits are flagged. Verify Bob turns and costs in `bob.jsonl` against the defaults (`bob.max-cost.triage=5`, `bob.max-turns.triage=60`); actual cost is about 0.5 Bobcoins per triage job.
+5. **Crash recovery.** Kill the daemon (`kill -9`) during a triage job and restart it. systemd restarts after 10 s. The recovery pass can take about 90 s with a running container; the container survives, is reattached and its result harvested, no `daemon_stopped` event is emitted, the lock file is taken over cleanly, and there is no duplicate issue created.
+6. **Pause and resume.** Run `jchaosctl pause`, then `jchaosctl resume`. `jchaosctl status` shows `paused (PAUSE file)` because the CLI also writes the `PAUSE` file. No new triage job starts while paused, and any running job finishes. The `jchaos-paused` label appears on the control issue and disappears within about one watch cycle after resume.
+7. **Stage mode safety.** Check the `events` table: `stage_blocked` is zero, and the GitHub audit shows no push, PR, ref, or tag created by the token.
+8. **Daily report and credential masking.** Check the daily report issue comment (posted for the previous UTC day, on that day's `[jchaos] Daily scan` issue, or on its own issue when that day has no scan issue, by the first pass after 00:00 UTC) and verify that no log contains either secret key.
+9. **Stage findings.** Verify that all open items settled by stage mode (Bob error signatures, Bob caps, triage worktree cost, issue-creation rate limits) match the architecture documentation.
+10. **Promotion to production.** Promotion to production (`jchaos.mode=production`) is allowed only after all preceding steps pass and the production-only prerequisites of [section 10.2](architecture/configuration-and-operations.md#102-deployment) are met (repository settings, content of `master`, CI gate checks).

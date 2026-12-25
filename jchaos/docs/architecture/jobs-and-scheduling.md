@@ -7,7 +7,7 @@
 | Kind | Runs in container | Skill | Input | Output (`result.json` and worktree) |
 |------|-------------------|-------|-------|-------------------------------------|
 | `triage` | yes, for **every** new candidate (there is no deterministic filter) | `triage-patch` | Upstream commit (from `openjdk/jdk`, [section 5.1.1](#511-one-upstream-commit-per-bug)). The agent fetches JBS itself | Verdict `ACCEPT` / `EXCLUDE`, `security` flag, rationale, optional `prerequisites`, suggested test targets |
-| `author` | yes | `backport-author` | Candidate, fresh worktree on the `master` tip | Local branch `backport/JDK-<id>-<slug>` with commits, adaptation notes, build and test summary. `CANNOT_BACKPORT` may carry `prerequisites` ([section 5.3.1](#531-prerequisite-sequencing-and-cascading-failures)) |
+| `author` | yes | `backport-author` | Candidate, fresh worktree on the `master` tip | Local branch `backport/JDK-<id>-<slug>` with commits, adaptation notes, build and test summary (multicast test targets are excluded from container test verification for `author` and `fix`). `CANNOT_BACKPORT` may carry `prerequisites` ([section 5.3.1](#531-prerequisite-sequencing-and-cascading-failures)) |
 | `review` | yes | `backport-reviewer` | PR head SHA, upstream commit | Verdict `APPROVE` / `REQUEST_CHANGES` / `REJECT`, findings list, test evidence (the re-run `tests.targets`) |
 | `fix` | yes | `backport-author` (fix mode) | PR branch, outstanding feedback or conflict | Additional commits on the existing PR branch and response notes (`READY`), `CANNOT_BACKPORT`, or `CI_UNRELATED` when a CI failure is not caused by the PR ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)) |
 | `ci-assess` | yes | `ci-failure-assessor` | Approved PR head SHA, the failed test jobs of its CI run (`ci-failure.log`, `ci-run.json`, `ci-history.json`), upstream commit, read-only worktree at the PR head ([section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver)) | Verdict `UNRELATED` / `RELATED` / `INCONCLUSIVE`, `confidence`, and one entry per failed job with category and verbatim log evidence. No commits, no bundle. The daemon, not the agent, decides whether this becomes a CI waiver |
@@ -73,7 +73,11 @@ The Dispatcher evaluates the queue every supervisor tick.
 6. **Open-PR ceiling**: at most `limits.max-open-prs` (default **15**) open backport PRs (counted as candidates in `pr_open`, `reviewing`, `fixing`, or `merging`). When reached, new `author` jobs
    wait, except `cpu-security` ones (running `author` jobs do not yet have a PR and are bounded by the concurrency cap). `review`, `fix`, and `ci-assess` jobs are unaffected, so existing PRs can always
    reach a terminal state. There is **no daily cap** on author jobs: the concurrency cap and this ceiling are the only
-   throttles, and the ceiling bounds reviewer load and merge-conflict churn.
+   throttles, and the ceiling bounds reviewer load and merge-conflict churn. The ceiling is a **soft limit**: a candidate
+   stays `authoring` from the end of its `author` job until the publication loop pushes the branch and opens the PR, and
+   it is not counted in that window, so an `author` job that starts in it can open one PR above the ceiling. The
+   daemon accepts this overshoot (it is bounded by the concurrency cap) and does not count
+   candidates that await publication.
 
 ### 5.3.1 Prerequisite Sequencing and Cascading Failures
 
@@ -149,19 +153,19 @@ cut and tagged.
    free to move on, and later merges are not part of this release.
 2. **Verify, in parallel.** Both checks run against the release branch and neither blocks the merge train. Both results are **strictly gating**:
    * **CI.** The push of the release branch starts an `OpenJDK GHA Sanity Checks` run ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)), because the
-     workflow runs on every branch except `master` and `pr/*`. The Gateway finds it by `head_sha=base_sha` **and**
-     `head_branch` equal to the release branch and records
+     workflow runs on every branch except `master` and `pr/*`. The Gateway finds it by `head_sha=base_sha`, `event=push`, **and**
+     `head_branch` equal to the release branch (the CI lookup is encapsulated behind `ReleaseCiLocator` to isolate workflow matching and avoid speculative fallbacks if GitHub starts no run) and records
      the run in `sync_state`. For a release, the conclusion of every build and test job must be `success`, which is
 
 
      exactly the condition of Merge Gate G3 and G4 with no tolerance and **no CI waiver**: the CI assessor of [section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver) is never launched for a release branch, so a flaky test that the gate waived can still fail a release (the recovery below applies). A run that does not complete within `ci.timeout` is recorded as `timed_out`, and one that does not start within `ci.start-timeout` of the push as `not_started` (both are verification failures). Unlike a PR, a release branch is never retriggered with a commit, because the daemon adds no commit to it. A run that completed with a failed job is not a verification failure at once: the daemon runs the failed jobs of that run again (`POST /actions/runs/{run_id}/rerun-failed-jobs`), at most `limits.max-ci-retriggers` (default 2) times per run, and keeps waiting for it (`ci.timeout` is counted from the latest re-run). Only a run that is still failed after the last re-run, or that cannot be re-run, fails the verification. A replacement branch has a new run and a new count. Each re-run is recorded as a `ci_retrigger` event of the release (`cause` `ci_failed`, `run_id`, `count`).
    * **Release job.** The container runs `jchaos/scripts/release.sh` on a detached worktree at the release branch head
-     (`configure`, `make images`, and a check that `java -version` reports the scheduled version, which also requires `DEFAULT_VERSION_UPDATE` and
-     `DEFAULT_VERSION_DATE` in `make/autoconf/version-numbers` to match, [section 5.4.2](#542-version-bump)). The check compares the quoted version on the first
-     line of `java -version`, without any `-` or `+` suffix, exactly with the scheduled version; the date and the vendor are not compared
-     ([`implementation.md` 13.3.3](../implementation.md#1333-releasesh)). No agent is involved, so `BOB_API_KEY` is not passed to
-     this container. A failed release job follows the normal attempt policy ([section 5.3](#53-dispatch-rules)) and
-     reruns on the same release branch and the same `base_sha`. Once its attempts are exhausted, the failure is recorded.
+     (at `base_sha`), with no Bob, no secret, and no network. It executes the following checks in order:
+     1. Verifies that `DEFAULT_VERSION_UPDATE` and `DEFAULT_VERSION_DATE` in `make/autoconf/version-numbers` match the scheduled release version update and date passed in `RELEASE_VERSION` and `RELEASE_DATE` (failure reason `VERSION_MISMATCH`, see [section 5.4.2](#542-version-bump)).
+     2. Runs `configure` (failure reason `CONFIGURE_FAILED`) and `make images` (failure reason `BUILD_FAILED`, using `JOBS` from `limits.build-jobs`).
+     3. Verifies that the built java executable exists at `build/*/images/jdk/bin/java` (failure reason `JAVA_MISSING` if not found or if multiple matches exist).
+     4. Checks the built `java -version` output: reads the **first line** of `java -version`, extracts the quoted version string (`openjdk version "11.0.34" 2027-01-19` yields `11.0.34`), strips everything from the first `-` or `+` onward (`-internal`, `+<build>`), and requires an **exact match** with `RELEASE_VERSION` (so `11.0.3` or `11.0.34.1` do not match `11.0.34`; failure reason `JAVA_VERSION_MISMATCH`). The date, vendor string, and `java.version` property are not compared.
+     The script writes full output to `/workspace/job/release.log` with the first line formatted as `RESULT: PASS` or `RESULT: FAIL <reason code>`, exiting 0 on pass and 1 on failure. The daemon copies the failure reason code and log into the failure issue. No agent is involved, so `BOB_API_KEY` is not passed to this container. A failed release job follows the normal attempt policy ([section 5.3](#53-dispatch-rules)) and reruns on the same release branch and the same `base_sha`. Once its attempts are exhausted, the failure is recorded.
 3. **Tag, ONLY if verification succeeds.** When the release job has reached a terminal state and the CI run has completed:
    * **Success Case**: If the release job succeeds (exit code 0) AND the CI run succeeds (all build and test jobs conclude `success`), the daemon writes an `intent` event and creates the annotated tag (`jdk-<version>-ga` from the schedule, with `repo.tag-prefix` if set) on the release branch tip. The tag message records the version and scheduled date, the release branch, the `base_sha`, the previous release tag (if any), the backports merged since the previous release (candidates whose `merge_commit` is reachable from `base_sha` but not from the previous release's `base_sha`; the first 50, then "and N more"), and the successful verification summary. The daemon pushes the tag to `origin`, records it as `tagged` in `sync_state`, and creates a `[jchaos] Release <tag>` report issue. The scheduled release is considered done.
    * **Failure Case**: If either verification fails (the release job fails after attempts are exhausted, or any CI job fails, or CI times out or does not start), the daemon **MUST NOT** create the release tag. It writes a `verification_failed` event, leaves the release branch in place, raises an operator alert, and creates a detailed `[jchaos] Release Failure <tag>` issue holding the build logs and test errors. The release state is set to `verification_failed` in `sync_state`.
@@ -205,4 +209,4 @@ the scheduled version **before** the release branch is cut. The version is set b
    tree, creates a new release branch, and runs `jchaosctl release-verify <tag> <branch>` ([section 5.4](#54-release-and-tagging)).
 4. `jchaosctl doctor` checks that `make/autoconf/version-numbers` exists on `master`, that the version values parse,
    and that they are consistent with the first unreleased schedule entry. This is the one-time seed check for the
-   `master` content.
+   `master` content. The format of the first line of `java -version` and the assumption that only these two values change between releases are first checked on the real tree by the first scheduled release ([`runbook.md`](../runbook.md) section 9).

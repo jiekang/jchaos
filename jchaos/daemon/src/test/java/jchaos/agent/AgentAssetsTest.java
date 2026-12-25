@@ -11,7 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
-/** The ci-assess agent assets (CA.6): the prompt, the skills and the image inputs, as text that the agent will read. */
+/** The ci-assess agent assets: the prompt, the skills and the image inputs, as text that the agent will read. */
 class AgentAssetsTest {
 
     private static final Path JCHAOS = Path.of("..").toAbsolutePath().normalize();

@@ -55,9 +55,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * CA.8 against a real container: the real {@link ContainerSupervisor}, {@link CliPodmanClient}, mirror and SQLite,
+ * The CI assessment against a real container: the real {@link ContainerSupervisor}, {@link CliPodmanClient}, mirror and SQLite,
  * rootless Podman running the stub image ({@code jchaos-agent:stub}), whose {@code bob} picks its {@code ci-assess}
- * scenario from the bug id (CA.6, {@code docker/stub/bob}). The scenarios that need the whole watch cycle (merge,
+ * scenario from the bug id ({@code docker/stub/bob}). The scenarios that need the whole watch cycle (merge,
  * fix path, crash and restart) run against the same stub in {@code jchaos.prod.CiAssessPipelineTest} with the fake
  * Podman, where they also run in {@code verify}; here the part that only a container can show is checked: what
  * the container receives and cannot reach (criterion 8), and that the result of every stub scenario passes the

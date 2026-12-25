@@ -65,9 +65,7 @@ public class DailyReportGenerator {
 
         Optional<DailyStats> statsOpt = store.dailyStats(date);
         int jobsStarted = statsOpt.map(DailyStats::jobsStarted).orElse(0);
-        long tokensUsed = statsOpt.map(s -> s.tokensUsed().orElse(0L)).orElse(0L);
         double costUsed = statsOpt.map(s -> s.costUsed().orElse(0.0)).orElse(0.0);
-        int turnsUsed = statsOpt.map(s -> s.turnsUsed().orElse(0)).orElse(0);
 
         int scansCompleted = (int) store.countEvents(EventTypes.SCAN_COMPLETED, start, end);
         int scansStarted = (int) store.countEvents(EventTypes.SCAN_STARTED, start, end);
@@ -188,9 +186,7 @@ public class DailyReportGenerator {
                 prsClosed,
                 ciRetriggers,
                 ciUnrelated,
-                tokensUsed,
                 costUsed,
-                turnsUsed,
                 queued.size(),
                 running.size(),
                 inFlightCandidates,

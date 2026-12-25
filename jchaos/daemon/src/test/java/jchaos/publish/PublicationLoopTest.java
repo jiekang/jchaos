@@ -368,6 +368,30 @@ class PublicationLoopTest {
         assertThat(github.issues().values()).filteredOn(i -> i.title().equals(title)).hasSize(1);
     }
 
+    @Test
+    void theDailySummaryNamesTheNextScheduledReleaseThatHasNoRecord() {
+        scanCompleted(4);
+        loop.tick();
+
+        String title = Templates.dailyScanTitle(java.time.LocalDate.of(2027, 1, 20), true);
+        assertThat(github.findIssueByTitle(title).orElseThrow().body())
+                .contains("* **Tag:** `jdk-11.0.35-ga`")
+                .contains("* **Date:** 2027-02-16")
+                .doesNotContain("No upcoming release scheduled.");
+    }
+
+    @Test
+    void theDailySummarySkipsAReleaseThatHasARecord() {
+        store.run(Durability.NORMAL, writer -> writer.putSyncState(SyncKeys.release("jdk-11.0.35-ga"), "{}"));
+        scanCompleted(4);
+        loop.tick();
+
+        String title = Templates.dailyScanTitle(java.time.LocalDate.of(2027, 1, 20), true);
+        assertThat(github.findIssueByTitle(title).orElseThrow().body())
+                .contains("* **Tag:** `jdk-11.0.37-ga`")
+                .contains("* **Date:** 2027-04-20");
+    }
+
     // ---- daily report
 
     @Test

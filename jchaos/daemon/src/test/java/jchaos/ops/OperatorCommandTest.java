@@ -12,7 +12,7 @@ import jchaos.ops.OperatorCommand.Parsed;
 import jchaos.ops.OperatorCommand.Valid;
 import org.junit.jupiter.api.Test;
 
-/** WP3.3: the schema {@code jchaos.command.v1} of architecture 14.4, as {@link OperatorCommand#parse} enforces it. */
+/** The schema {@code jchaos.command.v1} of architecture 14.4, as {@link OperatorCommand#parse} enforces it. */
 class OperatorCommandTest {
 
     static final String ID = "01HZX3K9M2Q7R8S5T6V4W1Y0AB";
