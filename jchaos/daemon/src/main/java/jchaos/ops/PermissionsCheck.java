@@ -7,6 +7,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import jchaos.config.EnvSecrets;
 import jchaos.config.JchaosConfig;
 import jchaos.config.PrivateFiles;
 import jchaos.store.StoreBeans;
@@ -30,10 +33,16 @@ public class PermissionsCheck implements DoctorCheck {
             "logs");
 
     private final JchaosConfig config;
+    private final EnvSecrets secrets;
 
     @Inject
-    public PermissionsCheck(JchaosConfig config) {
+    public PermissionsCheck(JchaosConfig config, EnvSecrets secrets) {
         this.config = config;
+        this.secrets = secrets;
+    }
+
+    public PermissionsCheck(JchaosConfig config) {
+        this(config, new EnvSecrets(Map.of()));
     }
 
     @Override
@@ -57,6 +66,10 @@ public class PermissionsCheck implements DoctorCheck {
                 if (Files.exists(path) && !PrivateFiles.isPrivate(path)) {
                     loose.add(entry);
                 }
+            }
+            Optional<Path> appKey = secrets.githubAppPrivateKeyFileIfSet();
+            if (appKey.isPresent() && Files.exists(appKey.get()) && !PrivateFiles.isPrivate(appKey.get())) {
+                loose.add(EnvSecrets.GITHUB_APP_PRIVATE_KEY_FILE);
             }
         } catch (UnsupportedOperationException e) {
             return Result.skipped("the file system has no POSIX permissions");

@@ -60,6 +60,14 @@ public interface JchaosConfig {
 
     Ci ci();
 
+    Github github();
+
+    interface Github {
+        /** {@code pat} (default): {@code GITHUB_API_KEY}. {@code app}: the {@code GITHUB_APP_*} variables. */
+        @WithDefault("pat")
+        GithubAuth auth();
+    }
+
     interface Scan {
         /** Quartz-style cron expression in UTC. */
         @WithDefault("0 0 2 * * ?")

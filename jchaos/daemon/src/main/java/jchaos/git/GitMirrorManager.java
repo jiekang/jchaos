@@ -22,6 +22,8 @@ import java.util.regex.Pattern;
 import jchaos.config.JchaosConfig;
 import jchaos.config.PrivateFiles;
 import jchaos.config.Secrets;
+import jchaos.github.GitHubCredentials;
+import jchaos.github.PatCredentials;
 import jchaos.model.Ulid;
 
 /**
@@ -69,21 +71,33 @@ public class GitMirrorManager implements MirrorManager {
     private final MirrorLock lock;
     private final Clock clock;
     private final GitReader reader;
+    private final Supplier<GitIdentity> identity;
 
     @Inject
-    public GitMirrorManager(JchaosConfig config, ProcessRunner runner, MirrorLock lock, Secrets secrets, Clock clock) {
+    public GitMirrorManager(
+            JchaosConfig config,
+            ProcessRunner runner,
+            MirrorLock lock,
+            GitHubCredentials credentials,
+            Clock clock,
+            GitIdentityProvider identities) {
         this(
                 config.home(),
                 config.repo().baseBranch(),
                 new Remote("https://github.com/" + config.repo().slug() + ".git", GitCommand.Protocol.HTTPS),
                 new Remote("https://github.com/openjdk/jdk.git", GitCommand.Protocol.HTTPS),
-                () -> Optional.ofNullable(secrets.githubApiKey()).filter(k -> !k.isBlank()),
+                () -> Optional.ofNullable(credentials.token()).filter(k -> !k.isBlank()),
                 runner,
                 lock,
-                clock);
+                clock,
+                identities::identity);
     }
 
-    /** For tests, which fetch from local repositories. Public so that tests of other packages build a real mirror. */
+    public GitMirrorManager(JchaosConfig config, ProcessRunner runner, MirrorLock lock, Secrets secrets, Clock clock) {
+        this(config, runner, lock, new PatCredentials(secrets), clock, new GitIdentityProvider(new PatCredentials(secrets)));
+    }
+
+    /** For tests, which fetch from local repositories and commit as {@link GitIdentity#DEFAULT}. Public so that tests of other packages build a real mirror. */
     public GitMirrorManager(
             Path home,
             String baseBranch,
@@ -93,6 +107,20 @@ public class GitMirrorManager implements MirrorManager {
             ProcessRunner runner,
             MirrorLock lock,
             Clock clock) {
+        this(home, baseBranch, origin, upstream, token, runner, lock, clock, () -> GitIdentity.DEFAULT);
+    }
+
+    /** For tests that commit as another identity. */
+    public GitMirrorManager(
+            Path home,
+            String baseBranch,
+            Remote origin,
+            Remote upstream,
+            Supplier<Optional<String>> token,
+            ProcessRunner runner,
+            MirrorLock lock,
+            Clock clock,
+            Supplier<GitIdentity> identity) {
         this.home = home.toAbsolutePath().normalize();
         this.baseBranch = baseBranch;
         this.origin = origin;
@@ -101,6 +129,7 @@ public class GitMirrorManager implements MirrorManager {
         this.runner = runner;
         this.lock = lock;
         this.clock = clock;
+        this.identity = identity;
         this.reader = new GitReader(runner, GitCommand.forMirror(this.home));
     }
 
@@ -412,7 +441,7 @@ public class GitMirrorManager implements MirrorManager {
     }
 
     private String commitTree(String tree, String parentSha, String message) {
-        return runner.runChecked(mirror().asDaemon()
+        return runner.runChecked(mirror().asDaemon(identity.get())
                         .spec("commit-tree", "-p", GitCommand.requireArgument(parentSha), "-F", "-", tree)
                         .withStdin(message.endsWith("\n") ? message : message + "\n"))
                 .stdout()
@@ -422,6 +451,7 @@ public class GitMirrorManager implements MirrorManager {
     @Override
     public void createAnnotatedTag(String name, String targetSha, String message) {
         requireName(name);
+        GitIdentity tagger = identity.get();
         lock.run(() -> {
             String ref = "refs/tags/" + name;
             Optional<String> existing = reader.resolve(ref);
@@ -431,7 +461,7 @@ public class GitMirrorManager implements MirrorManager {
                 }
                 throw new IllegalStateException("tag " + name + " exists and points elsewhere");
             }
-            runner.runChecked(mirror().asDaemon()
+            runner.runChecked(mirror().asDaemon(tagger)
                     .spec("tag", "-a", "-F", "-", name, GitCommand.requireArgument(targetSha))
                     .withStdin(message.endsWith("\n") ? message : message + "\n"));
         });

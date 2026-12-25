@@ -6,9 +6,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import jchaos.config.EnvSecrets;
+import jchaos.github.GitHubCredentials;
 import jchaos.github.GitHubGateway;
 import jchaos.github.GitHubUnavailableException;
 import jchaos.github.Labels;
+import jchaos.github.PatCredentials;
 import jchaos.github.RateLimitedException;
 
 /**
@@ -18,12 +20,16 @@ import jchaos.github.RateLimitedException;
 public class LabelsCheck implements DoctorCheck {
 
     private final GitHubGateway gateway;
-    private final EnvSecrets secrets;
+    private final GitHubCredentials credentials;
+
+    public LabelsCheck(GitHubGateway gateway, EnvSecrets secrets) {
+        this(gateway, new PatCredentials(secrets));
+    }
 
     @Inject
-    public LabelsCheck(GitHubGateway gateway, EnvSecrets secrets) {
+    public LabelsCheck(GitHubGateway gateway, GitHubCredentials credentials) {
         this.gateway = gateway;
-        this.secrets = secrets;
+        this.credentials = credentials;
     }
 
     @Override
@@ -33,14 +39,13 @@ public class LabelsCheck implements DoctorCheck {
 
     @Override
     public Result run() {
-        try {
-            secrets.githubApiKey();
-        } catch (EnvSecrets.InvalidSecretsException e) {
-            return Result.fail(e.getMessage());
-        }
         Set<String> remoteLabels;
         try {
+            // the credentials come first: a missing one fails the check, and an App token is minted here
+            credentials.token();
             remoteLabels = gateway.labels();
+        } catch (EnvSecrets.InvalidSecretsException e) {
+            return Result.fail(e.getMessage());
         } catch (RateLimitedException e) {
             return Result.fail("rate limited until " + e.resetAt());
         } catch (GitHubUnavailableException e) {

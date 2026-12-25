@@ -6,8 +6,10 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import jchaos.config.EnvSecrets;
+import jchaos.github.GitHubCredentials;
 import jchaos.github.GitHubGateway;
 import jchaos.github.GitHubUnavailableException;
+import jchaos.github.PatCredentials;
 import jchaos.github.RateLimitedException;
 
 /**
@@ -21,13 +23,17 @@ public class ClockSkewCheck implements DoctorCheck {
     public static final Duration MAX_SKEW_TOLERANCE = Duration.ofSeconds(300);
 
     private final GitHubGateway gateway;
-    private final EnvSecrets secrets;
+    private final GitHubCredentials credentials;
     private final Clock clock;
 
-    @Inject
     public ClockSkewCheck(GitHubGateway gateway, EnvSecrets secrets, Clock clock) {
+        this(gateway, new PatCredentials(secrets), clock);
+    }
+
+    @Inject
+    public ClockSkewCheck(GitHubGateway gateway, GitHubCredentials credentials, Clock clock) {
         this.gateway = gateway;
-        this.secrets = secrets;
+        this.credentials = credentials;
         this.clock = clock;
     }
 
@@ -38,14 +44,14 @@ public class ClockSkewCheck implements DoctorCheck {
 
     @Override
     public Result run() {
-        try {
-            secrets.githubApiKey();
-        } catch (EnvSecrets.InvalidSecretsException e) {
-            return Result.fail(e.getMessage());
-        }
         Instant serverTime;
         try {
+            // the credentials come first: a missing one fails the check, and an App token is minted here, so a
+            // GitHub outage while minting skips the check like any other outage
+            credentials.token();
             serverTime = gateway.serverTime();
+        } catch (EnvSecrets.InvalidSecretsException e) {
+            return Result.fail(e.getMessage());
         } catch (RateLimitedException e) {
             return Result.skipped("GitHub rate limited until " + e.resetAt() + "; clock not checked");
         } catch (GitHubUnavailableException e) {

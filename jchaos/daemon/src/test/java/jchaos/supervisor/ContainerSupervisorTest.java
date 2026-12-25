@@ -22,6 +22,7 @@ import jchaos.fakes.MutableClock;
 import jchaos.fakes.TestConfig;
 import jchaos.git.DefaultProcessRunner;
 import jchaos.git.GitCommand;
+import jchaos.git.GitIdentity;
 import jchaos.git.GitMirrorManager;
 import jchaos.git.IntakeRepository;
 import jchaos.git.MirrorLock;
@@ -789,6 +790,121 @@ class ContainerSupervisorTest {
         assertThat(job(id).failureReason()).contains("INVALID_RESULT");
         assertThat(lastEvent(id, EventTypes.RESULT_REJECTED).detailJson().orElseThrow()).contains("BAD_IDENTITY");
         assertThat(mirror.resolve(IntakeRepository.mirrorRef(id))).isEmpty();
+    }
+
+    private static final GitIdentity BOT = GitIdentity.forBot("jchaos-app", 42L);
+
+    /** An author job that the daemon started with {@code identity}. */
+    private String launchAuthorAs(GitIdentity identity) {
+        String id = newJob(JobKind.AUTHOR);
+        LaunchRequest request = authorRequest(id);
+        request = new LaunchRequest(
+                request.input().withGitIdentity(identity), request.base(), request.files(), request.release());
+        assertThat(supervisor.launch(request)).isEqualTo(LaunchResult.STARTED);
+        return id;
+    }
+
+    /** What an agent does: commit as {@code name <email>}, bundle, and write a result. */
+    private FakePodman.Script commitsAs(String name, String email) {
+        return (spec, workspace, jobDir) -> {
+            String head = commitIn(workspace, Map.of("src/Fix.java", "class Fix {}\n"), "8212345: fix", name, email);
+            String base = git(workspace, "rev-parse", "HEAD~1").strip();
+            git(workspace, "bundle", "create", "--quiet", jobDir.resolve("result.bundle").toString(), base + "..HEAD");
+            Files.writeString(jobDir.resolve("result.json"), authorResult(head));
+            return Exit.exited(0);
+        };
+    }
+
+    @Test
+    void jchaosIsRecordedInTheJobStartedEventWhenTheInputNamesNoIdentity() throws IOException {
+        String id = launchAuthor();
+
+        assertThat(lastEvent(id, EventTypes.JOB_STARTED).detailJson().orElseThrow())
+                .contains("\"git_identity\":{\"name\":\"jchaos\",\"email\":\"jchaos@users.noreply.github.com\"}");
+        assertThat(Files.readString(jobDir(id).resolve("job.json"))).doesNotContain("git_identity");
+    }
+
+    @Test
+    void theBotIdentityIsRecordedInTheJobStartedEventAndHandedToTheAgent() throws IOException {
+        String id = launchAuthorAs(BOT);
+
+        assertThat(lastEvent(id, EventTypes.JOB_STARTED).detailJson().orElseThrow())
+                .contains("\"base_sha\":\"" + originSha + "\"")
+                .contains("\"git_identity\":{\"name\":\"jchaos-app[bot]\","
+                        + "\"email\":\"42+jchaos-app[bot]@users.noreply.github.com\"}");
+        assertThat(Files.readString(jobDir(id).resolve("job.json")))
+                .contains("\"git_identity\":{\"name\":\"jchaos-app[bot]\"");
+    }
+
+    @Test
+    void aBundleByTheIdentityRecordedForTheJobIsAccepted() {
+        podman.script = commitsAs(BOT.name(), BOT.email());
+        String id = launchAuthorAs(BOT);
+
+        tick();
+
+        assertThat(job(id).state()).isEqualTo(JobState.SUCCEEDED);
+        assertThat(mirror.resolve(IntakeRepository.mirrorRef(id))).isPresent();
+    }
+
+    @Test
+    void aJobStartedAsTheBotIsRejectedForJchaosCommitsAndTheMessageNamesTheExpectedIdentity() {
+        podman.script = commitsAs("jchaos", "jchaos@users.noreply.github.com");
+        String id = launchAuthorAs(BOT);
+
+        tick();
+
+        assertThat(job(id).failureReason()).contains("INVALID_RESULT");
+        assertThat(lastEvent(id, EventTypes.RESULT_REJECTED).detailJson().orElseThrow())
+                .contains("BAD_IDENTITY")
+                .contains("jchaos-app[bot]");
+        assertThat(mirror.resolve(IntakeRepository.mirrorRef(id))).isEmpty();
+    }
+
+    @Test
+    void aJobStartedAsJchaosIsStillCheckedAgainstJchaosWhateverTheModeIsNow() {
+        podman.script = commitsAs(BOT.name(), BOT.email());
+        String id = launchAuthor();
+
+        tick();
+
+        assertThat(job(id).failureReason()).contains("INVALID_RESULT");
+        assertThat(lastEvent(id, EventTypes.RESULT_REJECTED).detailJson().orElseThrow())
+                .contains("BAD_IDENTITY")
+                .contains("jchaos <jchaos@users.noreply.github.com>");
+    }
+
+    @Test
+    void anAgentCannotChooseItsIdentityByRewritingJobJson() {
+        podman.script = (spec, workspace, jobDir) -> {
+            String rewritten = Files.readString(jobDir.resolve("job.json")).replace("jchaos-app[bot]", "Mallory");
+            Files.writeString(jobDir.resolve("job.json"), rewritten);
+            return commitsAs("Mallory", "mallory@example.com").run(spec, workspace, jobDir);
+        };
+        String id = launchAuthorAs(BOT);
+
+        tick();
+
+        assertThat(job(id).failureReason()).contains("INVALID_RESULT");
+        assertThat(lastEvent(id, EventTypes.RESULT_REJECTED).detailJson().orElseThrow()).contains("BAD_IDENTITY");
+    }
+
+    @Test
+    void aJobStartedEventWithoutAnIdentityMeansJchaos() {
+        podman.script = commitsAs("jchaos", "jchaos@users.noreply.github.com");
+        String id = launchAuthorAs(BOT);
+        // an event of a job that started before the identity was recorded: newer than the real one, so it is the one read
+        store.run(Durability.FULL, w -> w.appendEvent(jchaos.store.NewEvent.of(EventTypes.JOB_STARTED)
+                .bug(BUG)
+                .job(id)
+                .with("kind", "author")
+                .with("attempt", 1)
+                .with("base_sha", originSha)));
+
+        tick();
+
+        assertThat(job(id).state()).isEqualTo(JobState.SUCCEEDED);
+        assertThat(mirror.resolve(IntakeRepository.mirrorRef(id))).isPresent();
     }
 
     @Test

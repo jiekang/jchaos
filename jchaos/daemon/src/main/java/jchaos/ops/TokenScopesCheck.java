@@ -7,8 +7,10 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import jchaos.config.EnvSecrets;
+import jchaos.github.GitHubCredentials;
 import jchaos.github.GitHubGateway;
 import jchaos.github.GitHubUnavailableException;
+import jchaos.github.PatCredentials;
 import jchaos.github.RateLimitedException;
 
 /**
@@ -37,12 +39,16 @@ public class TokenScopesCheck implements DoctorCheck {
     );
 
     private final GitHubGateway gateway;
-    private final EnvSecrets secrets;
+    private final GitHubCredentials credentials;
+
+    public TokenScopesCheck(GitHubGateway gateway, EnvSecrets secrets) {
+        this(gateway, new PatCredentials(secrets));
+    }
 
     @Inject
-    public TokenScopesCheck(GitHubGateway gateway, EnvSecrets secrets) {
+    public TokenScopesCheck(GitHubGateway gateway, GitHubCredentials credentials) {
         this.gateway = gateway;
-        this.secrets = secrets;
+        this.credentials = credentials;
     }
 
     @Override
@@ -52,8 +58,11 @@ public class TokenScopesCheck implements DoctorCheck {
 
     @Override
     public Result run() {
+        if (credentials.kind() == GitHubCredentials.Kind.APP) {
+            return Result.skipped("not used with jchaos.github.auth=app (see the github app check)");
+        }
         try {
-            secrets.githubApiKey();
+            credentials.token();
         } catch (EnvSecrets.InvalidSecretsException e) {
             return Result.fail(e.getMessage());
         }

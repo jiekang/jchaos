@@ -183,6 +183,16 @@ Unit and recovery tests must pass with no network, no Podman, and no secret. The
 GitHub API or the real Bob service. The proxy has its own unit tests (`cd jchaos/proxy && python3 -m unittest -v`; loopback
 only).
 
+**GitHub App mode (`jchaos.github.auth=app`) needs no real App in tests.** The test helper `AppKeys` (package
+`jchaos.github`) generates RSA keys with `KeyPairGenerator` and writes them as PKCS#8 or PKCS#1 PEM files with mode 0600
+(`AppKeys.write`), and the App tests (`AppCredentialsTest`, `GitHubBeansTest`, `AppPrivateKeyTest`, `JwtSignerTest`)
+mint installation tokens against WireMock with a fixed `Clock` and verify each JWT with the matching public key. A test
+that needs an App builds a key pair, writes the PEM into a `@TempDir`, and passes the client ID and the file path
+through `EnvSecrets` (`GITHUB_APP_CLIENT_ID`, `GITHUB_APP_PRIVATE_KEY_FILE`) and `jchaos.github.auth=app` through
+`TestConfig.of(dir, Map.of("jchaos.github.auth", "app"))`. The identity tests (`GitIdentityTest`, `GitIdentityProviderTest`) cover the `<slug>[bot]` commit identity
+the same way. For a throwaway key outside the tests: `openssl genrsa -traditional -out /tmp/app.pem 2048 && chmod 0600
+/tmp/app.pem` (the PKCS#1 form that GitHub downloads).
+
 Test code lives in `src/test/java/jchaos/`, in the packages of the code it tests, plus `agent` (agent assets and the
 stub `bob`), `prod` and `stage` (whole pipelines driven in-process), and `fakes` (`FakeExecutables`, `GitFixture`,
 `MutableClock`, `RecordingGitHubGateway`, `RecordingPodman`, `TestConfig`, `WireMockGitHub`). Fixtures are in
@@ -194,7 +204,9 @@ stub `bob`), `prod` and `stage` (whole pipelines driven in-process), and `fakes`
 
 * A plain `SmallRyeConfigBuilder` in a unit test needs `.withConverter(Duration.class, 100, new io.quarkus.runtime.configuration.DurationConverter())`.
 * The production jar needs `JCHAOS_HOME` (with a `jchaos.properties` that sets `jchaos.image.tag`), both secrets for the
-  daemon, and `-Duser.timezone=UTC`. To try it, use a throwaway home; `status` and `doctor` need no keys.
+  daemon (`GITHUB_API_KEY` and `BOB_API_KEY`, or in App mode `GITHUB_APP_CLIENT_ID`, an owner-only
+  `GITHUB_APP_PRIVATE_KEY_FILE` and `BOB_API_KEY`, with `jchaos.github.auth=app`), and `-Duser.timezone=UTC`. To try it,
+  use a throwaway home; `status` and `doctor` need no keys.
 * `quarkus-picocli` needs exactly one `@TopCommand`; `@QuarkusMainTest` runs the real entry point.
 * A `${JCHAOS_HOME}` in a `%prod` property that is read while packaging fails `verify` (`SRCFG00011`): give it a default,
   as the log file path does.

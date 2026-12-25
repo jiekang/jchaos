@@ -40,6 +40,8 @@ import jchaos.git.ProcessException;
 import jchaos.git.ProcessResult;
 import jchaos.git.ProcessRunner;
 import jchaos.git.ProcessSpec;
+import jchaos.github.GitHubCredentials;
+import jchaos.github.PatCredentials;
 import jchaos.ops.SecretRedactor;
 
 /**
@@ -82,16 +84,27 @@ public class CliPodmanClient implements PodmanClient {
     private static final Pattern IMAGE_REF = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._/:@-]*");
     private static final Pattern LABEL_KEY = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]*");
     private static final Pattern HOST = Pattern.compile("[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?");
-    private static final Set<String> SECRET_ENV_NAMES = Set.of("BOB_API_KEY", "GITHUB_API_KEY");
+    private static final Set<String> SECRET_ENV_NAMES = Set.of(
+            "BOB_API_KEY",
+            "GITHUB_API_KEY",
+            "GITHUB_APP_CLIENT_ID",
+            "GITHUB_APP_INSTALLATION_ID",
+            "GITHUB_APP_PRIVATE_KEY_FILE");
     private static final String MASK = SecretRedactor.MASK;
 
     private final ProcessRunner runner;
     private final Secrets secrets;
+    private final GitHubCredentials credentials;
+
+    public CliPodmanClient(ProcessRunner runner, Secrets secrets) {
+        this(runner, secrets, new PatCredentials(secrets));
+    }
 
     @Inject
-    public CliPodmanClient(ProcessRunner runner, Secrets secrets) {
+    public CliPodmanClient(ProcessRunner runner, Secrets secrets, GitHubCredentials credentials) {
         this.runner = runner;
         this.secrets = secrets;
+        this.credentials = credentials;
     }
 
     // ---- run
@@ -514,12 +527,18 @@ public class CliPodmanClient implements PodmanClient {
 
     private SecretRedactor redactor() {
         List<String> values = new ArrayList<>();
-        for (java.util.function.Supplier<String> source : List.<java.util.function.Supplier<String>>of(
-                secrets::bobApiKey, secrets::githubApiKey)) {
-            String value = secretValue(source);
-            if (value != null) {
-                values.add(value);
+        String bob = secretValue(secrets::bobApiKey);
+        if (bob != null) {
+            values.add(bob);
+        }
+        try {
+            for (String value : credentials.secretValues()) {
+                if (value != null && !value.isBlank()) {
+                    values.add(value);
+                }
             }
+        } catch (RuntimeException e) {
+            // a missing credential must not stop the redaction of the other one
         }
         return new SecretRedactor(values);
     }

@@ -31,8 +31,10 @@ TimeoutStopSec=660s
 UMask=0077
 LimitNOFILE=65536
 NoNewPrivileges=yes
-# Mode 0600, with GITHUB_API_KEY and BOB_API_KEY only. ProtectSystem=, ProtectHome=, PrivateUsers= are left out on
-# purpose: they break the user namespaces of rootless Podman.
+# Mode 0600. It holds BOB_API_KEY and, depending on jchaos.github.auth, either GITHUB_API_KEY (pat, the default) or
+# the GitHub App variables GITHUB_APP_CLIENT_ID, GITHUB_APP_PRIVATE_KEY_FILE (path of the owner-only private key file,
+# not its content) and optionally GITHUB_APP_INSTALLATION_ID (app). ProtectSystem=, ProtectHome=, PrivateUsers= are
+# left out on purpose: they break the user namespaces of rootless Podman.
 EnvironmentFile=%h/.config/jchaos/jchaos.env
 
 [Install]

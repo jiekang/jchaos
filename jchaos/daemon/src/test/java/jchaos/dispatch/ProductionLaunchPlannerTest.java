@@ -16,6 +16,7 @@ import jchaos.config.JchaosConfig;
 import jchaos.fakes.MutableClock;
 import jchaos.fakes.RecordingGitHubGateway;
 import jchaos.fakes.TestConfig;
+import jchaos.git.GitIdentity;
 import jchaos.git.MirrorManager;
 import jchaos.git.WorktreeBase;
 import jchaos.github.WorkflowJob;
@@ -214,6 +215,32 @@ class ProductionLaunchPlannerTest {
         assertThat(planner.plan(review, Optional.of(withPr))).isEmpty();
     }
 
+    @Test
+    void triageCarriesNoIdentity() {
+        GitIdentity bot = GitIdentity.forBot("jchaos-app", 42L);
+        ProductionLaunchPlanner botPlanner =
+                new ProductionLaunchPlanner(config, store, gateway, mirror.proxy(), results, evidence, 8, () -> bot);
+
+        assertThat(botPlanner.plan(queued(JobKind.TRIAGE), Optional.of(candidate(false))).orElseThrow().input().gitIdentity())
+                .isEmpty();
+    }
+
+    @Test
+    void authorCarriesTheIdentityOfTheProvider() {
+        GitIdentity bot = GitIdentity.forBot("jchaos-app", 42L);
+        ProductionLaunchPlanner botPlanner =
+                new ProductionLaunchPlanner(config, store, gateway, mirror.proxy(), results, evidence, 8, () -> bot);
+
+        assertThat(botPlanner.plan(queued(JobKind.AUTHOR), Optional.of(candidate(false))).orElseThrow().input().gitIdentity())
+                .contains(bot);
+    }
+
+    @Test
+    void authorCarriesJchaosByDefault() {
+        assertThat(planner.plan(queued(JobKind.AUTHOR), Optional.of(candidate(false))).orElseThrow().input().gitIdentity())
+                .contains(GitIdentity.DEFAULT);
+    }
+
     // ---- fix
 
     @Test
@@ -235,6 +262,19 @@ class ProductionLaunchPlannerTest {
         assertThat(input.prNumber()).hasValue(PR);
         assertThat(input.ciRetriggersLeft()).hasValue(2);
         assertThat(input.feedback()).contains(List.of(new JobInput.Feedback("review", file)));
+    }
+
+    @Test
+    void fixCarriesTheIdentityOfTheProvider() {
+        GitIdentity bot = GitIdentity.forBot("jchaos-app", 42L);
+        ProductionLaunchPlanner botPlanner =
+                new ProductionLaunchPlanner(config, store, gateway, mirror.proxy(), results, evidence, 8, () -> bot);
+        finished(JobKind.REVIEW, T0.plusSeconds(10), requestChangesResult());
+        gateway.remoteBranchesMap.put(BRANCH, HEAD);
+
+        LaunchRequest request = botPlanner.plan(queued(JobKind.FIX), Optional.of(candidateWithPr())).orElseThrow();
+
+        assertThat(request.input().gitIdentity()).contains(bot);
     }
 
     @Test

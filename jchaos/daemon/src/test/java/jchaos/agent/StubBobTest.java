@@ -119,6 +119,30 @@ class StubBobTest {
     }
 
     @Test
+    void theStubCommitsAsTheGitIdentityOfJobJsonAndAsJchaosWithoutOne() throws Exception {
+        job("author", "JDK-9000001");
+        run();
+        assertThat(git(workspace, "log", "-1", "--format=%an <%ae>|%cn <%ce>").strip())
+                .isEqualTo("jchaos <jchaos@users.noreply.github.com>|jchaos <jchaos@users.noreply.github.com>");
+
+        git(workspace, "checkout", "--quiet", "--detach", base);
+        git(workspace, "branch", "-D", "jchaos/JDK-9000001");
+        Files.delete(jobDir.resolve("result.json"));
+        String json = Files.readString(jobDir.resolve("job.json"));
+        String withIdentity = json.replace(
+                "\"schema\"", "\"git_identity\":{\"name\":\"jchaos-app[bot]\","
+                        + "\"email\":\"42+jchaos-app[bot]@users.noreply.github.com\"},\"schema\"");
+        assertThat(JobContract.validateJob(withIdentity)).isEmpty();
+        Files.writeString(jobDir.resolve("job.json"), withIdentity);
+
+        assertThat(run().exit()).isZero();
+
+        assertThat(git(workspace, "log", "-1", "--format=%an <%ae>|%cn <%ce>").strip())
+                .isEqualTo("jchaos-app[bot] <42+jchaos-app[bot]@users.noreply.github.com>"
+                        + "|jchaos-app[bot] <42+jchaos-app[bot]@users.noreply.github.com>");
+    }
+
+    @Test
     void theLimitScenariosEndWithAnErrorEventAndTheNormalResultAndExitZero() throws Exception {
         job("author", "JDK-9000002");
         Run turns = run();

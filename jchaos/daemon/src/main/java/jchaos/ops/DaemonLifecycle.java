@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.TimeZone;
 import jchaos.config.EnvSecrets;
+import jchaos.config.GithubAuth;
 import jchaos.config.JchaosConfig;
 import jchaos.store.Durability;
 import jchaos.store.EventTypes;
@@ -28,7 +29,8 @@ import org.jboss.logging.Logger;
  *
  * <p>Startup order: the JVM time zone must be UTC (started with {@code -Duser.timezone=UTC}, architecture 10.2), then
  * credentials are checked (the configuration was validated when Quarkus started), then the startup checks run in
- * order (git version, Podman, image, egress proxy; the first failure refuses the start), then the
+ * order (git version, Podman, image, egress proxy, the token scopes of a personal access token or the permissions of
+ * a GitHub App, the clock; the first failure refuses the start), then the
  * single-instance lock is taken, then the database is opened and migrated, and the boot id is compared with the stored
  * one. The recovery pass and the resumption of the scheduler come after these steps; the label bootstrap and
  * the control issue come right before the scheduler resumes. Until the recovery pass
@@ -77,8 +79,21 @@ public class DaemonLifecycle {
             ImageCheck image,
             EgressProxyCheck egressProxy,
             TokenScopesCheck tokenScopes,
+            AppPermissionsCheck appPermissions,
             ClockSkewCheck clockSkew) {
-        this(config, secrets, store, List.of(gitVersion, podman, image, egressProxy, tokenScopes, clockSkew), BootId.PROC, InstanceLock.STARTUP_WAIT);
+        this(
+                config,
+                secrets,
+                store,
+                List.of(
+                        gitVersion,
+                        podman,
+                        image,
+                        egressProxy,
+                        config.github().auth() == GithubAuth.APP ? appPermissions : tokenScopes,
+                        clockSkew),
+                BootId.PROC,
+                InstanceLock.STARTUP_WAIT);
     }
 
     DaemonLifecycle(
@@ -112,11 +127,11 @@ public class DaemonLifecycle {
                     + ", but jchaosd runs in UTC: start it with -Duser.timezone=UTC");
         }
         try {
-            secrets.requireValid();
+            secrets.requireValid(config.github().auth());
         } catch (EnvSecrets.InvalidSecretsException e) {
             throw new StartupException("invalid credentials: " + e.getMessage(), e);
         }
-        jchaos.config.JchaosConfigValidator.warnings(config).forEach(LOG::warn);
+        jchaos.config.JchaosConfigValidator.warnings(config, System.getenv()).forEach(LOG::warn);
         for (DoctorCheck check : startupChecks) {
             runStartupCheck(check);
         }

@@ -45,7 +45,7 @@ class IntakeRepositoryTest {
     }
 
     private Harvest harvest(Path bundle, String head) {
-        return intake.harvest(JOB, bundle, fixture.baseSha(), head, SECRETS);
+        return intake.harvest(JOB, bundle, fixture.baseSha(), head, GitIdentity.DEFAULT, SECRETS);
     }
 
     private Harvest.Rejected rejected(Harvest harvest) {
@@ -211,10 +211,10 @@ class IntakeRepositoryTest {
         // The job says the base is another commit.
         String otherBase = head;
 
-        Harvest result = intake.harvest(JOB, bundle, otherBase, "b".repeat(40), SECRETS);
+        Harvest result = intake.harvest(JOB, bundle, otherBase, "b".repeat(40), GitIdentity.DEFAULT, SECRETS);
 
         assertThat(rejected(result).reason()).isIn(Reason.HEAD_MISMATCH, Reason.NOT_DESCENDANT);
-        assertThat(rejected(intake.harvest(JOB, bundle, "c".repeat(40), head, SECRETS)).reason())
+        assertThat(rejected(intake.harvest(JOB, bundle, "c".repeat(40), head, GitIdentity.DEFAULT, SECRETS)).reason())
                 .isEqualTo(Reason.NOT_DESCENDANT);
     }
 
@@ -224,7 +224,7 @@ class IntakeRepositoryTest {
         Path bundle = fixture.bundle(worktree, JOB);
 
         // head is both the base and the tip.
-        assertThat(rejected(intake.harvest(JOB, bundle, head, head, SECRETS)).reason()).isEqualTo(Reason.NO_COMMITS);
+        assertThat(rejected(intake.harvest(JOB, bundle, head, head, GitIdentity.DEFAULT, SECRETS)).reason()).isEqualTo(Reason.NO_COMMITS);
     }
 
     @Test
@@ -284,6 +284,41 @@ class IntakeRepositoryTest {
         String head = fixture.commitAs(worktree, Map.of("b.txt", "b\n"), "two", "Bob", "bob@example.com");
 
         assertThat(rejected(harvest(fixture.bundle(worktree, JOB), head)).reason()).isEqualTo(Reason.BAD_IDENTITY);
+    }
+
+    @Test
+    void commitsByTheExpectedBotIdentityAreAccepted() {
+        GitIdentity bot = GitIdentity.forBot("jchaos-app", 42L);
+        fixture.commitAs(worktree, Map.of("a.txt", "a\n"), "one", bot.name(), bot.email());
+        String head = fixture.commitAs(worktree, Map.of("b.txt", "b\n"), "two", bot.name(), bot.email());
+
+        Harvest harvest = intake.harvest(
+                JOB, fixture.bundle(worktree, JOB), fixture.baseSha(), head, bot, SECRETS);
+
+        assertThat(harvest).isInstanceOf(Harvest.Accepted.class);
+    }
+
+    @Test
+    void jchaosCommitsAreRefusedWhenTheExpectedIdentityIsTheBotAndNamesIt() {
+        GitIdentity bot = GitIdentity.forBot("jchaos-app", 42L);
+        String head = fixture.commit(worktree, Map.of("a.txt", "a\n"), "one");
+
+        Harvest.Rejected rejected = rejected(intake.harvest(
+                JOB, fixture.bundle(worktree, JOB), fixture.baseSha(), head, bot, SECRETS));
+
+        assertThat(rejected.reason()).isEqualTo(Reason.BAD_IDENTITY);
+        assertThat(rejected.detail()).contains("jchaos-app[bot]").contains("42+jchaos-app[bot]@users.noreply.github.com");
+    }
+
+    @Test
+    void botCommitsAreRefusedWhenTheExpectedIdentityIsJchaos() {
+        GitIdentity bot = GitIdentity.forBot("jchaos-app", 42L);
+        String head = fixture.commitAs(worktree, Map.of("a.txt", "a\n"), "one", bot.name(), bot.email());
+
+        Harvest.Rejected rejected = rejected(harvest(fixture.bundle(worktree, JOB), head));
+
+        assertThat(rejected.reason()).isEqualTo(Reason.BAD_IDENTITY);
+        assertThat(rejected.detail()).contains("jchaos <jchaos@users.noreply.github.com>");
     }
 
     @Test

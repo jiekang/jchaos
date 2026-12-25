@@ -30,11 +30,14 @@ import java.util.concurrent.TimeUnit;
 import jchaos.config.JchaosConfig;
 import jchaos.config.PrivateFiles;
 import jchaos.config.Secrets;
+import jchaos.git.GitIdentity;
 import jchaos.git.IntakeRepository;
 import jchaos.git.MirrorManager;
 import jchaos.git.Mount;
 import jchaos.git.SafeDelete;
 import jchaos.git.Worktree;
+import jchaos.github.GitHubCredentials;
+import jchaos.github.PatCredentials;
 import jchaos.model.CandidateStatus;
 import jchaos.model.JobKind;
 import jchaos.model.JobState;
@@ -111,6 +114,8 @@ public class ContainerSupervisor {
     /** The {@code job_started} detail keys: the inputs the daemon trusts when it reaps. */
     static final String BASE_SHA = "base_sha";
     static final String HEAD_SHA = "head_sha";
+    /** The identity ({@code name}, {@code email}) every commit of the job's bundle must carry, checked at intake. */
+    static final String GIT_IDENTITY = "git_identity";
     static final String CI_RETRIGGERS_LEFT = "ci_retriggers_left";
     /** The extra {@code job_started} keys of a {@code ci-assess} job: with {@link #HEAD_SHA}, the inputs of waiver condition W1. */
     static final String PR_NUMBER = "pr_number";
@@ -128,6 +133,7 @@ public class ContainerSupervisor {
     private final IntakeRepository intake;
     private final JchaosConfig config;
     private final Secrets secrets;
+    private final GitHubCredentials credentials;
     private final Clock clock;
     /** The retention sweep of the daemon-private CI evidence, absent where nothing assesses CI failures. */
     private final CiEvidenceSweep ciEvidenceSweep;
@@ -147,7 +153,6 @@ public class ContainerSupervisor {
         this(store, mirror, podman, intake, config, secrets, clock, null);
     }
 
-    @Inject
     public ContainerSupervisor(
             StateStore store,
             MirrorManager mirror,
@@ -157,6 +162,20 @@ public class ContainerSupervisor {
             Secrets secrets,
             Clock clock,
             CiEvidenceSweep ciEvidenceSweep) {
+        this(store, mirror, podman, intake, config, secrets, new PatCredentials(secrets), clock, ciEvidenceSweep);
+    }
+
+    @Inject
+    public ContainerSupervisor(
+            StateStore store,
+            MirrorManager mirror,
+            PodmanClient podman,
+            IntakeRepository intake,
+            JchaosConfig config,
+            Secrets secrets,
+            GitHubCredentials credentials,
+            Clock clock,
+            CiEvidenceSweep ciEvidenceSweep) {
         this.ciEvidenceSweep = ciEvidenceSweep;
         this.store = store;
         this.mirror = mirror;
@@ -164,7 +183,14 @@ public class ContainerSupervisor {
         this.intake = intake;
         this.config = config;
         this.secrets = secrets;
+        this.credentials = credentials;
         this.clock = clock;
+    }
+
+    private List<String> secretValues() {
+        List<String> values = new ArrayList<>(credentials.secretValues());
+        values.add(secrets.bobApiKey());
+        return values;
     }
 
     // ---- launching
@@ -218,7 +244,8 @@ public class ContainerSupervisor {
                         .job(job.jobId())
                         .with("kind", job.kind().wire())
                         .with("attempt", job.attempt())
-                        .with(BASE_SHA, written.baseSha().orElse(worktree.baseSha()));
+                        .with(BASE_SHA, written.baseSha().orElse(worktree.baseSha()))
+                        .with(GIT_IDENTITY, identityDetail(written.effectiveGitIdentity()));
                 if (written.headSha().isPresent()) {
                     started = started.with(HEAD_SHA, written.headSha().get());
                 }
@@ -742,7 +769,7 @@ public class ContainerSupervisor {
         if (base.isPresent() && Files.isRegularFile(bundle, LinkOption.NOFOLLOW_LINKS)) {
             IntakeRepository.Harvest restored = intake.restoreIntoMirror(
                     job.jobId(), bundle, base.get(), result.get().headSha().get(),
-                    List.of(secrets.githubApiKey(), secrets.bobApiKey()));
+                    trustedInputsOf(job).gitIdentity(), secretValues());
             if (restored instanceof IntakeRepository.Harvest.Accepted) {
                 return Restored.RESTORED;
             }
@@ -912,7 +939,8 @@ public class ContainerSupervisor {
                 jobDirectory.resolve("result.bundle"),
                 trusted.baseSha().get(),
                 result.headSha().get(),
-                List.of(secrets.githubApiKey(), secrets.bobApiKey()));
+                trusted.gitIdentity(),
+                secretValues());
         return switch (harvest) {
             case IntakeRepository.Harvest.Accepted accepted -> {
                 intake.fetchIntoMirror(jobId, accepted.headSha());
@@ -1212,7 +1240,8 @@ public class ContainerSupervisor {
             Optional<String> headSha,
             OptionalInt ciRetriggersLeft,
             OptionalInt prNumber,
-            OptionalLong ciRunId) {
+            OptionalLong ciRunId,
+            GitIdentity gitIdentity) {
 
         /** Whether the three values of a {@code ci-assess} job are recorded. */
         boolean ciAssessComplete() {
@@ -1232,13 +1261,38 @@ public class ContainerSupervisor {
                             : OptionalInt.empty();
                     OptionalInt pr = detail.hasNonNull(PR_NUMBER) ? OptionalInt.of(detail.get(PR_NUMBER).asInt()) : OptionalInt.empty();
                     OptionalLong run = detail.hasNonNull(CI_RUN_ID) ? OptionalLong.of(detail.get(CI_RUN_ID).asLong()) : OptionalLong.empty();
-                    return new Trusted(base, head, left, pr, run);
+                    return new Trusted(base, head, left, pr, run, recordedIdentity(detail));
                 } catch (IOException e) {
                     break;
                 }
             }
         }
-        return new Trusted(Optional.empty(), Optional.empty(), OptionalInt.empty(), OptionalInt.empty(), OptionalLong.empty());
+        return new Trusted(
+                Optional.empty(), Optional.empty(), OptionalInt.empty(), OptionalInt.empty(), OptionalLong.empty(),
+                GitIdentity.DEFAULT);
+    }
+
+    private static Map<String, String> identityDetail(GitIdentity identity) {
+        Map<String, String> detail = new LinkedHashMap<>();
+        detail.put("name", identity.name());
+        detail.put("email", identity.email());
+        return detail;
+    }
+
+    /**
+     * The identity recorded in a {@code job_started} event. Events of jobs started before the identity was recorded
+     * (or with a value that is not a valid identity) mean {@link GitIdentity#DEFAULT}, the only identity that existed.
+     */
+    private static GitIdentity recordedIdentity(JsonNode detail) {
+        JsonNode recorded = detail.path(GIT_IDENTITY);
+        if (recorded.hasNonNull("name") && recorded.hasNonNull("email")) {
+            try {
+                return new GitIdentity(recorded.get("name").asText(), recorded.get("email").asText());
+            } catch (IllegalArgumentException e) {
+                LOG.warn("a job_started event records an invalid git identity; using the default");
+            }
+        }
+        return GitIdentity.DEFAULT;
     }
 
     /** The events of one job, newest first. */

@@ -140,7 +140,7 @@ class HostileWorktreeTest {
 
         IntakeRepository intake = new IntakeRepository(runner, home, new MirrorLock());
         intake.create(JOB);
-        Harvest harvest = intake.harvest(JOB, bundle, fixture.baseSha(), head, List.of("bob-key-value-1234"));
+        Harvest harvest = intake.harvest(JOB, bundle, fixture.baseSha(), head, GitIdentity.DEFAULT, List.of("bob-key-value-1234"));
         assertThat(harvest).isInstanceOf(Harvest.Accepted.class);
         intake.fetchIntoMirror(JOB, head);
 
@@ -185,7 +185,7 @@ class HostileWorktreeTest {
 
         IntakeRepository intake = new IntakeRepository(runner, home, new MirrorLock());
         intake.create(JOB);
-        Harvest harvest = intake.harvest(JOB, bundle, fixture.baseSha(), head, List.of());
+        Harvest harvest = intake.harvest(JOB, bundle, fixture.baseSha(), head, GitIdentity.DEFAULT, List.of());
 
         assertThat(harvest).isInstanceOf(Harvest.Rejected.class);
         assertThat(((Harvest.Rejected) harvest).reason())

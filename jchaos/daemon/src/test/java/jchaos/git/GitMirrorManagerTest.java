@@ -292,6 +292,31 @@ class GitMirrorManagerTest {
     }
 
     @Test
+    void theDaemonCommitAndTheAnnotatedTagCarryTheIdentityOfTheProvider() {
+        GitIdentity bot = GitIdentity.forBot("jchaos-app", 42L);
+        GitMirrorManager botManager = new GitMirrorManager(
+                home,
+                "master",
+                new GitMirrorManager.Remote(origin.toString(), GitCommand.Protocol.FILE),
+                new GitMirrorManager.Remote(upstream.toString(), GitCommand.Protocol.FILE),
+                Optional::empty,
+                new DefaultProcessRunner(Clock.systemUTC()),
+                new MirrorLock(),
+                Clock.fixed(Instant.ofEpochSecond(1_700_000_000L), ZoneOffset.UTC),
+                () -> bot);
+        refresh();
+
+        String commit = botManager.createEmptyCommit(originSha, "retrigger");
+        botManager.createAnnotatedTag("jdk-9+2", originSha, "tag message");
+
+        assertThat(mirrorGit("log", "-1", "--format=%an <%ae>|%cn <%ce>", commit).strip())
+                .isEqualTo("jchaos-app[bot] <42+jchaos-app[bot]@users.noreply.github.com>"
+                        + "|jchaos-app[bot] <42+jchaos-app[bot]@users.noreply.github.com>");
+        assertThat(mirrorGit("for-each-ref", "--format=%(taggername) <%(taggeremail:trim)>", "refs/tags/jdk-9+2").strip())
+                .isEqualTo("jchaos-app[bot] <42+jchaos-app[bot]@users.noreply.github.com>");
+    }
+
+    @Test
     void deleteLocalBranchIsIdempotent() {
         refresh();
         mirrorGit("update-ref", "refs/heads/jchaos-x", originSha);

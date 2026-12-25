@@ -244,6 +244,21 @@ public class RecordingGitHubGateway implements GitHubGateway {
         return Optional.of("repo, workflow");
     }
 
+    /** What {@link #installationPermissions()} reports; empty (a personal access token) unless a test sets it. */
+    public Optional<Map<String, String>> installationPermissions = Optional.empty();
+    /** What {@link #installationRepositorySelection()} reports; empty (a personal access token) unless a test sets it. */
+    public Optional<String> installationRepositorySelection = Optional.empty();
+
+    @Override
+    public Optional<Map<String, String>> installationPermissions() {
+        return installationPermissions;
+    }
+
+    @Override
+    public Optional<String> installationRepositorySelection() {
+        return installationRepositorySelection;
+    }
+
     @Override
     public Instant serverTime() {
         return Instant.now();

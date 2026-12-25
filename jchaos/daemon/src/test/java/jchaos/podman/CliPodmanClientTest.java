@@ -362,6 +362,33 @@ class CliPodmanClientTest {
         assertThat(JSON.readTree(saved).get(0).path("Config").path("Env").get(0).asText()).isEqualTo("BOB_API_KEY=");
     }
 
+    @Test
+    void inspectJsonBlanksTheGitHubAppVariables() throws IOException {
+        String clientId = "Iv23liSecretClientId";
+        String keyFile = "/home/u/.config/jchaos/github-app.pem";
+        inspectReturns(inspectJson("exited", false, 0, false, "2026-11-30T15:03:59Z", "2026-11-30T15:04:59Z")
+                .replace("\"PATH=/usr/bin\"", "\"GITHUB_APP_CLIENT_ID=" + clientId + "\","
+                        + "\"GITHUB_APP_INSTALLATION_ID=4242\","
+                        + "\"GITHUB_APP_PRIVATE_KEY_FILE=" + keyFile + "\""));
+
+        String saved = client.inspectJson("jchaos-J1").orElseThrow();
+
+        var env = JSON.readTree(saved).get(0).path("Config").path("Env");
+        assertThat(env.get(1).asText()).isEqualTo("GITHUB_APP_CLIENT_ID=");
+        assertThat(env.get(2).asText()).isEqualTo("GITHUB_APP_INSTALLATION_ID=");
+        assertThat(env.get(3).asText()).isEqualTo("GITHUB_APP_PRIVATE_KEY_FILE=");
+        assertThat(saved).doesNotContain(clientId).doesNotContain(keyFile);
+    }
+
+    @ParameterizedTest
+    @EnumSource(JobKind.class)
+    void noContainerGetsTheGitHubAppVariablesOrTheKeyFile(JobKind kind) {
+        List<String> arguments = CliPodmanClient.runArguments(spec(kind));
+
+        assertThat(String.join(" ", arguments)).doesNotContain("GITHUB_APP").doesNotContain(".pem");
+        assertThat(arguments).noneMatch(a -> a.contains("/.config/jchaos"));
+    }
+
     // ---- kill and remove
 
     @Test

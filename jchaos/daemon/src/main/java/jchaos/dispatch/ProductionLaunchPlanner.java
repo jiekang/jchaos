@@ -12,7 +12,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 import jchaos.config.JchaosConfig;
+import jchaos.git.GitIdentity;
+import jchaos.git.GitIdentityProvider;
 import jchaos.git.MirrorManager;
 import jchaos.git.WorktreeBase;
 import jchaos.github.GitHubGateway;
@@ -84,8 +87,22 @@ public class ProductionLaunchPlanner implements LaunchPlanner {
     private final ResultProcessor results;
     private final CiEvidenceStore evidence;
     private final int hostCores;
+    /** The identity the agent of an {@code author} or {@code fix} job commits as ({@code git_identity} of {@code job.json}). */
+    private final Supplier<GitIdentity> identities;
 
     @Inject
+    public ProductionLaunchPlanner(
+            JchaosConfig config,
+            StateStore store,
+            GitHubGateway gateway,
+            MirrorManager mirror,
+            ResultProcessor results,
+            CiEvidenceStore evidence,
+            GitIdentityProvider identities) {
+        this(config, store, gateway, mirror, results, evidence, Runtime.getRuntime().availableProcessors(), identities::identity);
+    }
+
+    /** With {@link GitIdentity#DEFAULT} as the identity of every job. */
     public ProductionLaunchPlanner(
             JchaosConfig config,
             StateStore store,
@@ -104,6 +121,19 @@ public class ProductionLaunchPlanner implements LaunchPlanner {
             ResultProcessor results,
             CiEvidenceStore evidence,
             int hostCores) {
+        this(config, store, gateway, mirror, results, evidence, hostCores, () -> GitIdentity.DEFAULT);
+    }
+
+    ProductionLaunchPlanner(
+            JchaosConfig config,
+            StateStore store,
+            GitHubGateway gateway,
+            MirrorManager mirror,
+            ResultProcessor results,
+            CiEvidenceStore evidence,
+            int hostCores,
+            Supplier<GitIdentity> identities) {
+        this.identities = identities;
         this.config = config;
         this.store = store;
         this.gateway = gateway;
@@ -401,7 +431,7 @@ public class ProductionLaunchPlanner implements LaunchPlanner {
     // ---- shared
 
     private JobInput inputOf(Job job, Candidate candidate) {
-        return JobInput.of(
+        JobInput input = JobInput.of(
                 job.jobId(),
                 job.kind(),
                 job.bugId(),
@@ -409,6 +439,11 @@ public class ProductionLaunchPlanner implements LaunchPlanner {
                 JchaosConfig.effectiveBuildJobs(config.limits(), hostCores),
                 (int) JchaosConfig.timeoutOf(config.timeout(), job.kind()).toMinutes(),
                 candidate.upstreamCommit());
+        // Only the kinds whose commits are harvested need an identity; the others make no commit.
+        if (job.kind() == JobKind.AUTHOR || job.kind() == JobKind.FIX) {
+            return input.withGitIdentity(identities.get());
+        }
+        return input;
     }
 
     private Optional<String> masterTip() {

@@ -12,7 +12,8 @@ import java.util.regex.Pattern;
 
 /**
  * Masks credentials in text before it reaches a log (architecture 11, 12): the exact values of the configured secrets,
- * their URL-encoded and Base64-encoded forms, and anything that has the shape of a GitHub token or an {@code Authorization} header.
+ * their URL-encoded and Base64-encoded forms, and anything that has the shape of a GitHub token, a JWT, a PEM private key
+ * or an {@code Authorization} header.
  */
 public final class SecretRedactor {
 
@@ -26,6 +27,10 @@ public final class SecretRedactor {
     private static final List<Pattern> SHAPES = List.of(
             Pattern.compile("\\bgh[pousr]_[A-Za-z0-9]{16,}"),
             Pattern.compile("\\bgithub_pat_[A-Za-z0-9_]{16,}"),
+            // a JWT: the GitHub App's signed assertion
+            Pattern.compile("eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+"),
+            // a PEM private key block, such as the GitHub App's key
+            Pattern.compile("-----BEGIN[ A-Z0-9_-]+PRIVATE KEY-----[\\s\\S]*?-----END[ A-Z0-9_-]+PRIVATE KEY-----"),
             Pattern.compile("(?i)\\b(authorization\\s*[:=]\\s*)(?:bearer|basic|token)\\s+\\S+"),
             Pattern.compile("(?i)\\b(bearer\\s+)[A-Za-z0-9._~+/=-]{16,}"),
             Pattern.compile("(?i)(https?://)[^/\\s:@]+:[^/\\s@]+@"));

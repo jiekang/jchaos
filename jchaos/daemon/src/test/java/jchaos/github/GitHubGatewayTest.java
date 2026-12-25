@@ -840,6 +840,31 @@ class GitHubGatewayTest {
     }
 
     @Test
+    void retriedRequestCarriesExactlyOneAuthorizationHeader() {
+        DefaultGitHubGateway gw = gateway();
+
+        wireMock.stubFor(get(urlEqualTo("/user")).inScenario("retry")
+                .whenScenarioStateIs(com.github.tomakehurst.wiremock.stubbing.Scenario.STARTED)
+                .willReturn(aResponse().withStatus(503))
+                .willSetStateTo("recovered"));
+        wireMock.stubFor(get(urlEqualTo("/user")).inScenario("retry")
+                .whenScenarioStateIs("recovered")
+                .willReturn(aResponse().withStatus(200).withBody("{\"login\":\"jiekang\"}")));
+
+        assertThat(gw.authenticatedLogin()).isEqualTo("jiekang");
+
+        List<com.github.tomakehurst.wiremock.verification.LoggedRequest> requests =
+                wireMock.findAll(getRequestedFor(urlEqualTo("/user")));
+        assertThat(requests).hasSize(2);
+        for (var request : requests) {
+            assertThat(request.getHeaders().getHeader("Authorization").values()).containsExactly("Bearer " + API_KEY);
+            assertThat(request.getHeaders().getHeader("Accept").values()).hasSize(1);
+            assertThat(request.getHeaders().getHeader("X-GitHub-Api-Version").values()).hasSize(1);
+            assertThat(request.getHeaders().getHeader("User-Agent").values()).hasSize(1);
+        }
+    }
+
+    @Test
     void unauthorizedWithoutBodyStillThrowsGitHubAuthException() {
         DefaultGitHubGateway gw = gateway();
 
@@ -848,6 +873,129 @@ class GitHubGatewayTest {
         assertThatThrownBy(gw::authenticatedLogin)
                 .isInstanceOf(GitHubAuthException.class)
                 .hasMessageContaining("HTTP 401)");
+    }
+
+    // ---- App mode
+
+    private static final String MINT = "/app/installations/4242/access_tokens";
+
+    private DefaultGitHubGateway appGateway() {
+        AppCredentials credentials = new AppCredentials(
+                "Iv23liTestClientId",
+                AppKeys.rsa(2048).getPrivate(),
+                Optional.of("4242"),
+                "jiekang/jchaos",
+                CLOCK,
+                java.net.http.HttpClient.newHttpClient(),
+                URI.create(wireMock.baseUrl()));
+        return new DefaultGitHubGateway(
+                config,
+                credentials,
+                store,
+                CLOCK,
+                URI.create(wireMock.baseUrl()),
+                java.net.http.HttpClient.newHttpClient(),
+                Duration.ofSeconds(5),
+                Duration.ZERO,
+                recordingSleeper,
+                new jchaos.git.DefaultProcessRunner(CLOCK),
+                new jchaos.git.MirrorLock());
+    }
+
+    private void stubMint(String token) {
+        wireMock.stubFor(post(urlEqualTo(MINT))
+                .willReturn(aResponse()
+                        .withStatus(201)
+                        .withBody("{\"token\":\"" + token + "\",\"expires_at\":\"" + NOW.plus(Duration.ofHours(1)) + "\"}")));
+    }
+
+    @Test
+    void appModeSendsTheInstallationTokenAsOneAuthorizationHeader() {
+        stubMint("ghs_installation0123456789");
+        wireMock.stubFor(get(urlEqualTo("/rate_limit"))
+                .willReturn(aResponse().withStatus(200).withBody("{\"rate\":{\"limit\":5000,\"remaining\":4999,\"reset\":1}}")));
+
+        appGateway().rateLimit();
+
+        var requests = wireMock.findAll(getRequestedFor(urlEqualTo("/rate_limit")));
+        assertThat(requests).hasSize(1);
+        assertThat(requests.getFirst().getHeaders().getHeader("Authorization").values())
+                .containsExactly("Bearer ghs_installation0123456789");
+    }
+
+    @Test
+    void appModeRefreshesTheTokenAndRetriesOnceOn401() {
+        wireMock.stubFor(post(urlEqualTo(MINT)).inScenario("mint")
+                .whenScenarioStateIs(com.github.tomakehurst.wiremock.stubbing.Scenario.STARTED)
+                .willReturn(aResponse().withStatus(201).withBody(
+                        "{\"token\":\"ghs_old0123456789\",\"expires_at\":\"" + NOW.plus(Duration.ofHours(1)) + "\"}"))
+                .willSetStateTo("second"));
+        wireMock.stubFor(post(urlEqualTo(MINT)).inScenario("mint")
+                .whenScenarioStateIs("second")
+                .willReturn(aResponse().withStatus(201).withBody(
+                        "{\"token\":\"ghs_new0123456789\",\"expires_at\":\"" + NOW.plus(Duration.ofHours(1)) + "\"}")));
+        wireMock.stubFor(get(urlEqualTo("/rate_limit")).withHeader("Authorization", equalTo("Bearer ghs_old0123456789"))
+                .willReturn(aResponse().withStatus(401).withBody("{\"message\":\"Bad credentials\"}")));
+        wireMock.stubFor(get(urlEqualTo("/rate_limit")).withHeader("Authorization", equalTo("Bearer ghs_new0123456789"))
+                .willReturn(aResponse().withStatus(200).withBody("{\"rate\":{\"limit\":5000,\"remaining\":4999,\"reset\":1}}")));
+
+        assertThat(appGateway().rateLimit().limit()).isEqualTo(5000);
+
+        wireMock.verify(2, postRequestedFor(urlEqualTo(MINT)));
+        wireMock.verify(2, getRequestedFor(urlEqualTo("/rate_limit")));
+    }
+
+    @Test
+    void appModeThrowsAfterASecond401WithAppWording() {
+        stubMint("ghs_installation0123456789");
+        wireMock.stubFor(get(urlEqualTo("/rate_limit")).willReturn(aResponse().withStatus(401)));
+
+        assertThatThrownBy(() -> appGateway().rateLimit())
+                .isInstanceOf(GitHubAuthException.class)
+                .hasMessageContaining("the GitHub App installation token was rejected")
+                .hasMessageContaining("check the client ID, private key and that the App is installed on the repository")
+                .hasMessageNotContaining("GITHUB_API_KEY");
+
+        wireMock.verify(2, getRequestedFor(urlEqualTo("/rate_limit")));
+        wireMock.verify(2, postRequestedFor(urlEqualTo(MINT)));
+    }
+
+    @Test
+    void appModeAuthenticatedLoginIsTheBotLoginAndDoesNotCallUser() {
+        wireMock.stubFor(get(urlEqualTo("/app"))
+                .willReturn(aResponse().withStatus(200).withBody("{\"slug\":\"jchaos-app\"}")));
+
+        assertThat(appGateway().authenticatedLogin()).isEqualTo("jchaos-app[bot]");
+
+        wireMock.verify(0, getRequestedFor(urlEqualTo("/user")));
+    }
+
+    @Test
+    void appModeHasNoTokenScopesAndDoesNotCallUser() {
+        assertThat(appGateway().tokenScopes()).isEmpty();
+
+        wireMock.verify(0, getRequestedFor(urlEqualTo("/user")));
+    }
+
+    @Test
+    void appModeReportsInstallationPermissionsAndRepositorySelection() {
+        wireMock.stubFor(get(urlEqualTo("/repos/jiekang/jchaos/installation"))
+                .willReturn(aResponse().withStatus(200).withBody("""
+                        {"id":4242,"repository_selection":"selected",
+                         "permissions":{"contents":"write","metadata":"read"}}""")));
+        DefaultGitHubGateway gw = appGateway();
+
+        assertThat(gw.installationPermissions()).contains(Map.of("contents", "write", "metadata", "read"));
+        assertThat(gw.installationRepositorySelection()).contains("selected");
+    }
+
+    @Test
+    void patModeHasNoInstallation() {
+        DefaultGitHubGateway gw = gateway();
+
+        assertThat(gw.installationPermissions()).isEmpty();
+        assertThat(gw.installationRepositorySelection()).isEmpty();
+        wireMock.verify(0, getRequestedFor(urlMatching(".*installation.*")));
     }
 
     // ---- Stage Mode Refusal

@@ -105,9 +105,19 @@ public interface GitHubGateway {
     Set<String> labels();
 
     /**
-     * The OAuth scopes reported in GitHub's {@code X-OAuth-Scopes} response header, or empty if absent (e.g. fine-grained tokens).
+     * The OAuth scopes reported in GitHub's {@code X-OAuth-Scopes} response header, or empty if absent (e.g. fine-grained
+     * tokens). Always empty for a GitHub App, whose installation tokens carry no scopes.
      */
     Optional<String> tokenScopes();
+
+    /**
+     * App only: the permissions granted to the App's installation on the repository ({@code GET /repos/{slug}/installation}),
+     * by name (for example {@code contents -> write}). Empty for a personal access token.
+     */
+    Optional<Map<String, String>> installationPermissions();
+
+    /** App only: {@code all} or {@code selected}, the repositories the installation covers. Empty for a personal access token. */
+    Optional<String> installationRepositorySelection();
 
     /** The current time according to GitHub's {@code Date} response header. */
     Instant serverTime();

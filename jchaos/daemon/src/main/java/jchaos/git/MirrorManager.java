@@ -15,7 +15,9 @@ import java.util.Optional;
  * {@code refs/remotes/upstream-jdk/}. Upstream tags are never fetched. Nothing in this interface pushes: pushing is
  * {@code GitHubGateway}'s job, which takes a commit made here.
  *
- * <p>Commits and tags made here use the identity {@code jchaos <jchaos@users.noreply.github.com>}.
+ * <p>Commits and tags made here use the daemon's {@link GitIdentity}: {@code jchaos <jchaos@users.noreply.github.com>}
+ * in PAT mode and {@code <slug>[bot] <<id>+<slug>[bot]@users.noreply.github.com>} in GitHub App mode (see
+ * {@link GitIdentityProvider}).
  */
 public interface MirrorManager {
 

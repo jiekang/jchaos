@@ -2,15 +2,21 @@
 
 # 11. Security Model
 
-* **Credential separation**: `GITHUB_API_KEY` exists only in the daemon process and is passed to git through
-  `GIT_CONFIG_*` environment variables, never on a command line or in a remote URL. Agent containers receive only
-  `BOB_API_KEY`, and the `release` container receives no secret. A compromised or misbehaving agent therefore cannot
-  push, merge, or modify issues.
-* **Identity**: the daemon acts as the repository owner (`jiekang`) with a fine-grained personal access token. This is
-  a deliberate demo simplification. It means GitHub-side rulesets cannot restrict the daemon from the owner, so they
-  are a backstop and the Gateway's ref allowlist (below) is the control that matters. The token has no use outside
-  `jiekang/jchaos` and its scopes are the least privilege listed in the next item.
-* **Least privilege token**: use a fine-grained token limited to `jiekang/jchaos` with Contents, Pull requests,
+* **Credential separation**: the GitHub credential exists only in the daemon process. In PAT mode it is `GITHUB_API_KEY`.
+  In App mode it is the GitHub App private key file (`GITHUB_APP_PRIVATE_KEY_FILE`) and the installation token minted
+  from it. Either one is passed to git through `GIT_CONFIG_*` environment variables, never on a command line or in a
+  remote URL. Agent containers receive only `BOB_API_KEY`, and the `release` container receives no secret. The
+  `GITHUB_APP_*` names are reserved, so no container can be given them, and the key file is never mounted into a
+  container. A compromised or misbehaving agent therefore cannot push, merge, or modify issues.
+* **Identity**: `jchaos.github.auth` selects who the daemon is on GitHub. With `pat` (the default) it acts as the
+  repository owner (`jiekang`) with a fine-grained personal access token. This is a deliberate demo simplification. It
+  means GitHub-side rulesets cannot restrict the daemon from the owner, so they are a backstop and the Gateway's ref
+  allowlist (below) is the control that matters. The token has no use outside `jiekang/jchaos` and its scopes are the
+  least privilege listed in the next item. With `app` it acts as a GitHub App installed on `jiekang/jchaos`, whose
+  login is `<slug>[bot]`. That identity is not the owner, so the rulesets apply to it unless the App is a bypass actor
+  (see "Ruleset bypass" below). The App identity is also the commit identity of agents and of the daemon
+  ([section 9](workspaces-and-git.md#91-trust-boundary-the-job-repository-belongs-to-the-agent)).
+* **Least privilege token**: in PAT mode use a fine-grained token limited to `jiekang/jchaos` with Contents, Pull requests,
   Issues, and Actions read/write. Actions read is needed for workflow runs, jobs, and job logs (the Merge Gate and the
   release verification). Actions write is needed for one call only, `POST /actions/runs/{run_id}/rerun-failed-jobs`,
   which runs the failed jobs of a CI run again instead of the whole run ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)).
@@ -18,6 +24,22 @@
   classic token needs `repo` and no other scope for the re-run. `doctor` cannot read the permissions of a fine-grained
   token. GitHub reports a missing Actions write permission as `403`, which the Gateway treats as "cannot re-run": a PR
   then falls back to the empty retrigger commit, and a release is not re-run.
+* **Least privilege App permissions**: in App mode the same least privilege is expressed as the App's repository
+  permissions: Contents, Pull requests, Issues and Actions read/write, and Metadata read, and nothing else (no
+  `Workflows`, no `Administration`, no organisation or account permissions, no webhooks). Unlike a fine-grained PAT,
+  these are readable: the `github app` check of `doctor` (and of the daemon at startup) reads them with
+  `GET /repos/{slug}/installation`, requires the installation to be on selected repositories (`repo.slug` only), and
+  fails on a missing permission and on any prohibited extra one.
+* **Repository-scoped installation token**: the App private key is used only to sign a short-lived JWT (at most 10
+  minutes), which the daemon exchanges for an **installation token**. The token lives for 1 hour, is requested for the
+  one repository (`repo.slug`) and for the permissions above, is kept in memory, refreshed 5 minutes before it expires,
+  and is used for both the REST API and `git fetch` and `git push`. It is never written to disk, a log, or a
+  container, and `SecretRedactor` also matches the `ghs_` token shape, JWTs and PEM key blocks.
+* **The private key file is a crown jewel**: in App mode the key file (`~/.config/jchaos/github-app.pem`, mode 0600,
+  checked by `doctor` and at startup) replaces the PAT as the most valuable secret on the host. Anyone who holds it can
+  mint installation tokens for the one repository, with the App's permissions, until the key is deleted in the App
+  settings. It cannot reach other repositories, change workflow files, or administer the repository. It is read once at
+  start (rotation is a file replacement plus a restart), and a leaked key is revoked by deleting it on GitHub.
 * **Ref allowlist**: fine-grained tokens cannot be limited to branches, so the Gateway enforces it in code. It pushes only
   `refs/heads/backport/*`, `refs/heads/release-prep/*`, new `refs/heads/release/*` branches, and new `refs/tags/*` release
   tags, and it changes `master` only by merging a pull request through the API. It never pushes to `jchaos` (which holds
@@ -25,7 +47,13 @@
   release branch after a failed verification is created by the operator, with the owner on the ruleset bypass list, and
   registered with `jchaosctl release-verify`, [section 5.4.1](jobs-and-scheduling.md#541-release-schedule)), and never
   moves or deletes a tag. Branch protection on `master`, a `release/*` branch ruleset, and a tag ruleset ([section 10.2](configuration-and-operations.md#102-deployment))
-  back this up on the GitHub side, with the owner on their bypass list.
+  back this up on the GitHub side, with the owner (PAT mode) or the App (App mode) on their bypass list.
+* **Ruleset bypass (App mode)**: an App cannot be the repository owner, so the rulesets of the `master` branch, the
+  `release/*` branches and the tags apply to it. The App must therefore be added as a **bypass actor** (`always`) of all
+  three rulesets, next to Repository Admin. Otherwise merging through the API and creating release branches and tags
+  can be rejected. `doctor` cannot read rulesets, so the stage-to-production promotion requires this to be in place
+  ([section 10.2](configuration-and-operations.md#102-deployment)). The bypass actor does not widen what the daemon does,
+  because the Gateway's ref allowlist is unchanged.
 * **Untrusted job repository**: the worktree and its git metadata are writable by the agent, so the daemon never runs git
   inside them and never reads agent-controlled git configuration. Commits arrive as a bundle, are fetched into a
   daemon-owned intake repository, and are verified there with plumbing only. Every daemon git call goes through a hardened
@@ -51,9 +79,11 @@
 * **TLS and certificates**: all outbound calls use HTTPS with verification on and explicit timeouts. No call disables certificate verification.
 * **Secrets in logs**: logs and `events` never contain tokens. The logger redacts values of known secret variables, and
   `agent.log` is scanned for them before it is attached to any GitHub comment.
-* **Single identity**: the daemon uses one GitHub identity. GitHub does not allow a token owner to approve its own PR, so the
-  reviewer verdict is recorded as a PR review comment plus the `review:approved` label, and branch protection on `master`
+* **Single identity**: the daemon uses one GitHub identity: the owner in PAT mode, `<slug>[bot]` in App mode. GitHub does not
+  allow a token owner (or an App) to approve its own PR, so the reviewer verdict is recorded as a PR review comment plus
+  the `review:approved` label, and branch protection on `master`
   must **not** require an approving review from a second account. The Merge Gate ([section 8.3](pull-request-lifecycle.md#83-review-and-the-merge-gate)) is the enforcement point.
+  The daemon recognises its own reviews by the login of that identity (`GET /user` in PAT mode, `GET /app` in App mode).
 * **CI waiver (the one place an agent can loosen a gate)**: the `ci-assess` agent can only *recommend* that failed tests are unrelated to a
   PR. The daemon decides ([section 8.3.1](pull-request-lifecycle.md#831-ci-assessment-and-the-ci-waiver)), and the effect of a wrong decision is
   bounded by construction: only test jobs can be waived (a build failure never is), only at `HIGH` confidence by default, only when

@@ -121,9 +121,17 @@ public final class IntakeRepository {
      * @param bundle       the untrusted file {@code jobs/<job_id>/result.bundle}
      * @param baseSha      the {@code base_sha} of the job (40 hex digits)
      * @param headSha      the {@code head_sha} of the result (40 hex digits)
+     * @param expected     the identity every commit must carry, the one the daemon recorded for the job (never read
+     *                     from the agent's files)
      * @param secretValues the daemon's secrets, which must not appear in the added lines
      */
-    public Harvest harvest(String jobId, Path bundle, String baseSha, String headSha, Collection<String> secretValues) {
+    public Harvest harvest(
+            String jobId,
+            Path bundle,
+            String baseSha,
+            String headSha,
+            GitIdentity expected,
+            Collection<String> secretValues) {
         requireSha(baseSha);
         requireSha(headSha);
 
@@ -163,8 +171,9 @@ public final class IntakeRepository {
             return rejected(Reason.CREDENTIAL_CONTENT, credential.get());
         }
         for (GitReader.CommitIdentity identity : reader.identities(baseSha, headSha)) {
-            if (!identity.isDaemon()) {
-                return rejected(Reason.BAD_IDENTITY, "commit " + identity.sha().substring(0, 12) + " is not by the jchaos identity");
+            if (!identity.isBy(expected)) {
+                return rejected(Reason.BAD_IDENTITY, "commit " + identity.sha().substring(0, 12)
+                        + " is not by the expected identity " + expected.name() + " <" + expected.email() + ">");
             }
         }
         return new Harvest.Accepted(headSha, entries.stream().map(GitReader.ChangedEntry::path).toList());
@@ -221,9 +230,14 @@ public final class IntakeRepository {
      * @return the harvest outcome; the ref exists in the mirror only for {@link Harvest.Accepted}
      */
     public Harvest restoreIntoMirror(
-            String jobId, Path bundle, String baseSha, String headSha, Collection<String> secretValues) {
+            String jobId,
+            Path bundle,
+            String baseSha,
+            String headSha,
+            GitIdentity expected,
+            Collection<String> secretValues) {
         create(jobId);
-        Harvest harvest = harvest(jobId, bundle, baseSha, headSha, secretValues);
+        Harvest harvest = harvest(jobId, bundle, baseSha, headSha, expected, secretValues);
         if (harvest instanceof Harvest.Accepted accepted) {
             fetchIntoMirror(jobId, accepted.headSha());
         }

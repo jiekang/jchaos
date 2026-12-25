@@ -86,12 +86,31 @@ class JchaosConfigTest {
         assertThat(c.ci().waiver().enabled()).isTrue();
         assertThat(c.ci().waiver().minConfidence()).isEqualTo(Confidence.HIGH);
         assertThat(c.ci().waiver().maxFailedJobs()).isEqualTo(3);
+        assertThat(c.github().auth()).isEqualTo(GithubAuth.PAT);
         assertThat(c.timeout().ciAssess()).isEqualTo(Duration.ofMinutes(30));
         assertThat(c.bob().maxTurns().ciAssess()).isEqualTo(80);
         assertThat(c.bob().maxCost().ciAssess()).isEqualTo(8.0);
 
         assertThat(JchaosConfigValidator.validate(c)).isEmpty();
         assertThat(JchaosConfigValidator.warnings(c)).isEmpty();
+    }
+
+    @Test
+    void githubAuthAcceptsPatAndAppInAnyCase() {
+        assertThat(config(Map.of("jchaos.github.auth", "app")).github().auth()).isEqualTo(GithubAuth.APP);
+        assertThat(config(Map.of("jchaos.github.auth", "APP")).github().auth()).isEqualTo(GithubAuth.APP);
+        assertThat(config(Map.of("jchaos.github.auth", "pat")).github().auth()).isEqualTo(GithubAuth.PAT);
+    }
+
+    @Test
+    void anUnknownGithubAuthFailsBinding() {
+        for (String value : List.of("token", "oauth", "")) {
+            Map<String, String> props = new HashMap<>(REQUIRED);
+            props.put("jchaos.github.auth", value);
+            assertThatThrownBy(builder(props)::build)
+                    .as("github.auth '%s'", value)
+                    .hasMessageContaining("jchaos.github.auth");
+        }
     }
 
     @Test

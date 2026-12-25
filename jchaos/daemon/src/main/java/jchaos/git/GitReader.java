@@ -203,11 +203,12 @@ public final class GitReader {
     /** Author and committer of one commit. */
     public record CommitIdentity(String sha, String authorName, String authorEmail, String committerName, String committerEmail) {
 
-        public boolean isDaemon() {
-            return GitCommand.IDENTITY_NAME.equals(authorName)
-                    && GitCommand.IDENTITY_EMAIL.equals(authorEmail)
-                    && GitCommand.IDENTITY_NAME.equals(committerName)
-                    && GitCommand.IDENTITY_EMAIL.equals(committerEmail);
+        /** Whether author and committer are both exactly {@code expected}. */
+        public boolean isBy(GitIdentity expected) {
+            return expected.name().equals(authorName)
+                    && expected.email().equals(authorEmail)
+                    && expected.name().equals(committerName)
+                    && expected.email().equals(committerEmail);
         }
     }
 

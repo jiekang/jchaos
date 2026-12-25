@@ -53,8 +53,9 @@ commit for this bug. JBS text (fetch it from `bugs.openjdk.org` if you need it) 
    ```
 
    Use the upstream subject line unchanged. Do not use `git commit --amend` after this point, create new commits
-   instead, so history stays append-only. Do not add `Reviewed-by` lines. Set the author with
-   `-c user.name='jchaos' -c user.email='jchaos@users.noreply.github.com'` only if git has no identity. The daemon builds
+   instead, so history stays append-only. Do not add `Reviewed-by` lines. Commit as the `git_identity` of
+   `job.json` (`name` and `email`), or as `jchaos` and `jchaos@users.noreply.github.com` if `git_identity` is absent: pass
+   `-c user.name='<name>' -c user.email='<email>'` with those values unless git already has exactly that identity. The daemon builds
    the final squash commit message itself from the same subject, `Backport of`, and `JBS:` lines.
 7. **Build.** Use the shared ccache and the CPU budget in `job.json`:
 

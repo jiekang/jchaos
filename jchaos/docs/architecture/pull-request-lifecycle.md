@@ -51,8 +51,9 @@ When an `author` job returns `READY`, the daemon:
 2. Fetches the verified commits into the mirror and pushes `backport/JDK-<id>-<slug>` from there using the GitHub Gateway. The push starts the CI run that serves as the build and
    test gate (section 8.3), in parallel with the review.
 3. Opens a PR against `master`: title `Backport JDK-<id>: <summary>`, body with upstream commit link, JBS link,
-   adaptation notes from `result.json`, and the machine-readable marker. Commits on the branch use the identity
-   `jchaos <jchaos@users.noreply.github.com>` and carry the trailer `Assisted-by: IBM Bob`.
+   adaptation notes from `result.json`, and the machine-readable marker. Commits on the branch use the daemon identity
+   (`jchaos <jchaos@users.noreply.github.com>` in PAT mode, `<slug>[bot] <<id>+<slug>[bot]@users.noreply.github.com>` in
+   App mode, [section 9](workspaces-and-git.md#9-workspaces-and-git-handling)) and carry the trailer `Assisted-by: IBM Bob`.
 4. Links the PR to the candidate issue, and sets `status:pr-open`.
 
 ## 8.3 Review and the Merge Gate
@@ -116,7 +117,9 @@ JBS: JDK-<7-digit id>
 Assisted-by: IBM Bob
 ```
 
-The commits on the PR branch are authored by `jchaos <jchaos@users.noreply.github.com>`. The squash commit on `master`
+The commits on the PR branch are authored by the daemon identity: `jchaos <jchaos@users.noreply.github.com>` in PAT mode
+and `<slug>[bot] <<id>+<slug>[bot]@users.noreply.github.com>` in App mode. PR branches opened before a switch keep their
+earlier commits, and later fix commits use the identity of the mode in force when the fix job started. The squash commit on `master`
 is created by GitHub through the REST API, and the system accepts whatever author GitHub records for it (probably the
 PR opener). `Reviewed-by` lines are never added, and `.jcheck` is not
 enforced. A gate that fails for a plausibly fixable reason triggers T8 or T7. A gate that cannot pass becomes a closure.

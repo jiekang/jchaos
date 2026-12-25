@@ -102,6 +102,16 @@ echo "jchaos.image.tag=$AGENT_TAG" >> "$JCHAOS_HOME/jchaos.properties"
 
 On a later update, only change the `jchaos.image.tag` line. The daemon reads the file at startup.
 
+**GitHub App variant.** To run as a GitHub App instead of a PAT, create and install the App as in runbook
+[GitHub App mode](runbook.md#github-app-mode), then put these in the editor in place of `GITHUB_API_KEY`:
+`GITHUB_APP_CLIENT_ID=<...>` and `GITHUB_APP_PRIVATE_KEY_FILE=/var/jchaos/.config/jchaos/github-app.pem` (optionally
+`GITHUB_APP_INSTALLATION_ID=<...>`), install the downloaded key with `install -m 0600`, and add
+`jchaos.github.auth=app` to `$JCHAOS_HOME/jchaos.properties`. The agent image must be built from a checkout that has the
+`git_identity` support (step 1.2 does that). To try the mode without a real App, the unit tests generate their own RSA
+keys and a WireMock stand-in for GitHub ([development guide](development.md#4-test-strategy)). A hand-made key
+(`openssl genrsa -traditional -out key.pem 2048; chmod 0600 key.pem`) only passes the key file checks: GitHub does
+not know it, so minting a token and the `github app` check of `doctor` fail.
+
 ## 4. Run with systemctl (service shell)
 
 ```

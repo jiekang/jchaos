@@ -47,7 +47,11 @@ their only way out. No host port is published, and the proxy listens only on its
    ```
 4. **Bob Shell install and API key.** Place the Bob Shell install in `jchaos/bobshell/` (containing `bin/bob`, or exactly one directory such as `bob-2.1.0/bin/bob`; untracked, never committed). Obtain an Inference-scope `BOB_API_KEY` (no `--team-id` needed).
 5. **Container registry.** `registry.access.redhat.com` is used by default (no login required). To use the authenticated Red Hat registry instead, set `BASE_IMAGE=registry.redhat.io/...` and run `podman login registry.redhat.io`.
-6. **GitHub credentials and repository configuration.** A fine-grained `GITHUB_API_KEY` scoped to the target repository only (e.g. `jiekang/jchaos`) with read/write permissions for Contents, Pull requests, Issues, and Actions. Target repository rulesets and branch protection must be configured as described in [section 10.2](architecture/configuration-and-operations.md#102-deployment).
+6. **GitHub credentials and repository configuration.** Choose one mode (`jchaos.github.auth`, default `pat`):
+   * **PAT:** a fine-grained `GITHUB_API_KEY` scoped to the target repository only (e.g. `jiekang/jchaos`) with read/write permissions for Contents, Pull requests, Issues, and Actions.
+   * **GitHub App:** an App installed on the target repository only, with a client ID and a private key file. Follow [GitHub App mode](#github-app-mode) (it replaces `GITHUB_API_KEY`).
+
+   Target repository rulesets and branch protection must be configured as described in [section 10.2](architecture/configuration-and-operations.md#102-deployment) (in App mode, with the App as a bypass actor).
 7. Check the host: `podman info >/dev/null && echo ok`.
 
 ## 2. The daemon files
@@ -59,13 +63,26 @@ Check out the `jchaos` branch (not `master`), then, from the `jchaos/` directory
 install -d -m 0700 "$JCHAOS_HOME/app" && cp -a daemon/target/quarkus-app/. "$JCHAOS_HOME/app/"
 ```
 
-**Secrets file.** Two keys, mode 0600, read only by systemd (`EnvironmentFile=`). Placeholders:
+**Secrets file.** Mode 0600, read only by systemd (`EnvironmentFile=`). Placeholders. PAT mode, two keys:
 
 ```
 install -d -m 0700 ~/.config/jchaos
 install -m 0600 /dev/null ~/.config/jchaos/jchaos.env
 cat >> ~/.config/jchaos/jchaos.env <<'EOF'
 GITHUB_API_KEY=<fine-grained token for jiekang/jchaos only>
+BOB_API_KEY=<Bob Inference-scope API key>
+EOF
+```
+
+GitHub App mode (after [GitHub App mode](#github-app-mode)), `GITHUB_API_KEY` is replaced by the App variables:
+
+```
+install -d -m 0700 ~/.config/jchaos
+install -m 0600 /dev/null ~/.config/jchaos/jchaos.env
+cat >> ~/.config/jchaos/jchaos.env <<'EOF'
+GITHUB_APP_CLIENT_ID=<client ID of the App>
+GITHUB_APP_PRIVATE_KEY_FILE=/var/jchaos/.config/jchaos/github-app.pem
+# GITHUB_APP_INSTALLATION_ID=<numeric installation id; optional, discovered when absent>
 BOB_API_KEY=<Bob Inference-scope API key>
 EOF
 ```
@@ -77,6 +94,7 @@ proxy are the ones used below, so they need no line:
 
 ```
 jchaos.image.tag=<tag printed by scripts/build-agent-image.sh, for example 2.1.0-20261204.1>
+# jchaos.github.auth=pat                      (default; set to app for GitHub App mode, see GitHub App mode)
 # jchaos.mode=stage                           (default; promote only as described in Stage-mode acceptance)
 # jchaos.network.name=jchaos-agents           (default)
 # jchaos.proxy.url=http://jchaos-proxy:3128   (default: the container name of the proxy on that network)
@@ -239,17 +257,52 @@ Recover as in [section 5.4](architecture/jobs-and-scheduling.md#54-release-and-t
 
 ## 10. Rotate keys
 
-The daemon reads `GITHUB_API_KEY` and `BOB_API_KEY` only at startup. An expired Bob key shows as `bob_unavailable` events
+The daemon reads `GITHUB_API_KEY` (or the GitHub App key file) and `BOB_API_KEY` only at startup. An expired Bob key shows as `bob_unavailable` events
 and raises an alert after three consecutive occurrences; an expired GitHub token shows as HTTP 401 in the watch cycle.
 To rotate either key:
 
-1. Write the new key into `~/.config/jchaos/jchaos.env`.
+1. Write the new key into `~/.config/jchaos/jchaos.env`. For the GitHub App key, generate a new private key in the App settings and replace `~/.config/jchaos/github-app.pem` (mode 0600) instead.
 2. Restart the daemon: `systemctl --user restart jchaosd.service`.
 3. Reload the environment file in your shell (`set -a; . ~/.config/jchaos/jchaos.env; set +a`) and run `jchaosctl doctor`.
+4. For the GitHub App key, delete the old private key in the App settings. There is no hot reload.
+
+## GitHub App mode
+
+Optional alternative to the fine-grained `GITHUB_API_KEY`. The daemon then acts as `<slug>[bot]` and its commits carry
+that identity ([security model](architecture/security-model.md#11-security-model),
+[git identity](architecture/workspaces-and-git.md#9-workspaces-and-git-handling)).
+
+1. **Create the App** under the repository owner's account (GitHub, Settings, Developer settings, GitHub Apps, New). Disable
+   webhooks (no URL, no events). Repository permissions only: Contents read/write, Pull requests read/write, Issues
+   read/write, Actions read/write, Metadata read. No `Workflows`, no `Administration`, and no organization or account
+   permissions (`doctor` fails on any extra one). "Where can this GitHub App be installed": only on this account.
+2. **Install it** on the target repository only (`Only select repositories` = `jiekang/jchaos`). Note the **client ID**
+   from the App's settings page and, optionally, the installation id (the last path segment of the installation URL; the
+   daemon discovers it when it is absent).
+3. **Generate a private key** on the App's settings page (a `.pem` file is downloaded) and store it with mode 0600:
+   ```
+   install -m 0600 ~/Downloads/<app>.<date>.private-key.pem ~/.config/jchaos/github-app.pem
+   ```
+4. **Configure.** Keep `BOB_API_KEY` in `~/.config/jchaos/jchaos.env` and add `GITHUB_APP_CLIENT_ID`,
+   `GITHUB_APP_PRIVATE_KEY_FILE` and optionally `GITHUB_APP_INSTALLATION_ID` (sample in section 2). A leftover
+   `GITHUB_API_KEY` is ignored with a startup warning, so it can stay for a rollback. In
+   `$JCHAOS_HOME/jchaos.properties` set `jchaos.github.auth=app`.
+5. **Agent image.** Build the agent image from a checkout that includes the `git_identity` support
+   (`scripts/build-agent-image.sh`) and set the new `jchaos.image.tag`. In App mode an older image fails every harvest
+   with `BAD_IDENTITY`.
+6. **Rulesets.** Add the App as a **bypass actor** (`always`) on the `master`, `release/*` and tag rulesets, next to
+   Repository Admin. `doctor` cannot check rulesets.
+7. **Check.** `jchaosctl doctor` shows `credentials`, `github app`, `clock skew` and `labels` as passing. `github app` mints
+   an installation token and fails if the installation is on all repositories or has a missing or prohibited permission.
+8. **Start in `stage` mode** (`jchaos.mode=stage`) and restart the service. Promote as described in Stage-mode acceptance.
+
+**Roll back to PAT.** Stop the service, set `jchaos.github.auth=pat` (or remove the line), make sure `GITHUB_API_KEY` is in
+`jchaos.env`, and start. No state migration is needed. A job that started in App mode and ends after the rollback is still
+verified against the identity recorded for it.
 
 ## Stage-mode acceptance
 
-Run by the operator with a real `BOB_API_KEY` and a real `GITHUB_API_KEY` (fine-grained, scoped to the target repository only), `jchaos.mode=stage`, and a small `scan.since` (for example 3 days) so the first scan is small.
+Run by the operator with a real `BOB_API_KEY` and real GitHub credentials (a `GITHUB_API_KEY` that is fine-grained and scoped to the target repository only, or the App of [GitHub App mode](#github-app-mode)), `jchaos.mode=stage`, and a small `scan.since` (for example 3 days) so the first scan is small.
 
 1. **Doctor and service setup.** `jchaosctl doctor` passes: Podman, agent image, sizing, disk, token scopes, clock, and egress proxy. The systemd user unit `jchaosd.service` is configured with `SuccessExitStatus=143`, `UMask=0077`, user lingering enabled (`loginctl enable-linger jchaos`), and starts cleanly (`systemctl --user status jchaosd`).
 2. **First scan and issue pacing.** The daemon's first start runs the first scan (a later `scan-now` is not the first scan). The `[jchaos] Control` issue exists from startup. Candidate issues are created first at the 5-second pacing, and the `[jchaos] Daily scan` issue appears after them (about 5 seconds per new candidate, not within a minute). Each candidate has a `triage` job scheduled.

@@ -37,6 +37,15 @@
       "minimum": 1,
       "description": "ci-assess only: the id of the GitHub Actions run whose failed test-* jobs are assessed."
     },
+    "git_identity": {
+      "type": "object",
+      "required": ["name", "email"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "pattern": "^[^<>\\n\\r\\u0000]+$" },
+        "email": { "type": "string", "minLength": 1, "pattern": "^[^<>\\n\\r\\u0000]+$" }
+      },
+      "description": "author and fix only, optional: the identity every commit you make must carry, as author and committer. If it is absent use name jchaos and email jchaos@users.noreply.github.com. The daemon checks the commits against the identity it recorded for the job, not against this file."
+    },
     "feedback": {
       "type": "array",
       "items": {

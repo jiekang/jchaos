@@ -46,7 +46,12 @@ public record ContainerSpec(
     private static final Pattern DIGITS = Pattern.compile("[0-9]+");
     private static final Pattern SAFE_VALUE = Pattern.compile("[^\\p{Cntrl}]*");
     /** Names the daemon sets itself: a caller cannot pass a credential as a plain value. */
-    private static final List<String> RESERVED_ENV = List.of("BOB_API_KEY", "GITHUB_API_KEY");
+    private static final List<String> RESERVED_ENV = List.of(
+            "BOB_API_KEY",
+            "GITHUB_API_KEY",
+            "GITHUB_APP_CLIENT_ID",
+            "GITHUB_APP_INSTALLATION_ID",
+            "GITHUB_APP_PRIVATE_KEY_FILE");
     /** The client always sets {@code HOME} itself, so the argument list has no second, overriding entry. */
     static final String HOME = "HOME";
 

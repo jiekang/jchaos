@@ -97,9 +97,9 @@ class GitReaderTest {
         List<GitReader.CommitIdentity> identities = mirror.identities(fixture.baseSha(), head);
 
         assertThat(identities).hasSize(2);
-        assertThat(identities).filteredOn(GitReader.CommitIdentity::isDaemon).hasSize(1);
+        assertThat(identities).filteredOn(i -> i.isBy(GitIdentity.DEFAULT)).hasSize(1);
         assertThat(identities)
-                .filteredOn(i -> !i.isDaemon())
+                .filteredOn(i -> !i.isBy(GitIdentity.DEFAULT))
                 .singleElement()
                 .satisfies(i -> assertThat(i.authorEmail()).isEqualTo("someone@example.com"));
     }

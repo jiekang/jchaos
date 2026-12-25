@@ -288,6 +288,9 @@ Fix review result processing to only apply review:approved label to a PR if:The 
 
 The first pass of jchaos implementation is complete. Review @jchaos/PROGRESS.md @jchaos/8.progress.md and @jchaos/docs/implementation.md for open items. Use subtasks for each item and work with me to resolve them.This is in preparation to delete those three files. Architecture docs and implementation must refer to them anymore.
 
+Create an end-to-end implementation plan to allow jchaos to also support a GitHub App setup for working with GitHub, as another option to a GitHub PAT.
+
+Orchestrate the implementation of GitHub App support via @jchaos/docs/github-app-plan.md . Break work into smaller sequences and use subtasks for them.
 
 TODO
 
@@ -299,9 +302,4 @@ Improve logging in GH PR/Issue
 
 Improve logging via jchaosctl
 
-Update GH to use a GitHub App
-
 Update jchaos to link PRs to issues
-
-
-

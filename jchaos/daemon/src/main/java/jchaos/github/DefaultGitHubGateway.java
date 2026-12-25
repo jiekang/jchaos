@@ -65,7 +65,7 @@ public class DefaultGitHubGateway implements GitHubGateway {
     private final HttpClient httpClient;
     private final ObjectMapper json;
     private final JchaosConfig config;
-    private final EnvSecrets secrets;
+    private final GitHubCredentials credentials;
     private final StateStore store;
     private final Clock clock;
     private final URI apiBaseUri;
@@ -79,6 +79,30 @@ public class DefaultGitHubGateway implements GitHubGateway {
     private final jchaos.git.MirrorLock lock;
 
     @Inject
+    public DefaultGitHubGateway(
+            JchaosConfig config,
+            GitHubCredentials credentials,
+            StateStore store,
+            Clock clock,
+            jchaos.git.ProcessRunner runner,
+            jchaos.git.MirrorLock lock) {
+        this(
+                config,
+                credentials,
+                store,
+                clock,
+                URI.create("https://api.github.com"),
+                HttpClient.newBuilder()
+                        .connectTimeout(DEFAULT_CONNECT_TIMEOUT)
+                        .followRedirects(HttpClient.Redirect.NORMAL)
+                        .build(),
+                DEFAULT_REQUEST_TIMEOUT,
+                DEFAULT_PACING,
+                d -> Thread.sleep(d.toMillis()),
+                runner,
+                lock);
+    }
+
     public DefaultGitHubGateway(
             JchaosConfig config,
             EnvSecrets secrets,
@@ -181,8 +205,34 @@ public class DefaultGitHubGateway implements GitHubGateway {
             Sleeper sleeper,
             jchaos.git.ProcessRunner runner,
             jchaos.git.MirrorLock lock) {
+        this(
+                config,
+                new PatCredentials(secrets),
+                store,
+                clock,
+                apiBaseUri,
+                httpClient,
+                requestTimeout,
+                pacing,
+                sleeper,
+                runner,
+                lock);
+    }
+
+    public DefaultGitHubGateway(
+            JchaosConfig config,
+            GitHubCredentials credentials,
+            StateStore store,
+            Clock clock,
+            URI apiBaseUri,
+            HttpClient httpClient,
+            Duration requestTimeout,
+            Duration pacing,
+            Sleeper sleeper,
+            jchaos.git.ProcessRunner runner,
+            jchaos.git.MirrorLock lock) {
         this.config = config;
-        this.secrets = secrets;
+        this.credentials = credentials;
         this.store = store;
         this.clock = clock;
         this.apiBaseUri = normalizeBaseUri(apiBaseUri);
@@ -211,7 +261,7 @@ public class DefaultGitHubGateway implements GitHubGateway {
     }
 
     private String token() {
-        return secrets.githubApiKey();
+        return credentials.token();
     }
 
     // ---- Pacing
@@ -259,15 +309,15 @@ public class DefaultGitHubGateway implements GitHubGateway {
     private record ApiResponse(int statusCode, HttpHeaders headers, String body) {}
 
     private ApiResponse send(HttpRequest.Builder requestBuilder) {
-        return send(requestBuilder, 0);
+        return send(requestBuilder, 0, false);
     }
 
-    private ApiResponse send(HttpRequest.Builder requestBuilder, int retryCount) {
+    private ApiResponse send(HttpRequest.Builder requestBuilder, int retryCount, boolean tokenRefreshed) {
         requestBuilder.timeout(requestTimeout);
-        requestBuilder.header("Authorization", "Bearer " + token());
-        requestBuilder.header("Accept", "application/vnd.github+json");
-        requestBuilder.header("X-GitHub-Api-Version", API_VERSION);
-        requestBuilder.header("User-Agent", USER_AGENT);
+        requestBuilder.setHeader("Authorization", "Bearer " + token());
+        requestBuilder.setHeader("Accept", "application/vnd.github+json");
+        requestBuilder.setHeader("X-GitHub-Api-Version", API_VERSION);
+        requestBuilder.setHeader("User-Agent", USER_AGENT);
 
         HttpRequest request = requestBuilder.build();
         HttpResponse<String> response;
@@ -281,7 +331,7 @@ public class DefaultGitHubGateway implements GitHubGateway {
                     Thread.currentThread().interrupt();
                     throw new GitHubUnavailableException("interrupted during retry", ie);
                 }
-                return send(requestBuilder, retryCount + 1);
+                return send(requestBuilder, retryCount + 1, tokenRefreshed);
             }
             throw new GitHubUnavailableException("failed to communicate with GitHub: " + redactor.redact(e.getMessage()), e);
         } catch (InterruptedException e) {
@@ -298,12 +348,22 @@ public class DefaultGitHubGateway implements GitHubGateway {
                     Thread.currentThread().interrupt();
                     throw new GitHubUnavailableException("interrupted during retry", ie);
                 }
-                return send(requestBuilder, retryCount + 1);
+                return send(requestBuilder, retryCount + 1, tokenRefreshed);
             }
             throw new GitHubUnavailableException("GitHub server error: HTTP " + status, null);
         }
 
         if (status == 401) {
+            if (credentials.kind() == GitHubCredentials.Kind.APP) {
+                if (!tokenRefreshed) {
+                    // a revoked or early-expired installation token: mint a new one and retry once
+                    credentials.invalidate();
+                    return send(requestBuilder, retryCount, true);
+                }
+                throw new GitHubAuthException("the GitHub App installation token was rejected (HTTP 401"
+                        + githubReason(response.body()) + ") for " + request.method() + " " + request.uri().getPath()
+                        + "; check the client ID, private key and that the App is installed on the repository");
+            }
             throw new GitHubAuthException("GitHub rejected the API token (HTTP 401"
                     + githubReason(response.body()) + ") for " + request.method() + " " + request.uri().getPath()
                     + "; GITHUB_API_KEY may be expired, revoked or malformed, and the daemon reads it only at start");
@@ -876,6 +936,10 @@ public class DefaultGitHubGateway implements GitHubGateway {
 
     @Override
     public String authenticatedLogin() {
+        if (credentials.kind() == GitHubCredentials.Kind.APP) {
+            // GET /user does not work with an installation token: the identity is the App's bot account
+            return credentials.botLogin().orElseThrow(() -> new IllegalStateException("no bot login for the App"));
+        }
         ApiResponse resp = send(HttpRequest.newBuilder(uri("/user")).GET());
         if (resp.statusCode() != 200) {
             throw new RuntimeException("failed to get authenticated user: " + resp.statusCode());
@@ -933,8 +997,21 @@ public class DefaultGitHubGateway implements GitHubGateway {
 
     @Override
     public Optional<String> tokenScopes() {
+        if (credentials.kind() == GitHubCredentials.Kind.APP) {
+            return Optional.empty(); // installation tokens carry no scopes: see installationPermissions()
+        }
         ApiResponse resp = send(HttpRequest.newBuilder(uri("/user")).GET());
         return resp.headers().firstValue("X-OAuth-Scopes").filter(s -> !s.isBlank());
+    }
+
+    @Override
+    public Optional<Map<String, String>> installationPermissions() {
+        return credentials.installation().map(GitHubCredentials.Installation::permissions);
+    }
+
+    @Override
+    public Optional<String> installationRepositorySelection() {
+        return credentials.installation().map(GitHubCredentials.Installation::repositorySelection);
     }
 
     @Override

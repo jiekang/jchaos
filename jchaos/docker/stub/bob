@@ -14,6 +14,9 @@ cases by runs of the real client): no `init` event and no error `code`. A limit 
     {"type": "error", "timestamp": "...", "severity": "error", "message": "The task reached the maximum of 3 turns."}
     {"type": "result", "timestamp": "...", "status": "success", "stats": {"task_id": "stub", "duration_ms": 1, ...}}
 
+Commits are made as the `git_identity` (`name`, `email`) of job.json, or as `jchaos <jchaos@users.noreply.github.com>` if
+the job names none, as the job contract tells an agent.
+
 Scenario selection, first match wins: the file /workspace/job/stub-scenario, the variable STUB_SCENARIO, the bug id of job.json
 (table BY_BUG below), else `success`. Scenarios: success, limit_turns, limit_cost, auth_error, outage, oom, timeout,
 invalid_result, missing_result, nonzero_exit, hostile, hostile_commondir, triage_exclude, triage_security, and the six
@@ -136,8 +139,20 @@ def scenario_of(job):
     return os.environ.get("STUB_SCENARIO") or BY_BUG.get(job.get("bug_id", ""), "success")
 
 
+DEFAULT_IDENTITY = ("jchaos", "jchaos@users.noreply.github.com")
+IDENTITY = DEFAULT_IDENTITY
+
+
+def identity_of(job):
+    """The (name, email) of `git_identity` in job.json, as the job contract tells an agent to use; else jchaos."""
+    given = job.get("git_identity")
+    if isinstance(given, dict) and isinstance(given.get("name"), str) and isinstance(given.get("email"), str):
+        return given["name"], given["email"]
+    return DEFAULT_IDENTITY
+
+
 def git(*args):
-    identity = ["-c", "user.name=jchaos", "-c", "user.email=jchaos@users.noreply.github.com"]
+    identity = ["-c", "user.name=" + IDENTITY[0], "-c", "user.email=" + IDENTITY[1]]
     result = subprocess.run(
         ["git", *identity, *args], cwd=WORKSPACE, check=True, capture_output=True, text=True, timeout=60
     )
@@ -304,6 +319,8 @@ def main():
     if "/workspace/job/job.json" not in prompt or "jchaos-job-contract" not in prompt:
         fail_usage("the prompt does not name the job contract and /workspace/job/job.json")
     job = read_job()
+    global IDENTITY
+    IDENTITY = identity_of(job)
     scenario = scenario_of(job)
     emit({"type": "message", "isReasoning": False, "role": "assistant", "content": "stub working on " + job["bug_id"]})
 

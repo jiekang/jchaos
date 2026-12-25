@@ -35,7 +35,7 @@ import jchaos.model.Ulid;
  */
 public final class GitCommand {
 
-    /** The commit identity of the daemon and of the agents (architecture 9, "Git identity"). */
+    /** The default commit identity of the daemon and of the agents, {@link GitIdentity#DEFAULT} (architecture 9, "Git identity"). */
     public static final String IDENTITY_NAME = "jchaos";
 
     public static final String IDENTITY_EMAIL = "jchaos@users.noreply.github.com";
@@ -74,7 +74,7 @@ public final class GitCommand {
     private final Optional<Path> gitDir;
     private final Set<Protocol> protocols;
     private final Optional<String> originToken;
-    private final boolean identity;
+    private final Optional<GitIdentity> identity;
     private final Duration timeout;
     private final int maxOutputBytes;
     private final List<String> extraConfig;
@@ -86,7 +86,7 @@ public final class GitCommand {
             Optional<Path> gitDir,
             Set<Protocol> protocols,
             Optional<String> originToken,
-            boolean identity,
+            Optional<GitIdentity> identity,
             Duration timeout,
             int maxOutputBytes,
             List<String> extraConfig,
@@ -112,7 +112,7 @@ public final class GitCommand {
                 Optional.of(absolute.resolve(MIRROR_DIR)),
                 Set.of(),
                 Optional.empty(),
-                false,
+                Optional.empty(),
                 DEFAULT_TIMEOUT,
                 ProcessSpec.DEFAULT_MAX_OUTPUT_BYTES,
                 List.of(),
@@ -127,7 +127,7 @@ public final class GitCommand {
                 Optional.of(intakePath(home, jobId)),
                 Set.of(),
                 Optional.empty(),
-                false,
+                Optional.empty(),
                 DEFAULT_TIMEOUT,
                 ProcessSpec.DEFAULT_MAX_OUTPUT_BYTES,
                 List.of(),
@@ -153,7 +153,7 @@ public final class GitCommand {
                 Optional.of(workTree.resolve(".git")),
                 Set.of(),
                 Optional.empty(),
-                false,
+                Optional.empty(),
                 DEFAULT_TIMEOUT,
                 ProcessSpec.DEFAULT_MAX_OUTPUT_BYTES,
                 List.of(),
@@ -171,7 +171,7 @@ public final class GitCommand {
                 Optional.empty(),
                 Set.of(),
                 Optional.empty(),
-                false,
+                Optional.empty(),
                 DEFAULT_TIMEOUT,
                 ProcessSpec.DEFAULT_MAX_OUTPUT_BYTES,
                 List.of(),
@@ -211,9 +211,14 @@ public final class GitCommand {
         return new GitCommand(home, gitDir, protocols, Optional.of(token), identity, timeout, maxOutputBytes, extraConfig, workTree, extraEnv);
     }
 
-    /** Sets the {@code GIT_AUTHOR_*} and {@code GIT_COMMITTER_*} variables to the daemon identity. */
+    /** Sets the {@code GIT_AUTHOR_*} and {@code GIT_COMMITTER_*} variables to {@link GitIdentity#DEFAULT}. */
     public GitCommand asDaemon() {
-        return new GitCommand(home, gitDir, protocols, originToken, true, timeout, maxOutputBytes, extraConfig, workTree, extraEnv);
+        return asDaemon(GitIdentity.DEFAULT);
+    }
+
+    /** Sets the {@code GIT_AUTHOR_*} and {@code GIT_COMMITTER_*} variables to {@code as}. */
+    public GitCommand asDaemon(GitIdentity as) {
+        return new GitCommand(home, gitDir, protocols, originToken, Optional.of(as), timeout, maxOutputBytes, extraConfig, workTree, extraEnv);
     }
 
     public GitCommand timeout(Duration value) {
@@ -307,12 +312,12 @@ public final class GitCommand {
         env.put("PAGER", "cat");
         env.put("GIT_OPTIONAL_LOCKS", "0");
         env.putAll(extraEnv);
-        if (identity) {
-            env.put("GIT_AUTHOR_NAME", IDENTITY_NAME);
-            env.put("GIT_AUTHOR_EMAIL", IDENTITY_EMAIL);
-            env.put("GIT_COMMITTER_NAME", IDENTITY_NAME);
-            env.put("GIT_COMMITTER_EMAIL", IDENTITY_EMAIL);
-        }
+        identity.ifPresent(who -> {
+            env.put("GIT_AUTHOR_NAME", who.name());
+            env.put("GIT_AUTHOR_EMAIL", who.email());
+            env.put("GIT_COMMITTER_NAME", who.name());
+            env.put("GIT_COMMITTER_EMAIL", who.email());
+        });
         return env;
     }
 

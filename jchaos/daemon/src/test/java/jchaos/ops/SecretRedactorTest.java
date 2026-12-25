@@ -43,6 +43,36 @@ class SecretRedactorTest {
     }
 
     @Test
+    void masksInstallationTokenShape() {
+        assertThat(redactor.redact("token ghs_0123456789abcdefABCDEF here")).isEqualTo("token *** here");
+    }
+
+    @Test
+    void masksJwtShape() {
+        String jwt = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJJdjIzbGkiLCJpYXQiOjE3MzMwNDAwMDB9.c2lnbmF0dXJlLV8t";
+
+        assertThat(redactor.redact("jwt " + jwt + " sent")).isEqualTo("jwt *** sent");
+        assertThat(redactor.redact("a.b.c and eyJ without dots")).isEqualTo("a.b.c and eyJ without dots");
+    }
+
+    @Test
+    void masksPemPrivateKeyBlocksOfEveryKeyType() {
+        for (String type : List.of("RSA PRIVATE KEY", "PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "EC PRIVATE KEY")) {
+            String pem = "-----BEGIN " + type + "-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nline2/+=\n-----END " + type + "-----";
+
+            assertThat(redactor.redact("key:\n" + pem + "\nafter")).isEqualTo("key:\n***\nafter");
+        }
+    }
+
+    @Test
+    void leavesPublicKeysAndLoosePemMarkersAlone() {
+        String text = "-----BEGIN PUBLIC KEY-----\nMFkw\n-----END PUBLIC KEY-----";
+
+        assertThat(redactor.redact(text)).isEqualTo(text);
+        assertThat(redactor.redact("-----BEGIN RSA PRIVATE KEY----- without an end")).isEqualTo("-----BEGIN RSA PRIVATE KEY----- without an end");
+    }
+
+    @Test
     void masksAuthorizationHeadersButKeepsTheHeaderName() {
         assertThat(redactor.redact("Authorization: Bearer abc.def.ghi")).isEqualTo("Authorization: ***");
         assertThat(redactor.redact("authorization=token sometoken")).isEqualTo("authorization=***");

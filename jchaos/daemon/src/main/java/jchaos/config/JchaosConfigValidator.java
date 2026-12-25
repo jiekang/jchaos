@@ -5,7 +5,9 @@ import java.net.URISyntaxException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Cross-field and range checks of {@link JchaosConfig} that the binding cannot express. A missing or unparsable value
@@ -95,12 +97,45 @@ public final class JchaosConfigValidator {
      * @return one message per warning, empty when there is none
      */
     public static List<String> warnings(JchaosConfig config) {
+        return warnings(config, Map.of());
+    }
+
+    /**
+     * {@link #warnings(JchaosConfig)} plus the credentials of the mode that is not selected: {@code GITHUB_API_KEY}
+     * with {@code jchaos.github.auth=app}, or {@code GITHUB_APP_*} with {@code pat}. They are ignored, and an operator
+     * may keep them for a rollback, so this is a warning and not an error. Names only, never values.
+     *
+     * @param environment the process environment
+     */
+    public static List<String> warnings(JchaosConfig config, Map<String, String> environment) {
+        List<String> w = new ArrayList<>();
         Confidence min = config.ci().waiver().minConfidence();
-        if (min.atLeast(Confidence.HIGH)) {
-            return List.of();
+        if (!min.atLeast(Confidence.HIGH)) {
+            w.add("jchaos.ci.waiver.min-confidence is " + min + ", below HIGH: a CI waiver can be granted on a "
+                    + min + " confidence assessment, which accepts more risk than the default");
         }
-        return List.of("jchaos.ci.waiver.min-confidence is " + min + ", below HIGH: a CI waiver can be granted on a "
-                + min + " confidence assessment, which accepts more risk than the default");
+        if (config.github().auth() == GithubAuth.APP) {
+            if (isSet(environment, EnvSecrets.GITHUB_API_KEY)) {
+                w.add(EnvSecrets.GITHUB_API_KEY + " is set but jchaos.github.auth=app; it is ignored");
+            }
+        } else {
+            List<String> ignored = Stream.of(
+                            EnvSecrets.GITHUB_APP_CLIENT_ID,
+                            EnvSecrets.GITHUB_APP_INSTALLATION_ID,
+                            EnvSecrets.GITHUB_APP_PRIVATE_KEY_FILE)
+                    .filter(name -> isSet(environment, name))
+                    .toList();
+            if (!ignored.isEmpty()) {
+                w.add(String.join(", ", ignored) + (ignored.size() == 1 ? " is" : " are")
+                        + " set but jchaos.github.auth=pat; " + (ignored.size() == 1 ? "it is" : "they are") + " ignored");
+            }
+        }
+        return List.copyOf(w);
+    }
+
+    private static boolean isSet(Map<String, String> environment, String name) {
+        String value = environment.get(name);
+        return value != null && !value.isBlank();
     }
 
     private static void scan(JchaosConfig.Scan scan, List<String> p) {

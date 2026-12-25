@@ -114,11 +114,26 @@ class ContainerSpecTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"BOB_API_KEY", "GITHUB_API_KEY", "HOME"})
+    @ValueSource(strings = {
+        "BOB_API_KEY",
+        "GITHUB_API_KEY",
+        "GITHUB_APP_CLIENT_ID",
+        "GITHUB_APP_INSTALLATION_ID",
+        "GITHUB_APP_PRIVATE_KEY_FILE",
+        "HOME"
+    })
     void credentialsAndHomeAreNeverPlainEnvironmentValues(String name) {
         assertThatThrownBy(() -> spec("jchaos-J1", "jchaos-agent:1", List.of(), Map.of(name, "x")))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageNotContaining("secret-value");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"GITHUB_APP_CLIENT_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PRIVATE_KEY_FILE"})
+    void gitHubAppVariablesAreReservedWhateverTheirValue(String name) {
+        assertThatThrownBy(() -> spec("jchaos-J1", "jchaos-agent:1", List.of(), Map.of(name, "/home/u/.config/jchaos/github-app.pem")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage(name + " is passed only as a secret");
     }
 
     @ParameterizedTest

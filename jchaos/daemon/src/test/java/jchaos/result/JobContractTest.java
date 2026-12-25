@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
+import jchaos.git.GitIdentity;
 import jchaos.model.JobKind;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -119,6 +120,52 @@ class JobContractTest {
     @MethodSource("invalidJobs")
     void rejectsAnInvalidJobInput(String name, Consumer<ObjectNode> change) {
         assertThat(JobContract.validateJob(edit(REVIEW_JOB, change))).as(name).isNotEmpty();
+    }
+
+    @Test
+    void gitIdentityIsOptionalAndValidatedWhenPresent() {
+        assertThat(JobContract.validateJob(REVIEW_JOB)).isEmpty();
+        assertThat(JobContract.validateJob(edit(REVIEW_JOB, n -> n.putObject("git_identity")
+                        .put("name", "jchaos-app[bot]")
+                        .put("email", "42+jchaos-app[bot]@users.noreply.github.com"))))
+                .isEmpty();
+        assertThat(JobContract.validateJob(edit(REVIEW_JOB, n -> n.putObject("git_identity").put("name", "x"))))
+                .as("no email")
+                .isNotEmpty();
+        assertThat(JobContract.validateJob(edit(REVIEW_JOB, n -> n.putObject("git_identity")
+                        .put("name", "a<b")
+                        .put("email", "x@y"))))
+                .as("angle bracket in the name")
+                .isNotEmpty();
+        assertThat(JobContract.validateJob(edit(REVIEW_JOB, n -> n.putObject("git_identity")
+                        .put("name", "a\nb")
+                        .put("email", "x@y"))))
+                .as("newline in the name")
+                .isNotEmpty();
+        assertThat(JobContract.validateJob(edit(REVIEW_JOB, n -> n.putObject("git_identity")
+                        .put("name", "")
+                        .put("email", "x@y"))))
+                .as("empty name")
+                .isNotEmpty();
+    }
+
+    @Test
+    void theJobInputJsonCarriesTheGitIdentityOnlyWhenItHasOne() throws IOException {
+        JobInput author = JobInput.of("01J0", JobKind.AUTHOR, "JDK-8212345", 1, 4, 30, SHA).withBranch("b", SHA2);
+        GitIdentity bot = GitIdentity.forBot("jchaos-app", 42L);
+
+        assertThat(JSON.readTree(author.toJson()).has("git_identity")).isFalse();
+        assertThat(author.effectiveGitIdentity()).isEqualTo(GitIdentity.DEFAULT);
+
+        JobInput withIdentity = author.withGitIdentity(bot);
+        var tree = JSON.readTree(withIdentity.toJson());
+        assertThat(tree.get("git_identity").get("name").asText()).isEqualTo("jchaos-app[bot]");
+        assertThat(tree.get("git_identity").get("email").asText()).isEqualTo(bot.email());
+        assertThat(withIdentity.effectiveGitIdentity()).isEqualTo(bot);
+        assertThat(JobContract.validateJob(withIdentity.toJson())).isEmpty();
+        // the other with-methods keep it
+        assertThat(withIdentity.withPr(SHA, 3).gitIdentity()).contains(bot);
+        assertThat(withIdentity.withFix(1, List.of()).gitIdentity()).contains(bot);
     }
 
     @Test

@@ -93,13 +93,26 @@ class GitCommandTest {
 
     @Test
     void daemonIdentityIsSetThroughTheEnvironment() {
-        ProcessSpec spec = GitCommand.forMirror(HOME).asDaemon().spec("commit-tree", "x");
+        ProcessSpec spec = GitCommand.forMirror(HOME).asDaemon(GitIdentity.DEFAULT).spec("commit-tree", "x");
 
         assertThat(spec.env())
                 .containsEntry("GIT_AUTHOR_NAME", "jchaos")
                 .containsEntry("GIT_AUTHOR_EMAIL", "jchaos@users.noreply.github.com")
                 .containsEntry("GIT_COMMITTER_NAME", "jchaos")
                 .containsEntry("GIT_COMMITTER_EMAIL", "jchaos@users.noreply.github.com");
+    }
+
+    @Test
+    void identityPassedToAsDaemonIsSetThroughTheEnvironment() {
+        GitIdentity bot = GitIdentity.forBot("jchaos-app", 42L);
+
+        ProcessSpec spec = GitCommand.forMirror(HOME).asDaemon(bot).spec("commit-tree", "x");
+
+        assertThat(spec.env())
+                .containsEntry("GIT_AUTHOR_NAME", "jchaos-app[bot]")
+                .containsEntry("GIT_AUTHOR_EMAIL", "42+jchaos-app[bot]@users.noreply.github.com")
+                .containsEntry("GIT_COMMITTER_NAME", "jchaos-app[bot]")
+                .containsEntry("GIT_COMMITTER_EMAIL", "42+jchaos-app[bot]@users.noreply.github.com");
     }
 
     @Test
