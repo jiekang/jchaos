@@ -85,8 +85,12 @@ public class DiskGuard {
             return;
         }
         try {
+            long freeGb = mirror.freeBytes() / BYTES_PER_GB;
             if (mirror.freeBytes() < config.limits().minFreeGb() * BYTES_PER_GB) {
+                LOG.debugf("disk guard: %d GB free is below limits.min-free-gb (%d), collecting", freeGb, config.limits().minFreeGb());
                 collect("low_space");
+            } else {
+                LOG.debugf("disk guard: %d GB free, limits.min-free-gb is %d, nothing to collect", freeGb, config.limits().minFreeGb());
             }
         } catch (RuntimeException e) {
             LOG.warnf("the disk guard failed: %s", e.getClass().getSimpleName());
@@ -100,6 +104,7 @@ public class DiskGuard {
 
     /** Runs the collection; {@code source} is recorded in the {@code disk_guard} event. */
     public synchronized Collected collect(String source) {
+        LOG.debugf("disk guard: collection started (source %s)", source);
         Collected collected = config == null ? new Collected(0, 0, 0, false) : prune();
         NewEvent event = NewEvent.of(EventTypes.DISK_GUARD)
                 .with("free_gb", mirror.freeBytes() / BYTES_PER_GB)
@@ -111,6 +116,8 @@ public class DiskGuard {
                     .with("mirror_gc", collected.mirrorGc());
         }
         store.appendEvent(event);
+        LOG.debugf("disk guard: collection finished: %d worktree(s), %d job directory(ies), %d ccache byte(s), mirror gc %s",
+                collected.worktrees(), collected.jobDirectories(), collected.ccacheBytes(), collected.mirrorGc());
         return collected;
     }
 

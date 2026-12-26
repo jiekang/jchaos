@@ -156,6 +156,7 @@ column is added.
 | `published:<bug_id>` | Digest of the candidate issue (title, body, labels, open or closed) as last published by the Publication Loop ([section 4.4.1](state-model.md#441-publication-pass)); written after the GitHub calls succeeded |
 | `summarised_scan` | Id of the last `scan_completed` event whose daily summary was posted |
 | `last_report_date` | UTC date (`YYYY-MM-DD`) of the last daily report posted |
+| `progress_cursor` | Id of the last event the progress comments on candidate issues and PRs have covered ([section 4.4.1](state-model.md#441-publication-pass)) |
 | `github_unreachable_since` | Timestamp of the first failed Publication Loop pass of the current GitHub outage; absent when GitHub is reachable (alert after 15 minutes) |
 | `dispatch_paused` | `true` after the operator command `pause` or the appearance of the `jchaos-paused` label, `false` after `resume` or the removal of the label (the `PAUSE` file is a separate kill switch, [section 3.3](daemon-design.md#33-lifecycle-and-recovery)). The watcher mirrors the value onto the control issue label |
 | `control_label_paused` | `true` while the watcher last saw the `jchaos-paused` label on the control issue. Only a change of the label against this value is a human action; otherwise the watcher sets the label to match `dispatch_paused` |

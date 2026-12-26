@@ -114,6 +114,7 @@ public class ResultProcessor {
                 CandidateStatus.REVIEWING,
                 CandidateStatus.FIXING,
                 CandidateStatus.PR_OPEN));
+        LOG.debugf("results: checking the job results of %d candidate(s)", candidates.size());
 
         for (Candidate candidate : candidates) {
             processCandidate(candidate);
@@ -126,6 +127,7 @@ public class ResultProcessor {
      * this to complete a step that a crash interrupted.
      */
     public void processCandidate(Candidate candidate) {
+        LOG.debugf("results: checking the finished jobs of %s (%s)", candidate.bugId(), candidate.status().wire());
         if (candidate.status() == CandidateStatus.AUTHORING) {
             store.latestJob(candidate.bugId(), JobKind.AUTHOR)
                     .filter(j -> j.state() == JobState.SUCCEEDED)

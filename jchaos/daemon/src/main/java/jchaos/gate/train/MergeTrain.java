@@ -95,15 +95,20 @@ public class MergeTrain {
     public boolean advanceTrain() {
         BumpStep bumpStep = processVersionBumpTrain();
         if (bumpStep != BumpStep.NONE) {
+            LOG.debugf("merge train: version-bump step %s, backport PRs wait", bumpStep);
             return bumpStep == BumpStep.ADVANCED;
         }
 
         // Only G1-approved PRs enter the train: an unapproved PR must neither block the head of the queue
         // nor be update-branch'ed before it has been approved.
-        for (Candidate candidate : getOrderedTrainCandidates()) {
+        List<Candidate> ordered = getOrderedTrainCandidates();
+        LOG.debugf("merge train: %d PR(s) on the train", ordered.size());
+        for (Candidate candidate : ordered) {
             if (isG1Approved(candidate)) {
+                LOG.debugf("merge train: PR #%d of %s is approved and at the head of the train", candidate.prNumber().orElse(0), candidate.bugId());
                 return processTrainCandidate(candidate);
             }
+            LOG.debugf("merge train: PR #%d of %s is not approved yet (G1), skipped", candidate.prNumber().orElse(0), candidate.bugId());
         }
         return false;
     }
@@ -261,6 +266,7 @@ public class MergeTrain {
         boolean containsBase = !originBaseSha.isBlank() && mirror.exists(originBaseSha) && mirror.exists(headSha) && mirror.isAncestor(originBaseSha, headSha);
 
         if (!containsBase) {
+            LOG.debugf("merge train: PR #%d of %s does not contain the master tip, evaluating the merge drift", prNumber, candidate.bugId());
             // T7: Merge drift - branch needs sync with master tip
             boolean cleanMerge = mirror.exists(originBaseSha) && mirror.exists(headSha) && mirror.checkCleanMerge(headSha, originBaseSha);
             int fixCount = store.countJobs(candidate.bugId(), JobKind.FIX);
@@ -330,6 +336,7 @@ public class MergeTrain {
         // Branch already contains master tip: evaluate MergeGate G1-G5
         MergeGate.Evaluation eval = mergeGate.evaluate(candidate, prNumber, headSha);
         mergeGate.recordEvaluation(candidate.bugId(), headSha, eval);
+        LOG.debugf("merge train: PR #%d of %s at %s: gates %s", prNumber, candidate.bugId(), headSha, eval);
         if (eval.allPassed()) {
             return performMerge(candidate, prNumber, branch, headSha, ctx);
         }

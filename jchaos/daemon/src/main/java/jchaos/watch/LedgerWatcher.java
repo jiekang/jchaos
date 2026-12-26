@@ -193,26 +193,32 @@ public class LedgerWatcher {
         try {
             Instant now = clock.instant();
             String nowStr = now.toString();
+            LOG.debugf("watcher: cycle started (%s mode)", config.mode().wire());
 
             // Liveness: last_heartbeat_at is written on every cycle. last_watch_ok is written only at the end of a
             // cycle that completed, so a failing cycle (a bad token, GitHub down) leaves it stale for doctor and alerts.
             store.run(Durability.NORMAL, writer -> writer.putSyncState("last_heartbeat_at", nowStr));
 
             // 1. Check control issue pause/resume via jchaos-paused label
+            LOG.debugf("watcher: checking the control issue");
             checkControlIssue();
 
             // 2. Process conditional issues & system label protection. The issue cursor (ETag and watermark) is only
             // held here and committed with last_watch_ok at the end: a cycle that fails partway re-reads the issues.
+            LOG.debugf("watcher: polling the backport issues");
             IssueCursor issueCursor = processIssues(now);
 
             // 3. Process conditional pulls
+            LOG.debugf("watcher: polling the open backport pull requests");
             processPulls();
 
             // 4. Process candidate triage jobs & triage completed results
+            LOG.debugf("watcher: processing the triage of discovered candidates");
             processTriageResults();
 
             // 5. In production mode, promote staged candidates and run production pipeline
             if (config.mode() == Mode.PRODUCTION) {
+                LOG.debugf("watcher: running the production pipeline");
                 promoteStagedCandidates();
                 processQueuedCandidates();
                 if (resultProcessor != null) {
@@ -242,6 +248,7 @@ public class LedgerWatcher {
                 writer.putSyncState(SyncKeys.ISSUES_WATERMARK, issueCursor.watermark().toString());
                 writer.putSyncState(SyncKeys.LAST_WATCH_OK, nowStr);
             });
+            LOG.debugf("watcher: cycle completed");
 
         } catch (GitHubAuthException e) {
             // A credential problem repeats every cycle until the token is fixed: one line, no stack trace.
@@ -280,6 +287,8 @@ public class LedgerWatcher {
             boolean labelSeen = store.syncState(SyncKeys.CONTROL_LABEL_PAUSED).filter("true"::equals).isPresent();
             boolean currentlyPaused = store.syncState(SyncKeys.DISPATCH_PAUSED).filter("true"::equals).isPresent();
 
+            LOG.debugf("watcher: control issue #%d, pause label %s (seen %s), dispatch paused %s",
+                    controlIssue.number(), hasPauseLabel, labelSeen, currentlyPaused);
             if (hasPauseLabel != labelSeen) {
                 // The label changed since the last cycle: a human did it, and the label is authoritative.
                 store.run(Durability.NORMAL, writer -> {
@@ -316,9 +325,12 @@ public class LedgerWatcher {
 
         if (issuesConditional.modified()) {
             List<IssueSnapshot> issues = issuesConditional.value().get();
+            LOG.debugf("watcher: %d backport issue(s) changed since %s", issues.size(), since.map(Instant::toString).orElse("the beginning"));
             for (IssueSnapshot issue : issues) {
                 processSingleIssue(issue);
             }
+        } else {
+            LOG.debugf("watcher: the backport issues are unchanged (not modified)");
         }
 
         // The new watermark has a 2-minute safety overlap.
@@ -365,6 +377,8 @@ public class LedgerWatcher {
         }
 
         if (!actualSystemLabels.equals(expectedSystemLabels)) {
+            LOG.debugf("watcher: issue #%d of %s has system labels %s, expected %s: reverting",
+                    issue.number(), candidate.bugId(), actualSystemLabels, expectedSystemLabels);
             OpContext opContext = OpContext.bug(candidate.bugId());
             gateway.setIssueLabels(opContext, issue.number(), expectedSystemLabels);
 
@@ -399,9 +413,12 @@ public class LedgerWatcher {
 
         if (prsConditional.modified()) {
             List<PullSnapshot> pulls = prsConditional.value().orElse(List.of());
+            LOG.debugf("watcher: %d open backport pull request(s)", pulls.size());
             for (PullSnapshot pull : pulls) {
                 reconcileReviewsForPull(pull);
             }
+        } else {
+            LOG.debugf("watcher: the open backport pull requests are unchanged (not modified)");
         }
 
         if (config.mode() == Mode.STAGE) {
@@ -478,6 +495,7 @@ public class LedgerWatcher {
 
     private void processTriageResults() {
         List<Candidate> discovered = store.candidatesByStatus(Set.of(CandidateStatus.DISCOVERED));
+        LOG.debugf("watcher: %d discovered candidate(s) awaiting triage", discovered.size());
 
         for (Candidate candidate : discovered) {
             ensureTriageJob(candidate);
@@ -513,6 +531,8 @@ public class LedgerWatcher {
                 JobResult result = JobContract.parseResult(resultJson);
 
                 boolean isSecurity = result.security().orElse(false);
+                LOG.debugf("watcher: triage of %s finished with outcome %s (security %s)",
+                        candidate.bugId(), result.outcome(), isSecurity);
 
                 if (result.outcome() == Outcome.ACCEPT) {
                     store.run(Durability.NORMAL, writer -> {
@@ -613,6 +633,8 @@ public class LedgerWatcher {
             }
 
             CandidateStatus target = StateMachine.onPromotionFromStaged(hasUnmerged);
+            LOG.debugf("watcher: promoting staged candidate %s to %s (unmerged prerequisites: %s)",
+                    candidate.bugId(), target.wire(), hasUnmerged);
             store.run(Durability.NORMAL, writer -> {
                 boolean updated = writer.updateCandidate(
                         candidate.bugId(),
@@ -634,6 +656,7 @@ public class LedgerWatcher {
 
     private void processQueuedCandidates() {
         List<Candidate> queued = store.candidatesByStatus(Set.of(CandidateStatus.QUEUED));
+        LOG.debugf("watcher: %d queued candidate(s) to evaluate for an author job", queued.size());
         for (Candidate candidate : queued) {
             List<CandidatePrerequisite> prereqs = store.prerequisitesOf(candidate.bugId());
             Optional<Job> latestAuthor = store.latestJob(candidate.bugId(), JobKind.AUTHOR);
@@ -647,8 +670,12 @@ public class LedgerWatcher {
                     store::candidate,
                     attempt);
 
+            if (authorJobOpt.isEmpty()) {
+                LOG.debugf("watcher: no author job for %s yet", candidate.bugId());
+            }
             if (authorJobOpt.isPresent()) {
                 NewJob authorJob = authorJobOpt.get();
+                LOG.debugf("watcher: queueing author job %s for %s, attempt %d", jobId, candidate.bugId(), attempt);
                 store.run(Durability.NORMAL, writer -> {
                     InsertJobResult result = writer.insertJob(authorJob);
                     if (result == InsertJobResult.INSERTED) {
@@ -698,6 +725,7 @@ public class LedgerWatcher {
                 CandidateStatus.PR_OPEN,
                 CandidateStatus.REVIEWING,
                 CandidateStatus.FIXING));
+        LOG.debugf("watcher: polling CI for %d open candidate PR(s)", open.size());
 
         for (Candidate candidate : open) {
             if (candidate.prNumber().isPresent() && candidate.branch().isPresent()) {
@@ -777,6 +805,8 @@ public class LedgerWatcher {
                                     assessCount,
                                     maxAssessments);
 
+                    LOG.debugf("watcher: PR #%d of %s at %s: CI assessment decision %s (%d of %d assessments)",
+                            prNumber, candidate.bugId(), headSha, t15Decision.action(), assessCount, maxAssessments);
                     if (t15Decision.action() == jchaos.watch.triggers.T15CiAssessTrigger.Action.QUEUE_ASSESS
                             && t15Decision.target().isPresent()) {
                         if (ciEvidence != null && ciRunOpt.isPresent()) {
@@ -810,6 +840,7 @@ public class LedgerWatcher {
                             fixCount,
                             maxFixAttempts,
                             assessActive);
+                    LOG.debugf("watcher: PR #%d of %s at %s: CI failure decision %s", prNumber, candidate.bugId(), headSha, decision.action());
                     if (decision.action() == jchaos.watch.triggers.T8CiFailureTrigger.Action.QUEUE_FIX && decision.job().isPresent()) {
                         store.run(Durability.NORMAL, writer -> {
                             InsertJobResult res = writer.insertJob(decision.job().get());
@@ -888,6 +919,7 @@ public class LedgerWatcher {
 
     private void evaluateCiTimeouts(Instant now) {
         if (store.syncState(SyncKeys.DISPATCH_PAUSED).filter("true"::equals).isPresent()) {
+            LOG.debugf("watcher: dispatching is paused, CI timeouts are not evaluated");
             return;
         }
 
@@ -938,6 +970,7 @@ public class LedgerWatcher {
                                 candidate.ciRetriggers(),
                                 config.limits().maxCiRetriggers());
 
+                LOG.debugf("watcher: PR #%d of %s at %s: CI timeout decision %s", prNumber, candidate.bugId(), headSha, action);
                 if (action == jchaos.watch.triggers.T14CiUnavailableTrigger.Action.RETRIGGER_CI) {
                     // Run the failed jobs of the head's completed CI run again: the head does not change
                     boolean rerun;

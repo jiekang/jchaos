@@ -392,6 +392,145 @@ class PublicationLoopTest {
                 .contains("* **Date:** 2027-04-20");
     }
 
+    // ---- progress comments
+
+    private void event(NewEvent event) {
+        store.appendEvent(event);
+    }
+
+    private List<String> bodies(int number) {
+        return github.comments().getOrDefault(number, List.of()).stream()
+                .filter(c -> c.dedupeKey().startsWith("progress:"))
+                .map(c -> c.body())
+                .toList();
+    }
+
+    @Test
+    void theEventsOfACandidateAreOneTimelineCommentOnItsIssue() {
+        insert(BUG);
+        loop.tick();
+        int issue = store.candidate(BUG).orElseThrow().issueNumber().orElseThrow();
+        event(NewEvent.of(EventTypes.JOB_STARTED).bug(BUG).with("kind", "triage").with("attempt", 1));
+        event(NewEvent.of(EventTypes.TRIAGE_VERDICT).bug(BUG).with("outcome", "ACCEPT").with("security", true));
+        event(NewEvent.of(EventTypes.STATUS_CHANGED).bug(BUG).with("from", "new").with("to", "staged").with("reason", "triage_accept"));
+        event(NewEvent.of(EventTypes.INTENT).bug(BUG).with("action", "ensure_issue"));
+
+        loop.tick();
+
+        assertThat(bodies(issue)).singleElement().satisfies(body -> {
+            assertThat(body).startsWith("### jchaos progress");
+            assertThat(body).contains("`triage` job started (attempt 1)");
+            assertThat(body).contains("Triage verdict: **ACCEPT** (security)");
+            assertThat(body).contains("Status: `new` → `staged` (triage_accept)");
+            assertThat(body).doesNotContain("ensure_issue");
+        });
+        assertThat(store.syncState(SyncKeys.PROGRESS_CURSOR)).isPresent();
+
+        int calls = github.calls;
+        loop.tick();
+
+        assertThat(github.calls).as("nothing new, so nothing is posted").isEqualTo(calls);
+        assertThat(bodies(issue)).hasSize(1);
+    }
+
+    @Test
+    void theEventsOfThePrPhaseAreAlsoPostedOnThePr() {
+        insert(BUG);
+        loop.tick();
+        int issue = store.candidate(BUG).orElseThrow().issueNumber().orElseThrow();
+        patch(BUG, CandidatePatch.create().setPrNumber(77));
+        event(NewEvent.of(EventTypes.PR_OPENED).bug(BUG).with("branch", "backport/JDK-8212345-x").with("pr", 77).with("head_sha", SHA));
+        event(NewEvent.of(EventTypes.JOB_STARTED).bug(BUG).with("kind", "review").with("attempt", 1));
+        event(NewEvent.of(EventTypes.GATE_EVALUATED).bug(BUG).with("head_sha", SHA)
+                .with("G1", "pass").with("G2", "pass").with("G3", "fail").with("G4", "fail").with("G5", "pass"));
+        event(NewEvent.of(EventTypes.PR_MERGED).bug(BUG).with("merge_commit", SHA).with("pr_number", 77));
+
+        loop.tick();
+
+        assertThat(bodies(issue)).singleElement().satisfies(body -> {
+            assertThat(body).contains("Opened PR #77").contains("`review` job started").contains("Merged as `0123456`");
+            assertThat(body).doesNotContain("Merge gates");
+        });
+        assertThat(bodies(77)).singleElement().satisfies(body -> {
+            assertThat(body).contains("`review` job started").contains("Merge gates for `0123456`: G1 pass, G2 pass, G3 fail")
+                    .contains("Merged as `0123456`");
+            assertThat(body).doesNotContain("Opened PR");
+        });
+    }
+
+    @Test
+    void textFromAnAgentIsSanitizedAndKeptOnOneLine() {
+        insert(BUG);
+        loop.tick();
+        int issue = store.candidate(BUG).orElseThrow().issueNumber().orElseThrow();
+        event(NewEvent.of(EventTypes.JOB_FAILED).bug(BUG).with("kind", "author").with("failure_reason", "ping @someone\nsee #12 " + "x".repeat(400)));
+
+        loop.tick();
+
+        assertThat(bodies(issue)).singleElement().satisfies(body -> {
+            assertThat(body).doesNotContain("@someone").doesNotContain("#12").contains("…");
+            assertThat(body.lines().filter(l -> l.startsWith("* ")).count()).isEqualTo(1);
+        });
+    }
+
+    @Test
+    void aFailedPostIsRepeatedWithoutADuplicate() {
+        insert(BUG);
+        insert(OTHER);
+        loop.tick();
+        int issue = store.candidate(BUG).orElseThrow().issueNumber().orElseThrow();
+        int other = store.candidate(OTHER).orElseThrow().issueNumber().orElseThrow();
+        long cursor = store.syncState(SyncKeys.PROGRESS_CURSOR).map(Long::parseLong).orElse(0L);
+        event(NewEvent.of(EventTypes.JOB_STARTED).bug(BUG).with("kind", "triage").with("attempt", 1));
+        event(NewEvent.of(EventTypes.JOB_STARTED).bug(OTHER).with("kind", "triage").with("attempt", 1));
+        github.failing = true;
+
+        loop.tick();
+
+        assertThat(store.syncState(SyncKeys.PROGRESS_CURSOR).map(Long::parseLong).orElse(0L)).isEqualTo(cursor);
+
+        github.failing = false;
+        loop.tick();
+        loop.tick();
+
+        assertThat(bodies(issue)).hasSize(1);
+        assertThat(bodies(other)).hasSize(1);
+    }
+
+    @Test
+    void theHistoryBeforeTheFirstPassIsNotPosted() {
+        insert(BUG);
+        event(NewEvent.of(EventTypes.JOB_STARTED).bug(BUG).with("kind", "triage").with("attempt", 1));
+
+        loop.tick();
+        loop.tick();
+
+        int issue = store.candidate(BUG).orElseThrow().issueNumber().orElseThrow();
+        assertThat(bodies(issue)).isEmpty();
+        assertThat(store.syncState(SyncKeys.PROGRESS_CURSOR)).contains(String.valueOf(store.lastEventId()));
+    }
+
+    @Test
+    void anEventOfACandidateWithoutAnIssueWaitsForTheIssue() {
+        insert(BUG);
+        github.failOnTitle = title -> title.contains(BUG);
+        loop.tick();
+        event(NewEvent.of(EventTypes.JOB_STARTED).bug(BUG).with("kind", "triage").with("attempt", 1));
+
+        loop.tick();
+
+        assertThat(github.comments()).isEmpty();
+        assertThat(store.syncState(SyncKeys.PROGRESS_CURSOR).map(Long::parseLong).orElse(0L))
+                .as("the event is not consumed")
+                .isLessThan(store.eventsByType(EventTypes.JOB_STARTED, 0, 10).get(0).id());
+
+        github.failOnTitle = title -> false;
+        loop.tick();
+
+        int issue = store.candidate(BUG).orElseThrow().issueNumber().orElseThrow();
+        assertThat(bodies(issue)).singleElement().satisfies(body -> assertThat(body).contains("`triage` job started"));
+    }
+
     // ---- daily report
 
     @Test

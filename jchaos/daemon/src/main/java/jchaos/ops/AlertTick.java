@@ -33,7 +33,9 @@ public class AlertTick {
     /** One evaluation of every rule. A failure (for example an unreachable GitHub) is logged, and the next tick retries. */
     public void tick() {
         try {
+            LOG.debugf("alerts: evaluating the alert rules");
             engine.evaluateAll(OpContext.none());
+            LOG.debugf("alerts: evaluation finished");
         } catch (RuntimeException e) {
             LOG.warnf(e, "alert evaluation failed (%s), the next tick retries", e.getClass().getSimpleName());
         }

@@ -40,7 +40,10 @@ public class ScanRetryScheduler {
             LOG.info("Retrying failed daily scan...");
             scheduler.scanNow();
         } else if (scheduler.catchUpDue()) {
+            LOG.debugf("scan retry: the last scan is overdue, running a catch-up scan");
             scheduler.scanNow();
+        } else {
+            LOG.debugf("scan retry: no failed scan and no scan overdue");
         }
     }
 }

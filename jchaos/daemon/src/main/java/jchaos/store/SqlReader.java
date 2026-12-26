@@ -171,6 +171,16 @@ abstract class SqlReader implements StateReader {
     }
 
     @Override
+    public List<Event> eventsAfter(long afterId, int limit) {
+        return list("SELECT * FROM events WHERE id > ? ORDER BY id LIMIT ?", SqlReader::eventRow, afterId, limit);
+    }
+
+    @Override
+    public long lastEventId() {
+        return first("SELECT coalesce(max(id), 0) FROM events", rs -> rs.getLong(1)).orElse(0L);
+    }
+
+    @Override
     public long countEvents(String type, Instant since) {
         return first("SELECT count(*) FROM events WHERE type = ? AND ts >= ?", rs -> rs.getLong(1), type, since)
                 .orElse(0L);

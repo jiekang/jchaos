@@ -131,11 +131,13 @@ public class DaemonLifecycle {
         } catch (EnvSecrets.InvalidSecretsException e) {
             throw new StartupException("invalid credentials: " + e.getMessage(), e);
         }
+        LOG.debugf("startup: credentials are valid, running %d startup check(s)", startupChecks.size());
         jchaos.config.JchaosConfigValidator.warnings(config, System.getenv()).forEach(LOG::warn);
         for (DoctorCheck check : startupChecks) {
             runStartupCheck(check);
         }
         try {
+            LOG.debugf("startup: taking the instance lock under %s", config.home());
             lock = InstanceLock.acquire(config.home().resolve(InstanceLock.FILE_NAME), lockWait);
         } catch (InstanceLock.AlreadyRunningException e) {
             throw new StartupException(e.getMessage(), e);
@@ -146,6 +148,7 @@ public class DaemonLifecycle {
             // before the first use of the store, which would create a new database over the unusable one
             jchaos.recovery.DatabaseRecovery.moveAsideIfUnusable(config.home(), clock);
             boolean rebooted = recordStart();
+            LOG.debugf("startup: state opened (machine rebooted: %s), running the recovery pass", rebooted);
             // labels and the control issue; an unreachable GitHub does not refuse the start (architecture 4.3)
             Runnable bootstrap = publicationLoop == null ? () -> {} : publicationLoop::bootstrap;
             if (recoveryPass != null) {
@@ -154,6 +157,7 @@ public class DaemonLifecycle {
                 bootstrap.run();
             }
             if (scheduler != null) {
+                LOG.debugf("startup: recovery done, resuming the scheduler");
                 scheduler.resume();
             }
             if (dailyScheduler != null) {
@@ -223,6 +227,7 @@ public class DaemonLifecycle {
             return;
         }
         started = false;
+        LOG.debugf("shutdown: pausing the scheduler and draining the running jobs");
         try {
             try {
                 if (scheduler != null) {

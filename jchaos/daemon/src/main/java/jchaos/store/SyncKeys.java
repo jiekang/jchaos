@@ -61,6 +61,9 @@ public final class SyncKeys {
     /** UTC date of the last daily report posted. */
     public static final String LAST_REPORT_DATE = "last_report_date";
 
+    /** Id of the last event the progress comments on issues and PRs have covered. */
+    public static final String PROGRESS_CURSOR = "progress_cursor";
+
     /** Start of the current GitHub outage; absent when GitHub is reachable. */
     public static final String GITHUB_UNREACHABLE_SINCE = "github_unreachable_since";
 

@@ -70,6 +70,12 @@ public interface StateReader {
     /** Events of {@code type} with {@code id > afterId}, oldest first, at most {@code limit}. */
     List<Event> eventsByType(String type, long afterId, int limit);
 
+    /** Events of any type with {@code id > afterId}, oldest first, at most {@code limit}. */
+    List<Event> eventsAfter(long afterId, int limit);
+
+    /** The id of the newest event, or 0 when there is none. */
+    long lastEventId();
+
     /** The number of events of {@code type} written at or after {@code since}. */
     long countEvents(String type, Instant since);
 

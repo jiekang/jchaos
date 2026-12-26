@@ -111,7 +111,8 @@ class ResultProcessorTest {
                 T0,
                 T0);
         store.run(Durability.NORMAL, w -> w.insertCandidate(new NewCandidate(bugId, cand.title(), SHA_BASE)));
-        store.run(Durability.NORMAL, w -> w.updateCandidate(bugId, Optional.empty(), jchaos.store.CandidatePatch.status(CandidateStatus.AUTHORING)));
+        store.run(Durability.NORMAL, w -> w.updateCandidate(bugId, Optional.empty(),
+                jchaos.store.CandidatePatch.status(CandidateStatus.AUTHORING).setIssueNumber(10)));
 
         String jobId = "job-author-1";
         String json = """
@@ -148,6 +149,8 @@ class ResultProcessorTest {
         // the PR title is built by Templates.backportPrTitle: mentions and issue references are neutralised (P4-11)
         assertThat(gateway.pulls().get(updated.prNumber().getAsInt()).title())
                 .isEqualTo("Backport JDK-8000001: Fix foo issue @\u200Balice #\u200B12");
+        // the PR body links the candidate issue with the standard GitHub closing keyword
+        assertThat(gateway.pulls().get(updated.prNumber().getAsInt()).body()).startsWith("Closes #10\n\n");
 
         java.util.List<jchaos.store.Event> opened = store.eventsByType(jchaos.store.EventTypes.PR_OPENED, 0, 10);
         assertThat(opened).hasSize(1);

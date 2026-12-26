@@ -129,6 +129,18 @@ by the next pass. Each pass:
 4. **Daily report**: for the previous UTC day, the first pass after 00:00 UTC posts the report
    ([section 12](observability.md#12-observability)) as a comment on that day's summary issue (or as a separate `[jchaos] Daily report YYYY-MM-DD` issue, prefixed `[stage]` in stage mode, if no scan summary issue exists for that date) and records the date in
    `sync_state.last_report_date`. On the very first start of the daemon, `last_report_date` is initialized to yesterday without posting a report. After downtime that spans several midnights only the latest missed day is reported.
+5. **Progress comments**: so that a person can follow a candidate by reading GitHub, the events after
+   `sync_state.progress_cursor` that concern a candidate are posted as a timeline comment (a bullet per event, with its
+   UTC time) on the candidate issue and, for events of the PR phase (review, fix and CI assessment jobs, CI runs and
+   retriggers, the merge gates, branch updates), on the PR too. The events of one target in one pass are one comment, so
+   the pass makes one call per issue or PR, not per event. Only events that tell a person something are posted: triage
+   verdict, status changes, prerequisites, job start, end and failure, accepted results with the agent's summary,
+   rejected results, PR opened, merged and closed, CI and merge gate events. A comment carries the dedupe key
+   `progress:<last event id>`, and the cursor moves only after every comment of the pass has been posted, so a crash or a
+   failed call repeats the same comments and never duplicates one. An event of a candidate whose issue does not exist yet
+   holds the cursor until step 2 has created the issue. Text that comes from agents or upstream commits is sanitized,
+   flattened to one line, and cut short. A pass covers at most 50 posted events, the next pass continues. The first
+   pass that finds no `progress_cursor` only sets it to the newest event, so the history before it is not posted.
 
 Failure handling: a failed call is logged (without secrets) and retried by the next pass. One failing candidate does not
 block the others, and a pass stops after three consecutive failed calls. A pass in which every GitHub call failed and at

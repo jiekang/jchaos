@@ -83,6 +83,7 @@ public class RecoveryPass {
     public synchronized RecoveryReport run(boolean rebooted, Runnable bootstrap) {
         Map<String, String> steps = new LinkedHashMap<>();
         Map<String, Integer> counts = new LinkedHashMap<>();
+        LOG.debugf("recovery: pass started (machine rebooted: %s, %s mode)", rebooted, config.mode().wire());
 
         step(steps, RecoveryReport.REPAIR_GIT, () -> {
             RepairReport repaired = mirror.repair();
@@ -155,8 +156,10 @@ public class RecoveryPass {
     }
 
     private static void step(Map<String, String> steps, String name, BooleanSupplier work) {
+        LOG.debugf("recovery: step %s started", name);
         try {
             steps.put(name, work.getAsBoolean() ? RecoveryReport.REPAIRED : RecoveryReport.OK);
+            LOG.debugf("recovery: step %s finished: %s", name, steps.get(name));
         } catch (RuntimeException e) {
             LOG.warnf("recovery step %s failed: %s", name, e.getClass().getSimpleName());
             steps.put(name, RecoveryReport.FAILED);

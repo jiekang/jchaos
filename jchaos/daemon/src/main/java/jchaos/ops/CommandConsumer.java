@@ -108,6 +108,7 @@ public class CommandConsumer {
             LOG.warnf("commands: cannot list the command directory: %s", e.getClass().getSimpleName());
             return 0;
         }
+        LOG.debugf("commands: %d pending command file(s)", files.size());
         int handled = 0;
         for (Path file : files) {
             try {
@@ -229,6 +230,7 @@ public class CommandConsumer {
         if (store.candidate(bugId).isEmpty()) {
             return Optional.of("unknown candidate " + bugId);
         }
+        LOG.debugf("commands: cancelling candidate %s", bugId);
         Instant now = clock.instant();
         List<String> containers = store.write(Durability.NORMAL, writer -> {
             List<String> running = new ArrayList<>();
@@ -271,6 +273,7 @@ public class CommandConsumer {
             writer.appendEvent(applied(command).bug(bugId));
             return running;
         });
+        LOG.debugf("commands: candidate %s cancelled, stopping %d container(s)", bugId, containers.size());
         for (String name : containers) {
             try {
                 podman.kill(name);

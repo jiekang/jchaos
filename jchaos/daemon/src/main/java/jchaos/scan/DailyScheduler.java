@@ -121,6 +121,7 @@ public class DailyScheduler {
 
         // 1. Fetch upstream-jdk (outside write transaction to hold mirror lock only, not state database writer)
         try {
+            LOG.debugf("scan: fetching the upstream JDK mirror");
             mirrorManager.fetchUpstream();
         } catch (Exception e) {
             LOG.error("Failed to fetch upstream JDK mirror", e);
@@ -179,6 +180,8 @@ public class DailyScheduler {
                 commits = mirrorManager.commitsSince(sinceInstant, newTip);
             }
         }
+        LOG.debugf("scan: %d commit(s) to examine up to %s (first scan: %s, force-push fallback: %s)",
+                commits.size(), newTip, isFirstScan, isFallback);
 
         // 4. Run write transaction to commit all discoveries atomically
         final boolean fallbackMode = isFallback;

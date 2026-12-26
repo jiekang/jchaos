@@ -98,12 +98,15 @@ public class Dispatcher {
 
     /** One pass of the loop. */
     public synchronized void tick() {
+        LOG.debugf("dispatcher: tick started (commands, supervisor, dispatch)");
         guarded("commands", commands::processPending);
         guarded("supervisor", supervisor::tick);
         guarded("dispatch", this::dispatch);
+        LOG.debugf("dispatcher: tick finished");
     }
 
     private static void guarded(String step, Runnable work) {
+        LOG.debugf("dispatcher: step %s started", step);
         try {
             work.run();
         } catch (RuntimeException e) {
@@ -126,12 +129,15 @@ public class Dispatcher {
                 store.syncState(SyncKeys.DISPATCH_PAUSED_UNTIL),
                 now);
         if (paused) {
+            LOG.debugf("dispatcher: dispatching is paused (PAUSE file present: %s), no job is started", pauseFile);
             return List.of();
         }
         List<Job> queuedJobs = store.jobsByState(Set.of(JobState.QUEUED));
         if (queuedJobs.isEmpty()) {
+            LOG.debugf("dispatcher: no queued job");
             return List.of();
         }
+        LOG.debugf("dispatcher: %d queued job(s)", queuedJobs.size());
         if (freeBytes() < (long) config.limits().minFreeGb() * BYTES_PER_GB) {
             LOG.debugf("dispatcher: free space is below limits.min-free-gb, no job is started");
             return List.of();
@@ -155,7 +161,10 @@ public class Dispatcher {
                 queued);
 
         List<String> started = new ArrayList<>();
-        for (DispatchRules.Queued selected : DispatchRules.select(snapshot)) {
+        List<DispatchRules.Queued> selection = DispatchRules.select(snapshot);
+        LOG.debugf("dispatcher: %d of %d queued job(s) selected to start (in flight %d, open PRs %d)",
+                selection.size(), queued.size(), snapshot.inFlight().size(), snapshot.openPrs());
+        for (DispatchRules.Queued selected : selection) {
             Job job = selected.job();
             try {
                 Optional<LaunchRequest> request = planner.plan(job, candidates.get(job.bugId()));
@@ -165,6 +174,7 @@ public class Dispatcher {
                 }
                 LaunchResult result = supervisor.launch(request.get());
                 if (result == LaunchResult.STARTED) {
+                    LOG.debugf("dispatcher: job %s (%s) of %s started", job.jobId(), job.kind().wire(), job.bugId());
                     started.add(job.jobId());
                 } else {
                     LOG.infof("dispatcher: job %s was not started: %s", job.jobId(), result);

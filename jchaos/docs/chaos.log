@@ -292,14 +292,14 @@ Create an end-to-end implementation plan to allow jchaos to also support a GitHu
 
 Orchestrate the implementation of GitHub App support via @jchaos/docs/github-app-plan.md . Break work into smaller sequences and use subtasks for them.
 
+Update the jchaos daemon to open PRs with a link to the issue in the initial comment with standard GH notation.
+
+Update jchaos daemon to add logs/summaries to GitHub issues and PRs as jobs proceed, so that a human can follow the state by reading GitHub issues and PRs
+
+Create two helper scripts to run on jchaos repo host, and the machinectl host that runs the daemon service to install/reinstall jchaos daemon and agents.
+
+Add debug messages to jchaos daemon so an operator can understand what the daemon is doing at any given point in time.
+
 TODO
 
-Feed ci failure into the review/fix loop
-
-Update GH user for commits
-
-Improve logging in GH PR/Issue
-
 Improve logging via jchaosctl
-
-Update jchaos to link PRs to issues

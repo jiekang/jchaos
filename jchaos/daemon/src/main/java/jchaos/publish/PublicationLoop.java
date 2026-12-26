@@ -63,6 +63,9 @@ public class PublicationLoop {
     /** A pass stops after this many consecutive failed calls, so a dead GitHub costs a few timeouts, not hundreds. */
     static final int MAX_CONSECUTIVE_FAILURES = 3;
 
+    /** The most event lines one pass posts as progress comments, so a long backlog is spread over several passes. */
+    static final int MAX_PROGRESS_NOTES = 50;
+
     /** The scheduler identity of {@link #scheduledTick()}, to tell its skipped executions from those of other jobs. */
     static final String TICK_IDENTITY = "publication-loop";
 
@@ -143,6 +146,7 @@ public class PublicationLoop {
     public synchronized void tick() {
         Pass pass = new Pass();
         passStartedAt = clock.instant();
+        LOG.debugf("publication: pass started (bootstrapped: %s)", bootstrapped);
         try {
             if (!bootstrapped) {
                 pass.call("bootstrap", this::bootstrapOrThrow);
@@ -151,16 +155,21 @@ public class PublicationLoop {
                 publishCandidates(pass);
                 publishDailySummary(pass);
                 publishDailyReport(pass);
+                publishProgress(pass);
             }
         } catch (RuntimeException e) {
             LOG.errorf(e, "publication pass failed (%s)", e.getClass().getSimpleName());
         } finally {
             passStartedAt = null;
         }
+        LOG.debugf("publication: pass finished, %d GitHub step(s) attempted, %d succeeded, %d consecutive failure(s)%s",
+                pass.attempts, pass.successes, pass.consecutiveFailures,
+                pass.rateLimitedUntil == null ? "" : ", rate limited until " + pass.rateLimitedUntil);
         recordOutcome(pass);
     }
 
     private void bootstrapOrThrow() {
+        LOG.debugf("publication: bootstrapping the labels and the control issue");
         Set<String> existing = gateway.labels();
         for (String label : Labels.ALL) {
             if (!existing.contains(label)) {
@@ -240,6 +249,7 @@ public class PublicationLoop {
         if (latest == null || pass.stopped()) {
             return;
         }
+        LOG.debugf("publication: summarising the scan of event %d", latest.id());
         Event scan = latest;
         LocalDate date = scan.ts().atZone(ZoneOffset.UTC).toLocalDate();
         Templates.DailyScanData data = dailyScanData(scan, date);
@@ -311,9 +321,46 @@ public class PublicationLoop {
         if (pass.stopped() || !LocalDate.parse(last.get()).isBefore(yesterday)) {
             return;
         }
+        LOG.debugf("publication: the daily report of %s is due (last published %s)", yesterday, last.get());
         boolean done = pass.call("daily report " + yesterday, () -> reports.generateAndPublish(OpContext.none(), yesterday));
         if (done) {
             store.run(Durability.NORMAL, writer -> writer.putSyncState(SyncKeys.LAST_REPORT_DATE, yesterday.toString()));
+        }
+    }
+
+    // ---- progress comments
+
+    /**
+     * Posts the events since the cursor as timeline comments on the candidate issues and PRs. The cursor moves only
+     * after every comment of the batch is posted, and a comment's dedupe key is the id of its last event, so a retry
+     * of the same batch never duplicates a comment.
+     */
+    private void publishProgress(Pass pass) {
+        Optional<String> recorded = store.syncState(SyncKeys.PROGRESS_CURSOR);
+        if (recorded.isEmpty()) {
+            // first pass with progress comments: the history before it is not posted, only what happens from now on
+            store.run(Durability.NORMAL, writer -> writer.putSyncState(SyncKeys.PROGRESS_CURSOR, String.valueOf(store.lastEventId())));
+            return;
+        }
+        long cursor = Long.parseLong(recorded.get());
+        ProgressNotes.Batch batch = new ProgressNotes(store).collect(cursor, MAX_PROGRESS_NOTES);
+        LOG.debugf("publication: %d progress comment(s) to post after event %d", batch.postings().size(), cursor);
+        for (var target : batch.postings().entrySet()) {
+            int number = target.getKey();
+            ProgressNotes.Posting posting = target.getValue();
+            boolean done = pass.call(
+                    "progress of #" + number,
+                    () -> gateway.ensureComment(
+                            OpContext.none(),
+                            number,
+                            "progress:" + posting.lastEventId(),
+                            Templates.progressComment(posting.lines())));
+            if (!done) {
+                return;
+            }
+        }
+        if (batch.cursor() > cursor) {
+            store.run(Durability.NORMAL, writer -> writer.putSyncState(SyncKeys.PROGRESS_CURSOR, String.valueOf(batch.cursor())));
         }
     }
 
@@ -357,10 +404,12 @@ public class PublicationLoop {
                 return false;
             }
             attempts++;
+            LOG.debugf("publication: publishing %s", what);
             try {
                 step.run();
                 successes++;
                 consecutiveFailures = 0;
+                LOG.debugf("publication: published %s", what);
                 return true;
             } catch (RateLimitedException e) {
                 attempts--;

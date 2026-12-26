@@ -158,8 +158,10 @@ public class BackupService {
         Instant cutoff = Instant.now(clock).minus(BACKUP_INTERVAL);
         Optional<Instant> newest = newestBackup();
         if (newest.isPresent() && newest.get().isAfter(cutoff)) {
+            LOG.debugf("backup: the newest backup is from %s, none is due", newest.get());
             return Optional.empty();
         }
+        LOG.debugf("backup: a daily backup is due (newest backup: %s)", newest.map(Instant::toString).orElse("none"));
         return Optional.of(performDailyBackup());
     }
 

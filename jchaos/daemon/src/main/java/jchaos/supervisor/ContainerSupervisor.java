@@ -205,6 +205,7 @@ public class ContainerSupervisor {
      */
     public synchronized LaunchResult launch(LaunchRequest request) {
         if (draining) {
+            LOG.debugf("supervisor: job %s not launched, the daemon is draining", request.input().jobId());
             return LaunchResult.NOT_QUEUED;
         }
         JobInput input = request.input();
@@ -216,10 +217,13 @@ public class ContainerSupervisor {
         if (job.state() != JobState.QUEUED
                 || job.attempt() != input.attempt()
                 || job.notBefore().filter(now::isBefore).isPresent()) {
+            LOG.debugf("supervisor: job %s not launched: state %s, attempt %d (request attempt %d), not before %s",
+                    job.jobId(), job.state(), job.attempt(), input.attempt(), job.notBefore().map(Instant::toString).orElse("none"));
             return LaunchResult.NOT_QUEUED;
         }
         validateFeedback(request);
 
+        LOG.debugf("supervisor: launching job %s (%s) of %s, attempt %d", job.jobId(), job.kind().wire(), job.bugId(), job.attempt());
         Worktree worktree = mirror.createWorktree(job.jobId(), request.base());
         try {
             intake.delete(job.jobId());
@@ -264,6 +268,7 @@ public class ContainerSupervisor {
                 return true;
             });
             if (!moved) {
+                LOG.debugf("supervisor: job %s was no longer queued at the transition to running", job.jobId());
                 removeWorkspaces(job.jobId());
                 return LaunchResult.NOT_QUEUED;
             }
@@ -290,6 +295,7 @@ public class ContainerSupervisor {
         }
         store.run(Durability.NORMAL, writer -> writer.transitionJob(
                 job.jobId(), JobState.RUNNING, JobPatch.to(JobState.RUNNING).setContainerId(containerId)));
+        LOG.debugf("supervisor: job %s is running in container %s", job.jobId(), spec.name());
         return LaunchResult.STARTED;
     }
 
@@ -397,6 +403,7 @@ public class ContainerSupervisor {
     public Drained drain(Duration grace) {
         draining = true;
         int before = store.jobsByState(Set.of(JobState.RUNNING)).size();
+        LOG.debugf("shutdown: draining, %d running job(s), grace period %s", before, grace);
         long deadline = System.nanoTime() + grace.toNanos();
         while (true) {
             try {
@@ -436,6 +443,7 @@ public class ContainerSupervisor {
 
     private void interrupt(Job job) {
         String name = containerName(job.jobId());
+        LOG.debugf("shutdown: interrupting job %s (container %s)", job.jobId(), name);
         try {
             podman.kill(name);
         } catch (RuntimeException e) {
@@ -462,7 +470,9 @@ public class ContainerSupervisor {
     /** One pass of the supervisor loop (architecture 7.5.2). Never throws for a single job's failure. */
     public synchronized void tick() {
         Instant now = clock.instant();
-        for (Job job : store.jobsByState(Set.of(JobState.RUNNING))) {
+        List<Job> running = store.jobsByState(Set.of(JobState.RUNNING));
+        LOG.debugf("supervisor: tick, %d running job(s)", running.size());
+        for (Job job : running) {
             guarded(job, () -> superviseRunning(job, now));
         }
         for (Job job : store.jobsByState(Set.of(JobState.LOST, JobState.INTERRUPTED))) {
@@ -506,6 +516,8 @@ public class ContainerSupervisor {
             boolean leaseExpired = job.leaseUntil().map(until -> !until.isAfter(now)).orElse(true);
             if (job.containerId().isPresent() || leaseExpired) {
                 markLost(job, job.containerId().isPresent() ? "CONTAINER_MISSING" : "NO_CONTAINER");
+            } else {
+                LOG.debugf("supervisor: job %s has no container yet, its lease runs until %s", job.jobId(), job.leaseUntil().orElse(now));
             }
             return;
         }
@@ -517,14 +529,17 @@ public class ContainerSupervisor {
         Instant deadline = job.startedAt().orElse(now).plus(JchaosConfig.timeoutOf(config.timeout(), job.kind()));
         if (state.running()) {
             if (now.isAfter(deadline)) {
+                LOG.debugf("supervisor: job %s passed its deadline %s, killing its container", job.jobId(), deadline);
                 podman.kill(containerName(job.jobId()));
                 reap(job, state, true);
             } else {
+                LOG.debugf("supervisor: job %s is running, deadline %s, lease renewed", job.jobId(), deadline);
                 store.run(Durability.NORMAL, writer -> writer.renewLease(job.jobId(), now.plus(leaseLength())));
             }
             return;
         }
         if (state.exitCode().isEmpty()) {
+            LOG.debugf("supervisor: container of job %s is not running and has no exit code yet", job.jobId());
             return; // created but not started, or still stopping: look again on the next tick
         }
         // A container that ended after its deadline with a failure was ended by our kill (a retry of a reap that threw).
@@ -534,6 +549,7 @@ public class ContainerSupervisor {
     }
 
     private void markLost(Job job, String reason) {
+        LOG.debugf("supervisor: job %s is lost: %s", job.jobId(), reason);
         store.run(Durability.FULL, writer -> {
             if (writer.transitionJob(
                     job.jobId(),
@@ -555,6 +571,7 @@ public class ContainerSupervisor {
 
     /** A {@code LOST} or {@code INTERRUPTED} job runs again with the same attempt number and a fresh workspace. */
     private void requeue(Job job) {
+        LOG.debugf("supervisor: requeueing job %s (%s), attempt %d", job.jobId(), job.state(), job.attempt());
         removeContainerQuietly(containerName(job.jobId()));
         removeIntakeRef(job);
         removeWorkspaces(job.jobId());
@@ -583,6 +600,7 @@ public class ContainerSupervisor {
         if (finished.plus(config.retention().failedWorktree()).isAfter(now)) {
             return;
         }
+        LOG.debugf("supervisor: removing the retained workspace of failed job %s", job.jobId());
         removeIntakeRef(job);
         removeWorkspaces(job.jobId());
         removeJobDirectory(job.jobId());
@@ -650,6 +668,7 @@ public class ContainerSupervisor {
      */
     public synchronized Recovered recover(boolean rebooted) {
         draining = false;
+        LOG.debugf("recovery: supervisor recovery started (machine rebooted: %s)", rebooted);
         Instant now = clock.instant();
         int harvested = 0;
         int reattached = 0;
@@ -684,6 +703,8 @@ public class ContainerSupervisor {
                 LOG.warnf("recovery: job %s (%s): %s", job.jobId(), job.state(), e.getClass().getSimpleName());
             }
         }
+        LOG.debugf("recovery: supervisor recovery done: harvested %d, reattached %d, lost %d, requeued %d",
+                harvested, reattached, lost, requeued);
         return new Recovered(harvested, reattached, lost, requeued);
     }
 
@@ -774,6 +795,7 @@ public class ContainerSupervisor {
                 return Restored.RESTORED;
             }
         }
+        LOG.debugf("recovery: the intake ref of job %s cannot be restored, the job runs again", job.jobId());
         requeueSucceeded(job, "result_bundle_lost");
         return Restored.REQUEUED;
     }
@@ -785,6 +807,7 @@ public class ContainerSupervisor {
      * @param reason the {@code reason} of the {@code job_queued} event, for example {@code result_bundle_lost}
      */
     public synchronized void requeueSucceeded(Job job, String reason) {
+        LOG.debugf("supervisor: requeueing succeeded job %s: %s", job.jobId(), reason);
         removeIntakeRef(job);
         removeWorkspaces(job.jobId());
         removeJobDirectory(job.jobId());
@@ -838,6 +861,7 @@ public class ContainerSupervisor {
                 removed++;
             }
         }
+        LOG.debugf("recovery: removed %d orphaned container(s), worktree(s) and intake ref(s)", removed);
         return removed;
     }
 
@@ -845,6 +869,9 @@ public class ContainerSupervisor {
 
     private void reap(Job job, ContainerState state, boolean timedOut) {
         String name = containerName(job.jobId());
+        LOG.debugf("supervisor: reaping job %s (%s): exit code %s, OOM killed %s, timed out %s",
+                job.jobId(), job.kind().wire(), state.exitCode().isPresent() ? state.exitCode().getAsInt() : "none",
+                state.oomKilled(), timedOut);
         Path jobDirectory = jobDirectory(job.jobId());
         saveEvidence(name, jobDirectory);
 
@@ -890,6 +917,8 @@ public class ContainerSupervisor {
                 bobTail,
                 readStderrTail(jobDirectory));
         Classification verdict = BobOutcomeClassifier.classify(facts);
+        LOG.debugf("supervisor: job %s result is %s, verdict %s, %d rejection(s)",
+                job.jobId(), resultState, verdict.verdict(), rejections.size());
         apply(job, state, verdict, accepted, acceptedJson, rejections, trusted);
         sessionCost(bobTail).ifPresent(cost -> store.run(
                 Durability.NORMAL,
@@ -1042,6 +1071,8 @@ public class ContainerSupervisor {
                 String reason = verdict.failureReason().orElseThrow();
                 boolean retry = job.attempt() < config.limits().maxAttempts();
                 Instant notBefore = now.plus(backoffAfter(job.attempt()));
+                LOG.debugf("supervisor: job %s failed (%s), attempt %d of %d, %s", job.jobId(), reason, job.attempt(),
+                        config.limits().maxAttempts(), retry ? "retry not before " + notBefore : "no retry left");
                 store.run(Durability.FULL, writer -> {
                     JobPatch patch = retry
                             ? JobPatch.to(JobState.QUEUED)

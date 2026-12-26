@@ -426,7 +426,12 @@ public final class Templates {
 
     public static String prBody(Candidate candidate, jchaos.result.JobResult result, Markers.BackportMarker marker) {
         String adaptations = String.join("\n", result.adaptations());
-        return backportPrBody(candidate.bugId(), candidate.title(), candidate.upstreamCommit(), adaptations);
+        String body = backportPrBody(candidate.bugId(), candidate.title(), candidate.upstreamCommit(), adaptations);
+        if (candidate.issueNumber().isPresent()) {
+            // Standard GitHub closing keyword: links the PR to the candidate issue
+            return "Closes #" + candidate.issueNumber().getAsInt() + "\n\n" + body;
+        }
+        return body;
     }
 
     public static String reviewBody(jchaos.result.JobResult result) {
@@ -443,6 +448,13 @@ public final class Templates {
             sb.append("\n");
         }
         return sb.toString();
+    }
+
+    // ---- Progress comments (Architecture 4.4.1)
+
+    /** A timeline comment of the lines {@link ProgressNotes} wrote for one issue or PR. */
+    public static String progressComment(java.util.List<String> lines) {
+        return "### jchaos progress\n\n" + String.join("\n", lines);
     }
 
     // ---- CI Assessment & Waiver (Architecture 8.3.1)
