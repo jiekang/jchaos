@@ -1,0 +1,25 @@
+# Local Bob Shell install copied into the agent image (never committed)
+/bobshell/
+
+# Operator-supplied inputs of the agent image (jchaos/docker/Dockerfile.agent): never committed. The checksums that pin
+# them are in the tracked jchaos/docker/SHA256SUMS.
+/docker/boot-jdk.tar.gz
+/docker/jtreg.zip
+/docker/ccache.tar.xz
+
+# Python bytecode caches
+__pycache__/
+*.pyc
+
+# Local secrets (secrets come only from the environment, never from the repository)
+.env
+.env.*
+
+# IDE and editor files
+.idea/
+.vscode/
+*.iml
+*.swp
+
+# Local Bob workspace files
+.bob/

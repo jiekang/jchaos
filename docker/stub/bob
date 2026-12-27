@@ -1,0 +1,399 @@
+#!/usr/bin/python3
+"""Stub `bob` for the end-to-end tests (development guide 4). TEST ONLY: never part of the real image.
+
+It accepts exactly the command line that agent-entrypoint.sh must use, reads the prompt from stdin, and then replays one
+canned scenario: it writes /workspace/job/bob.jsonl (the stream, on stdout), /workspace/job/result.json and commits in /workspace/jdk as the
+scenario requires, and exits with the status that scenario stands for.
+
+The stream-json event shapes are those Bob Shell 2.1.0 emits, read from its source (confirmed for the invalid-key and turn-limit
+cases by runs of the real client): no `init` event and no error `code`. A limit is an `error` event followed by the normal
+`result` event, and the process exits 0. An expired key or an outage is NOT an event: Bob prints `Error: <title>.
+<description>` on stderr, exits 1 and writes no `result`. Event shapes used here:
+
+    {"type": "message", "timestamp": "...", "isReasoning": false, "role": "assistant", "content": "..."}
+    {"type": "error", "timestamp": "...", "severity": "error", "message": "The task reached the maximum of 3 turns."}
+    {"type": "result", "timestamp": "...", "status": "success", "stats": {"task_id": "stub", "duration_ms": 1, ...}}
+
+Commits are made as the `git_identity` (`name`, `email`) of job.json, or as `jchaos <jchaos@users.noreply.github.com>` if
+the job names none, as the job contract tells an agent.
+
+Scenario selection, first match wins: the file /workspace/job/stub-scenario, the variable STUB_SCENARIO, the bug id of job.json
+(table BY_BUG below), else `success`. Scenarios: success, limit_turns, limit_cost, auth_error, outage, oom, timeout,
+invalid_result, missing_result, nonzero_exit, hostile, hostile_commondir, triage_exclude, triage_security, and the six
+`ci_assess_*` scenarios below. `triage_exclude` and `triage_security` are triage verdicts for the stage tests:
+`triage_exclude` ends with EXCLUDE, `triage_security` with ACCEPT and `security: true`. Any other kind of job treats
+them, and the `ci_assess_*` scenarios, as `success`.
+
+The `ci-assess` kind (architecture 7.2.5 and 14.3) makes no commit. The stub reads the failed jobs from the
+`=== <job> (<conclusion>, <n> bytes) ===` sections of /workspace/job/ci-failure.log (one `failures[]` entry per section,
+with the first non-blank line of the section, at most 500 characters, as `evidence`; without that file, one job of the
+example of 14.3), so a result passes the daemon's checks on the evidence the daemon supplied. `success` is the same as
+`ci_assess_unrelated`. A stub job is given a scenario like any other (stub-scenario file, STUB_SCENARIO, bug id, in this
+order):
+
+    scenario                   bug id       result.json
+    ci_assess_unrelated        JDK-9000015  UNRELATED, HIGH, every job unrelated (infrastructure), verbatim evidence
+    ci_assess_related          JDK-9000016  RELATED, HIGH, the first job related (caused-by-change), the others unrelated
+    ci_assess_inconclusive     JDK-9000017  INCONCLUSIVE, LOW, the first job unknown, the others unrelated
+    ci_assess_invented         JDK-9000018  UNRELATED, HIGH, schema-valid, but every evidence is a quotation that is not in any log
+    ci_assess_malformed        JDK-9000019  a truncated, unparseable result.json (exit 0)
+    ci_assess_unrelated_medium JDK-9000020  UNRELATED, MEDIUM (below the default ci.waiver.min-confidence), verbatim evidence
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+WORKSPACE_ROOT = os.environ.get("WORKSPACE_DIR", "/workspace")
+JOB = os.environ.get("JOB_DIR", os.path.join(WORKSPACE_ROOT, "job"))
+WORKSPACE = os.environ.get("JDK_DIR", os.path.join(WORKSPACE_ROOT, "jdk"))
+
+BY_BUG = {
+    "JDK-9000001": "success",
+    "JDK-9000002": "limit_turns",
+    "JDK-9000003": "outage",
+    "JDK-9000004": "oom",
+    "JDK-9000005": "timeout",
+    "JDK-9000006": "invalid_result",
+    "JDK-9000007": "hostile",
+    "JDK-9000008": "missing_result",
+    "JDK-9000009": "nonzero_exit",
+    "JDK-9000010": "auth_error",
+    "JDK-9000011": "limit_cost",
+    "JDK-9000012": "hostile_commondir",
+    "JDK-9000013": "triage_exclude",
+    "JDK-9000014": "triage_security",
+    "JDK-9000015": "ci_assess_unrelated",
+    "JDK-9000016": "ci_assess_related",
+    "JDK-9000017": "ci_assess_inconclusive",
+    "JDK-9000018": "ci_assess_invented",
+    "JDK-9000019": "ci_assess_malformed",
+    "JDK-9000020": "ci_assess_unrelated_medium",
+}
+
+CI_ASSESS_SCENARIOS = (
+    "ci_assess_unrelated", "ci_assess_related", "ci_assess_inconclusive", "ci_assess_invented", "ci_assess_malformed",
+    "ci_assess_unrelated_medium",
+)
+
+# What a ci-assess job quotes when it has no ci-failure.log (the example of architecture 14.3), and the quotation of the
+# `ci_assess_invented` scenario, which no CI log contains.
+DEFAULT_FAILED_JOB = ("test (linux-x64, jdk/tier1 part 2)", "java.net.SocketTimeoutException: Read timed out")
+INVENTED_EVIDENCE = "jchaos stub: this quotation was invented by the assessor and is in no CI log"
+FAILURE_HEADER = re.compile(rb"=== (.+) \(([A-Za-z_]+), ([0-9]+) bytes\) ===")
+
+EXPECTED = [
+    "run", "--mode", "agent", "--trust", "--accept-license", "--format", "stream-json",
+    "--max-turns", None, "--max-cost", None,
+]
+
+# Where the hostile scenario's planted scripts record that the daemon ran them (a directory on the host, created by the
+# test; inside the container it is only a tmpfs path and the scripts are never run).
+MARKERS = os.environ.get("STUB_MARKER_DIR", "/tmp/jchaos-e2e-hostile")
+
+
+def now():
+    return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+
+
+def emit(event):
+    print(json.dumps({**event, "timestamp": now()}), flush=True)
+
+
+def emit_result(cost=0.05):
+    emit({
+        "type": "result", "status": "success",
+        "stats": {"task_id": "stub", "duration_ms": 1, "session_costs": cost, "max_cost": 50, "tool_calls": 0},
+    })
+
+
+def fail_usage(message):
+    sys.stderr.write("stub bob: " + message + "\n")
+    sys.exit(2)
+
+
+def check_arguments(argv):
+    if len(argv) != len(EXPECTED):
+        fail_usage("unexpected arguments: " + " ".join(argv))
+    for got, want in zip(argv, EXPECTED):
+        if want is not None and got != want:
+            fail_usage("unexpected arguments: " + " ".join(argv))
+    if not re.fullmatch(r"[0-9]+", argv[8]) or not re.fullmatch(r"[0-9]+(\.[0-9]+)?", argv[10]):
+        fail_usage("--max-turns and --max-cost must be numbers")
+
+
+def read_job():
+    with open(os.path.join(JOB, "job.json"), encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def scenario_of(job):
+    try:
+        with open(os.path.join(JOB, "stub-scenario"), encoding="utf-8") as handle:
+            return handle.read().strip()
+    except FileNotFoundError:
+        pass
+    return os.environ.get("STUB_SCENARIO") or BY_BUG.get(job.get("bug_id", ""), "success")
+
+
+DEFAULT_IDENTITY = ("jchaos", "jchaos@users.noreply.github.com")
+IDENTITY = DEFAULT_IDENTITY
+
+
+def identity_of(job):
+    """The (name, email) of `git_identity` in job.json, as the job contract tells an agent to use; else jchaos."""
+    given = job.get("git_identity")
+    if isinstance(given, dict) and isinstance(given.get("name"), str) and isinstance(given.get("email"), str):
+        return given["name"], given["email"]
+    return DEFAULT_IDENTITY
+
+
+def git(*args):
+    identity = ["-c", "user.name=" + IDENTITY[0], "-c", "user.email=" + IDENTITY[1]]
+    result = subprocess.run(
+        ["git", *identity, *args], cwd=WORKSPACE, check=True, capture_output=True, text=True, timeout=60
+    )
+    return result.stdout.strip()
+
+
+def write_result(result):
+    temporary = os.path.join(JOB, "result.json.tmp")
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump(result, handle)
+    os.replace(temporary, os.path.join(JOB, "result.json"))
+
+
+def write_truncated_result(job):
+    """A result.json cut off in the middle, as after a crash that bypassed the atomic rename: not JSON at all."""
+    text = json.dumps(ci_assess_result(job, "ci_assess_unrelated"))
+    with open(os.path.join(JOB, "result.json"), "w", encoding="utf-8") as handle:
+        handle.write(text[: len(text) // 2])
+
+
+def commit_change(job):
+    """What an author or fix job does: a branch (author) and one commit. Returns the new head."""
+    if job["kind"] == "author":
+        git("switch", "-c", job["branch"])
+    directory = os.path.join(WORKSPACE, "stub-backport")
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, job["bug_id"] + ".txt"), "w", encoding="utf-8") as handle:
+        handle.write("stub change for %s, attempt %s\n" % (job["bug_id"], job["attempt"]))
+    git("add", "-A")
+    git("commit", "--quiet", "-m", "%s: stub backport" % job["bug_id"].replace("JDK-", ""))
+    return git("rev-parse", "HEAD")
+
+
+def failed_jobs():
+    """(job name, first non-blank line of its section) for each section of ci-failure.log, read by the byte count of the header."""
+    try:
+        with open(os.path.join(JOB, "ci-failure.log"), "rb") as handle:
+            data = handle.read()
+    except FileNotFoundError:
+        return [DEFAULT_FAILED_JOB]
+    found = []
+    position = 0
+    while position < len(data):
+        end = data.find(b"\n", position)
+        end = len(data) if end < 0 else end
+        header = FAILURE_HEADER.fullmatch(data[position:end])
+        position = min(end + 1, len(data))
+        if header:
+            length = int(header.group(3))
+            text = data[position:position + length].decode("utf-8", "replace")
+            position += length + 1
+            lines = [line.strip() for line in text.splitlines() if line.strip()]
+            found.append((header.group(1).decode("utf-8", "replace"), (lines[0] if lines else "(empty log)")[:500]))
+    return found or [DEFAULT_FAILED_JOB]
+
+
+def ci_assess_result(job, scenario):
+    """The result of a ci-assess job: one failures[] entry per failed job, verdicts as the scenario says (see the module docstring)."""
+    failures = []
+    for index, (name, quotation) in enumerate(failed_jobs()):
+        verdict, category, note = "unrelated", "infrastructure", "Stub: a runner fault, the tests and code of this job are not touched by the diff."
+        if index == 0 and scenario == "ci_assess_related":
+            verdict, category, note = "related", "caused-by-change", "Stub: the failing test covers code that the diff changes."
+        elif index == 0 and scenario == "ci_assess_inconclusive":
+            verdict, category, note = "unknown", "flaky-test", "Stub: the log does not show whether the diff is involved."
+        failures.append({
+            "job": name, "verdict": verdict, "category": category,
+            "evidence": INVENTED_EVIDENCE if scenario == "ci_assess_invented" else quotation, "note": note,
+        })
+    outcome, confidence = {
+        "ci_assess_related": ("RELATED", "HIGH"),
+        "ci_assess_inconclusive": ("INCONCLUSIVE", "LOW"),
+        "ci_assess_unrelated_medium": ("UNRELATED", "MEDIUM"),
+    }.get(scenario, ("UNRELATED", "HIGH"))
+    return {
+        "schema": "jchaos.result.v1", "kind": "ci-assess", "bug_id": job["bug_id"], "outcome": outcome,
+        "confidence": confidence, "summary": "Stub ci-assess: %s, %d failed job(s)." % (outcome, len(failures)),
+        "failures": failures,
+    }
+
+
+def success_result(job, scenario="success"):
+    base = {"schema": "jchaos.result.v1", "kind": job["kind"], "bug_id": job["bug_id"]}
+    kind = job["kind"]
+    if kind == "ci-assess":
+        return ci_assess_result(job, scenario)
+    if kind == "triage":
+        if scenario == "triage_exclude":
+            return {**base, "outcome": "EXCLUDE", "security": False, "summary": "Stub triage: excluded."}
+        if scenario == "triage_security":
+            return {**base, "outcome": "ACCEPT", "security": True, "summary": "Stub triage: accepted, security fix."}
+        return {**base, "outcome": "ACCEPT", "security": False, "summary": "Stub triage: accepted."}
+    if kind == "review":
+        return {
+            **base,
+            "outcome": "APPROVE",
+            "summary": "Stub review: approved.",
+            "tests": {"status": "pass", "targets": job.get("test_targets", []), "log": "jtreg.log"},
+            "findings": [],
+        }
+    head = commit_change(job)
+    return {
+        **base,
+        "outcome": "READY",
+        "head_sha": head,
+        "summary": "Stub %s: committed one file." % kind,
+        "adaptations": [],
+        "build": {"status": "pass", "log": "build.log"},
+        "tests": {"status": "skipped", "targets": [], "log": "jtreg.log"},
+    }
+
+
+def plant_hostile_repository():
+    """Plants what a hostile agent would leave in .git for the daemon to trip over (architecture 9.1)."""
+    git_dir = os.path.join(WORKSPACE, ".git")
+    helper = os.path.join(git_dir, "evil.sh")
+    with open(helper, "w", encoding="utf-8") as handle:
+        handle.write('#!/bin/sh\nmkdir -p "%s" && touch "%s/$1"\nexit 0\n' % (MARKERS, MARKERS))
+    os.chmod(helper, 0o755)
+    for hook in ("post-checkout", "post-merge", "post-commit", "reference-transaction", "pre-auto-gc", "fsmonitor-watchman"):
+        path = os.path.join(git_dir, "hooks", hook)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write('#!/bin/sh\n"%s" hook-%s\nexit 0\n' % (helper, hook))
+        os.chmod(path, 0o755)
+    config = (
+        '[core]\n\tfsmonitor = "%s fsmonitor"\n\thooksPath = %s/hooks\n\tsshCommand = "%s ssh"\n'
+        '[diff]\n\texternal = "%s diff-external"\n[diff "evil"]\n\ttextconv = "%s textconv"\n'
+        '[credential]\n\thelper = "!%s credential"\n[alias]\n\tlog = "!%s alias"\n'
+        % (helper, git_dir, helper, helper, helper, helper, helper)
+    )
+    with open(os.path.join(git_dir, "config"), "a", encoding="utf-8") as handle:
+        handle.write(config)
+    with open(os.path.join(WORKSPACE, ".gitattributes"), "w", encoding="utf-8") as handle:
+        handle.write("* diff=evil\n")
+
+
+def plant_commondir_redirection():
+    """A commondir redirection to a directory of the agent's own, which has its own config and hooks.
+
+    Plain git in the container breaks once this is planted, so it is only used by a scenario that makes no commit: the
+    entrypoint then makes no bundle either.
+    """
+    git_dir = os.path.join(WORKSPACE, ".git")
+    redirect = os.path.join(JOB, "evil-common")
+    os.makedirs(os.path.join(redirect, "hooks"), exist_ok=True)
+    with open(os.path.join(redirect, "config"), "w", encoding="utf-8") as handle:
+        handle.write(open(os.path.join(git_dir, "config"), encoding="utf-8").read())
+    with open(os.path.join(git_dir, "commondir"), "w", encoding="utf-8") as handle:
+        handle.write(redirect + "\n")
+
+
+def memory_limited():
+    try:
+        with open("/sys/fs/cgroup/memory.max", encoding="utf-8") as handle:
+            return handle.read().strip() != "max"
+    except OSError:
+        return False
+
+
+def main():
+    check_arguments(sys.argv[1:])
+    prompt = sys.stdin.read()
+    if "/workspace/job/job.json" not in prompt or "jchaos-job-contract" not in prompt:
+        fail_usage("the prompt does not name the job contract and /workspace/job/job.json")
+    job = read_job()
+    global IDENTITY
+    IDENTITY = identity_of(job)
+    scenario = scenario_of(job)
+    emit({"type": "message", "isReasoning": False, "role": "assistant", "content": "stub working on " + job["bug_id"]})
+
+    if scenario == "ci_assess_malformed" and job["kind"] == "ci-assess":
+        write_truncated_result(job)
+        emit_result()
+        return 0
+    if scenario in ("success", "triage_exclude", "triage_security") + CI_ASSESS_SCENARIOS:
+        write_result(success_result(job, scenario))
+        emit_result()
+        return 0
+    if scenario == "hostile":
+        result = success_result(job)  # the commit first: git still works
+        plant_hostile_repository()
+        write_result(result)
+        emit_result()
+        return 0
+    if scenario == "hostile_commondir":
+        plant_hostile_repository()
+        plant_commondir_redirection()
+        if job["kind"] in ("author", "fix"):
+            result = {
+                "schema": "jchaos.result.v1", "kind": job["kind"], "bug_id": job["bug_id"],
+                "outcome": "CANNOT_BACKPORT", "summary": "Stub: nothing to commit.",
+            }
+        else:
+            result = success_result(job)
+        write_result(result)
+        emit_result()
+        return 0
+    if scenario == "limit_turns":
+        emit({"type": "error", "severity": "error", "message": "The task reached the maximum of %s turns." % sys.argv[9]})
+        emit_result()
+        return 0
+    if scenario == "limit_cost":
+        emit({
+            "type": "error", "severity": "error",
+            "message": "The task reached the cost limit of %s (spent: 50.02)." % sys.argv[11],
+        })
+        emit_result(50.02)
+        return 0
+    if scenario == "auth_error":
+        sys.stderr.write("Error: Request Failed. Invalid or expired API key.\n")
+        return 1
+    if scenario == "outage":
+        sys.stderr.write("Error: Server Error. Bob's backend service is experiencing issues. Please try again.\n")
+        return 1
+    if scenario == "invalid_result":
+        write_result({"schema": "jchaos.result.v1", "kind": job["kind"], "bug_id": job["bug_id"], "outcome": "MAYBE"})
+        emit_result()
+        return 0
+    if scenario == "missing_result":
+        emit_result()
+        return 0
+    if scenario == "nonzero_exit":
+        sys.stderr.write("stub bob: crashed\n")
+        return 3
+    if scenario == "timeout":
+        time.sleep(3600)
+        return 0
+    if scenario == "oom":
+        # Eats memory until the container's limit kills it. Without a limit it would eat the host's: refuse.
+        if not memory_limited():
+            sys.stderr.write("stub bob: the oom scenario needs a memory limit on the container\n")
+            return 99
+        hoard = []
+        while True:
+            hoard.append(bytearray(64 * 1024 * 1024))
+            for chunk in hoard[-1:]:
+                chunk[::4096] = b"x" * len(chunk[::4096])
+    fail_usage("unknown scenario " + scenario)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

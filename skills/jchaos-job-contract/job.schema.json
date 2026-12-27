@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "jchaos.job.v1",
+  "title": "jchaos agent job input",
+  "description": "Written by the daemon to /workspace/job/job.json before a container starts. Agents ignore unknown fields.",
+  "type": "object",
+  "required": ["schema", "job_id", "kind", "bug_id", "attempt", "timeout_min", "upstream_commit"],
+  "properties": {
+    "schema": { "const": "jchaos.job.v1" },
+    "job_id": { "type": "string", "minLength": 1 },
+    "kind": { "enum": ["triage", "author", "review", "fix", "ci-assess"] },
+    "bug_id": { "type": "string", "pattern": "^JDK-[0-9]{7,}$" },
+    "attempt": { "type": "integer", "minimum": 1 },
+    "build_jobs": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Required for every kind except ci-assess, which runs no build."
+    },
+    "timeout_min": { "type": "integer", "minimum": 1 },
+    "upstream_commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "branch": { "type": "string" },
+    "base_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "head_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "pr_number": { "type": "integer", "minimum": 1 },
+    "test_targets": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "review only: tests.targets of the latest author or fix result, to be re-run by the reviewer."
+    },
+    "ci_retriggers_left": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "fix only: how many empty-commit CI retriggers the daemon will still make for this PR (limits.max-ci-retriggers minus those used). At 0 the outcome CI_UNRELATED is not available."
+    },
+    "ci_run_id": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "ci-assess only: the id of the GitHub Actions run whose failed test-* jobs are assessed."
+    },
+    "git_identity": {
+      "type": "object",
+      "required": ["name", "email"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "pattern": "^[^<>\\n\\r\\u0000]+$" },
+        "email": { "type": "string", "minLength": 1, "pattern": "^[^<>\\n\\r\\u0000]+$" }
+      },
+      "description": "author and fix only, optional: the identity every commit you make must carry, as author and committer. If it is absent use name jchaos and email jchaos@users.noreply.github.com. The daemon checks the commits against the identity it recorded for the job, not against this file."
+    },
+    "feedback": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["source", "file"],
+        "properties": {
+          "source": { "enum": ["review", "ci", "conflict", "ci-assessment"] },
+          "file": { "type": "string", "description": "File name under /workspace/job: review-<review_id>.md (review), ci-failure.log, ci-run.json or ci-history.json (ci), conflict.txt (conflict), ci-assessment.md (ci-assessment: untrusted output of a ci-assess job, not a CI log)." }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "kind": { "const": "ci-assess" } }, "required": ["kind"] },
+      "then": { "required": ["ci_run_id"] },
+      "else": { "required": ["build_jobs"] }
+    },
+    {
+      "if": { "properties": { "kind": { "enum": ["author", "fix", "review", "ci-assess"] } }, "required": ["kind"] },
+      "then": { "required": ["branch", "base_sha"] }
+    },
+    {
+      "if": { "properties": { "kind": { "enum": ["fix", "review", "ci-assess"] } }, "required": ["kind"] },
+      "then": { "required": ["head_sha", "pr_number"] }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "review" } }, "required": ["kind"] },
+      "then": { "required": ["test_targets"] }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "fix" } }, "required": ["kind"] },
+      "then": { "required": ["feedback", "ci_retriggers_left"] }
+    }
+  ]
+}

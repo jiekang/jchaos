@@ -1,0 +1,2 @@
+{"type":"error","timestamp":"2026-12-02T10:00:00.000Z","severity":"error","code":"MAX_TURNS_REACHED","message":"stopped"}
+{"type":"result","timestamp":"2026-12-02T10:00:00.000Z","status":"success","stats":{"task_id":"t1"}}
